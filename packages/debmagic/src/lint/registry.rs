@@ -255,6 +255,7 @@ use super::rules::NewPackageUsesDateBasedVersionNumber;
 use super::rules::NmuInChangelog;
 use super::rules::NoDebianChanges;
 use super::rules::NoDhSequencer;
+use super::rules::NoMd5sumsControlFile;
 use super::rules::NoShlibs;
 use super::rules::NoStrongDigestsInDsc;
 use super::rules::NoTemplateName;
@@ -2075,6 +2076,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &VcsFieldNotCanonical,
         &LacksLdconfigTrigger,
         &PackageHasUnnecessaryActivationOfLdconfigTrigger,
+        &NoMd5sumsControlFile,
     ]
 }
 
@@ -3281,6 +3283,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &WrongSectionAccordingToPackageName,
         &LacksLdconfigTrigger,
         &PackageHasUnnecessaryActivationOfLdconfigTrigger,
+        &NoMd5sumsControlFile,
     ]
 }
 

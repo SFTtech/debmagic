@@ -394,6 +394,7 @@ use super::rules::SourceFieldMalformed;
 use super::rules::SourcePackageComponentHasLongFileName;
 use super::rules::SpecialFile;
 use super::rules::SpecificAddressInSharedLibrary;
+use super::rules::SpellingErrorInDescription;
 use super::rules::SpellingErrorInRulesRequiresRoot;
 use super::rules::StrayFolderInManual;
 use super::rules::StrippedLibrary;
@@ -2051,6 +2052,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &CapitalizationErrorInDescription,
         &DescriptionMentionsPlannedFeatures,
         &ExtendedDescriptionIsProbablyTooShort,
+        &SpellingErrorInDescription,
     ]
 }
 
@@ -3244,6 +3246,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &CapitalizationErrorInDescription,
         &DescriptionMentionsPlannedFeatures,
         &ExtendedDescriptionIsProbablyTooShort,
+        &SpellingErrorInDescription,
     ]
 }
 

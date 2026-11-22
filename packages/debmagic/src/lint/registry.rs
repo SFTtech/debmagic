@@ -74,6 +74,7 @@ use super::rules::DebhelperCompatFileIsEmpty;
 use super::rules::DebianChangelogLineTooShort;
 use super::rules::DebianControlFileIsASymlink;
 use super::rules::DebianControlHasUnusualFieldSpacing;
+use super::rules::DebianControlHasObsoleteDbgPackage;
 use super::rules::DebianRulesDefinesDpkgBuildApi;
 use super::rules::DebianRulesIsDhMakeTemplate;
 use super::rules::DebianRulesIsSymlink;
@@ -2021,6 +2022,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &ClojurePackageButNotDhClojure,
         &OcamlDanglingCmx,
         &DebianWatchUsesInsecureUri,
+        &DebianControlHasObsoleteDbgPackage,
     ]
 }
 
@@ -2404,6 +2406,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &SourceContainsPrebuiltBinary,
         &ClojurePackageButNotDhClojure,
         &DebianWatchUsesInsecureUri,
+        &DebianControlHasObsoleteDbgPackage,
     ]
 }
 

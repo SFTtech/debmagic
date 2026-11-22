@@ -606,6 +606,10 @@ pub(crate) use fields_text::{
     HomepageRefersToObsoleteDebianInfrastructure, MissingSeparatorBetweenItems,
     NewEssentialPackage, PriorityExtraIsReplacedByPriorityOptional, RecommendedField,
     RedundantBugsField, RedundantControlRelation, RedundantOriginField, SectionIsDhMakeTemplate,
+    ExplicitDefaultInPackageType, FieldTooLong, HomepageFieldUsesInsecureUri,
+    HomepageForCpanPackageContainsVersion, HomepageRefersToObsoleteDebianInfrastructure,
+    MissingSeparatorBetweenItems, NewEssentialPackage, PriorityExtraIsReplacedByPriorityOptional,
+    RecommendedField, RedundantBugsField, RedundantOriginField, SectionIsDhMakeTemplate,
     SuperfluousClutterInHomepage, TransitionalPackageNotOldlibsOptional, UnknownEssentialValue,
     UnknownPriority, UnknownSection, WrongSectionForUdeb,
 };

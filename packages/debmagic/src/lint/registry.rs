@@ -117,6 +117,8 @@ use super::rules::DebianRulesUsesUnnecessaryDhArgument;
 use super::rules::DebianRulesUsesWrongEnvironmentVariable;
 use super::rules::DebianUpstreamObsoletePath;
 use super::rules::DebianWatchDoesNotCheckOpenpgpSignature;
+use super::rules::DebianWatchUsesInsecureUri;
+use super::rules::DebugFileWithNoDebugSymbols;
 use super::rules::DebugSymbolMigrationPossiblyComplete;
 use super::rules::DebianWatchUsesInsecureUri;
 use super::rules::DebugSymbolsDirectlyInUsrLibDebug;
@@ -2168,6 +2170,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &PackageContainsAncientFile,
         &MaintainerScriptSupportsAncientPackageVersion,
         &BinaryHasUnneededSection,
+        &DebugFileWithNoDebugSymbols,
     ]
 }
 
@@ -3415,6 +3418,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &PackageContainsAncientFile,
         &MaintainerScriptSupportsAncientPackageVersion,
         &BinaryHasUnneededSection,
+        &DebugFileWithNoDebugSymbols,
     ]
 }
 

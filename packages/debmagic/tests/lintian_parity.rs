@@ -411,6 +411,7 @@ const SOURCE_TREE_RECIPES: &[&str] = &[
     "checks/languages/r/files-r-data",
     "checks/languages/ruby/gem-homepage",
     "checks/lintian/override-context-mismatch",
+    "checks/languages/rust/template-description",
     "checks/nmu/changelog-file-symlink",
     "checks/nmu/generic-empty",
     "checks/nmu/legacy-binary",
@@ -1444,6 +1445,7 @@ const SOURCE_PACKAGE_RECIPES: &[&str] = &[
     "checks/languages/r/files-r-data",
     "checks/languages/ruby/gem-homepage",
     "checks/lintian/override-context-mismatch",
+    "checks/languages/rust/template-description",
     "checks/nmu/changelog-file-symlink",
     "checks/nmu/generic-empty",
     "checks/nmu/legacy-binary",
@@ -1936,6 +1938,7 @@ fn listed_group_recipes_match_vendored_catalogued() {
 #[test_case("checks/languages/r/files-r-data"; "checks_languages_r_files_r_data")]
 #[test_case("checks/languages/ruby/gem-homepage"; "checks_languages_ruby_gem_homepage")]
 #[test_case("checks/lintian/override-context-mismatch"; "checks_lintian_override_context_mismatch")]
+#[test_case("checks/languages/rust/template-description"; "checks_languages_rust_template_description")]
 #[test_case("checks/nmu/changelog-file-symlink"; "checks_nmu_changelog_file_symlink")]
 #[test_case("checks/nmu/generic-empty"; "checks_nmu_generic_empty")]
 #[test_case("checks/nmu/legacy-binary"; "checks_nmu_legacy_binary")]
@@ -2971,6 +2974,7 @@ fn lintian_parity_binary_package(recipe: &str) {
 #[test_case("checks/languages/r/files-r-data"; "checks_languages_r_files_r_data")]
 #[test_case("checks/languages/ruby/gem-homepage"; "checks_languages_ruby_gem_homepage")]
 #[test_case("checks/lintian/override-context-mismatch"; "checks_lintian_override_context_mismatch")]
+#[test_case("checks/languages/rust/template-description"; "checks_languages_rust_template_description")]
 #[test_case("checks/nmu/changelog-file-symlink"; "checks_nmu_changelog_file_symlink")]
 #[test_case("checks/nmu/generic-empty"; "checks_nmu_generic_empty")]
 #[test_case("checks/nmu/legacy-binary"; "checks_nmu_legacy_binary")]

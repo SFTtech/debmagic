@@ -145,6 +145,7 @@ use super::rules::ExecutableManualPage;
 use super::rules::ExecutableMenuFile;
 use super::rules::ExecutableStackInSharedLibrary;
 use super::rules::ExtraLicenseFile;
+use super::rules::ExtendedDescriptionIsProbablyTooShort;
 use super::rules::ExtraWhitespaceAroundNameInChangelogTrailer;
 use super::rules::FSSTNDDirInManualPage;
 use super::rules::FileContainsFixmePlaceholder;
@@ -2049,6 +2050,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &NoStrongDigestsInDsc,
         &CapitalizationErrorInDescription,
         &DescriptionMentionsPlannedFeatures,
+        &ExtendedDescriptionIsProbablyTooShort,
     ]
 }
 
@@ -3241,6 +3243,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &StrayFolderInManual,
         &CapitalizationErrorInDescription,
         &DescriptionMentionsPlannedFeatures,
+        &ExtendedDescriptionIsProbablyTooShort,
     ]
 }
 

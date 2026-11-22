@@ -209,6 +209,7 @@ use super::rules::LicenseProblemNonFreeRFCBCP78;
 use super::rules::LicenseProblemNvidiaIntellectual;
 use super::rules::LicenseProblemOldUnicode;
 use super::rules::MagicArchInArchList;
+use super::rules::MaintainerScriptCallsService;
 use super::rules::MaintainerScriptDoesNotCheckForExistenceOfInstalldocs;
 use super::rules::MaintainerScriptDoesNotCheckForExistenceOfUpdatemenus;
 use super::rules::MaintainerScriptSetsAlternativeImproperly;
@@ -2083,6 +2084,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &DesktopEntryContainsEncodingKey,
         &DesktopEntryLacksKeywordsEntry,
         &FileInEtcModprobeD,
+        &MaintainerScriptCallsService,
     ]
 }
 
@@ -3293,6 +3295,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &DesktopEntryContainsEncodingKey,
         &DesktopEntryLacksKeywordsEntry,
         &FileInEtcModprobeD,
+        &MaintainerScriptCallsService,
     ]
 }
 

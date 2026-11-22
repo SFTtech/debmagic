@@ -146,6 +146,7 @@ use super::rules::DependencyIsNotMultiArchified;
 use super::rules::DependsOnLibdb1Compat;
 use super::rules::DependsOnMiscPreDepends;
 use super::rules::DependsOnSpecificJavaDocPackage;
+use super::rules::DeprecatedConfigureFilename;
 use super::rules::DescriptionIsDhMakeTemplate;
 use super::rules::DevelopmentPackageShipsElfBinaryInPath;
 use super::rules::DescriptionMentionsPlannedFeatures;
@@ -2323,6 +2324,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &OredBuildDependsOnObsoletePackage,
         &TypoInManualPage,
         &CapitalizationErrorInDescriptionSynopsis,
+        &DeprecatedConfigureFilename,
     ]
 }
 
@@ -2758,6 +2760,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &HomepageInBinaryPackage,
         &BuildDependsOnPythonDevWithNoArchAny,
         &OredBuildDependsOnObsoletePackage,
+        &DeprecatedConfigureFilename,
     ]
 }
 

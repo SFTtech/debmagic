@@ -125,6 +125,7 @@ use super::rules::DebianUpstreamObsoletePath;
 use super::rules::DebianWatchContainsDhMakeTemplate;
 use super::rules::DebianWatchDoesNotCheckOpenpgpSignature;
 use super::rules::DebianWatchFileIsMissing;
+use super::rules::DebianWatchManglesDebianVersionImproperly;
 use super::rules::DebianWatchUsesInsecureUri;
 use super::rules::DebugFileWithNoDebugSymbols;
 use super::rules::DebugSymbolMigrationPossiblyComplete;
@@ -2241,6 +2242,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &DebianRulesContainsUnnecessaryGetOrigSourceTarget,
         &UnnecessarySourceDateEpochAssignment,
         &DebianWatchContainsDhMakeTemplate,
+        &DebianWatchManglesDebianVersionImproperly,
     ]
 }
 
@@ -2659,6 +2661,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &DebianRulesContainsUnnecessaryGetOrigSourceTarget,
         &UnnecessarySourceDateEpochAssignment,
         &DebianWatchContainsDhMakeTemplate,
+        &DebianWatchManglesDebianVersionImproperly,
     ]
 }
 

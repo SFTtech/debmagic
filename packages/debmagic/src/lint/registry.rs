@@ -423,6 +423,7 @@ use super::rules::UnknownEncodingInPoFile;
 use super::rules::UnknownEssentialValue;
 use super::rules::UnknownFileInDebianSource;
 use super::rules::UnknownJavaClassVersion;
+use super::rules::UnknownLocaleCode;
 use super::rules::UnknownMetaFieldInSymbolsFile;
 use super::rules::UnknownMultiArchValue;
 use super::rules::UnknownParagraphInDep5Copyright;
@@ -2003,6 +2004,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &PackageContainsEmptyDirectory,
         &ExtraLicenseFile,
         &VeryLongLineLengthInSourceFile,
+        &UnknownLocaleCode,
     ]
 }
 
@@ -3172,6 +3174,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &OldStyleConfigScript,
         &PackageContainsEmptyDirectory,
         &ExtraLicenseFile,
+        &UnknownLocaleCode,
     ]
 }
 

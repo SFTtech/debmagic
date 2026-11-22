@@ -396,6 +396,7 @@ use super::rules::ReadmeSourceIsDhMakeTemplate;
 use super::rules::RedundantBuildPrerequisites;
 use super::rules::RedundantControlRelation;
 use super::rules::RedundantInstallationPrerequisite;
+use super::rules::RedundantPriorityOptionalField;
 use super::rules::RelativeConffile;
 use super::rules::RenamedTag;
 use super::rules::RepeatedTriggerName;
@@ -2132,6 +2133,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &SystemdServiceFileMissingDocumentationKey,
         &AdoptedExtendedField,
         &DebianControlHasEmptyField,
+        &RedundantPriorityOptionalField,
     ]
 }
 
@@ -2528,6 +2530,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &RustBoilerplate,
         &AdoptedExtendedField,
         &DebianControlHasEmptyField,
+        &RedundantPriorityOptionalField,
     ]
 }
 

@@ -191,6 +191,7 @@ use super::rules::IsdefaultFlagIsDeprecated;
 use super::rules::JarContainsSource;
 use super::rules::JarNotInUsrShare;
 use super::rules::KillModeNone;
+use super::rules::LacksLdconfigTrigger;
 use super::rules::LibRecommendsDocumentation;
 use super::rules::LibappPerlPackageName;
 use super::rules::LibmoduleBuildPerlNeedsToBeInBuildDepends;
@@ -2071,6 +2072,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &OutOfDateStandardsVersion,
         &CuteField,
         &VcsFieldNotCanonical,
+        &LacksLdconfigTrigger,
     ]
 }
 
@@ -3275,6 +3277,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &ConflictsWithVersion,
         &OredDependsOnObsoletePackage,
         &WrongSectionAccordingToPackageName,
+        &LacksLdconfigTrigger,
     ]
 }
 

@@ -164,6 +164,8 @@ const SOURCE_TREE_RECIPES: &[&str] = &[
     "checks/debian/not-installed/triplet-in-library-path",
     "checks/debian/patches/dep3/bug-field-default-value",
     "checks/debian/patches/dep3/bug-not-contain-url",
+    "checks/debian/patches/dep3/empty-forwarded-no-bug",
+    "checks/debian/patches/dep3/forwarded-no",
     "checks/debian/patches/dep3/last-update",
     "checks/debian/patches/dep3/maybe-bug-debian",
     "checks/debian/patches/dep3/origin-field-default-value",
@@ -1256,6 +1258,8 @@ const SOURCE_PACKAGE_RECIPES: &[&str] = &[
     "checks/debian/not-installed/triplet-in-library-path",
     "checks/debian/patches/dep3/bug-field-default-value",
     "checks/debian/patches/dep3/bug-not-contain-url",
+    "checks/debian/patches/dep3/empty-forwarded-no-bug",
+    "checks/debian/patches/dep3/forwarded-no",
     "checks/debian/patches/dep3/last-update",
     "checks/debian/patches/dep3/maybe-bug-debian",
     "checks/debian/patches/dep3/origin-field-default-value",
@@ -1794,6 +1798,8 @@ fn listed_group_recipes_match_vendored_catalogued() {
 #[test_case("checks/debian/not-installed/triplet-in-library-path"; "checks_debian_not_installed_triplet_in_library_path")]
 #[test_case("checks/debian/patches/dep3/bug-field-default-value"; "checks_debian_patches_dep3_bug_field_default_value")]
 #[test_case("checks/debian/patches/dep3/bug-not-contain-url"; "checks_debian_patches_dep3_bug_not_contain_url")]
+#[test_case("checks/debian/patches/dep3/empty-forwarded-no-bug"; "checks_debian_patches_dep3_empty_forwarded_no_bug")]
+#[test_case("checks/debian/patches/dep3/forwarded-no"; "checks_debian_patches_dep3_forwarded_no")]
 #[test_case("checks/debian/patches/dep3/last-update"; "checks_debian_patches_dep3_last_update")]
 #[test_case("checks/debian/patches/dep3/maybe-bug-debian"; "checks_debian_patches_dep3_maybe_bug_debian")]
 #[test_case("checks/debian/patches/dep3/origin-field-default-value"; "checks_debian_patches_dep3_origin_field_default_value")]
@@ -2888,6 +2894,8 @@ fn lintian_parity_binary_package(recipe: &str) {
 #[test_case("checks/debian/not-installed/triplet-in-library-path"; "checks_debian_not_installed_triplet_in_library_path")]
 #[test_case("checks/debian/patches/dep3/bug-field-default-value"; "checks_debian_patches_dep3_bug_field_default_value")]
 #[test_case("checks/debian/patches/dep3/bug-not-contain-url"; "checks_debian_patches_dep3_bug_not_contain_url")]
+#[test_case("checks/debian/patches/dep3/empty-forwarded-no-bug"; "checks_debian_patches_dep3_empty_forwarded_no_bug")]
+#[test_case("checks/debian/patches/dep3/forwarded-no"; "checks_debian_patches_dep3_forwarded_no")]
 #[test_case("checks/debian/patches/dep3/last-update"; "checks_debian_patches_dep3_last_update")]
 #[test_case("checks/debian/patches/dep3/maybe-bug-debian"; "checks_debian_patches_dep3_maybe_bug_debian")]
 #[test_case("checks/debian/patches/dep3/origin-field-default-value"; "checks_debian_patches_dep3_origin_field_default_value")]

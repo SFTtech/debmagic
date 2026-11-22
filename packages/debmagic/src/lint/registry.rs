@@ -380,6 +380,7 @@ use super::rules::PackageSupersededByPerl;
 use super::rules::PackageUsesDebhelperButLacksBuildDepends;
 use super::rules::PackageUsesOldDebhelperCompatVersion;
 use super::rules::PackageUsesVendorSpecificPatchSeries;
+use super::rules::PatchNotForwardedUpstream;
 use super::rules::PatchedFileWithoutUtf8Name;
 use super::rules::PearChannelWithoutPkgPhpToolsBuilddep;
 use super::rules::PearPackageButMissingDependency;
@@ -2229,6 +2230,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &DistributionAndExperimentalMismatch,
         &InvalidDep3FormatPatchWrongBugDebianUrl,
         &InvalidDep3FormatPatchWrongLastUpdate,
+        &PatchNotForwardedUpstream,
     ]
 }
 
@@ -2641,6 +2643,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &UpstreamMetadataFileIsMissing,
         &InvalidDep3FormatPatchWrongBugDebianUrl,
         &InvalidDep3FormatPatchWrongLastUpdate,
+        &PatchNotForwardedUpstream,
     ]
 }
 

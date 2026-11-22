@@ -248,6 +248,7 @@ use super::rules::ImageFileHasConflictingName;
 use super::rules::ImageFileHasUnexpectedName;
 use super::rules::IncompatibleJavaBytecodeFormat;
 use super::rules::InconsistentAppstreamMetadataLicense;
+use super::rules::IncorrectLocaleCode;
 use super::rules::IncorrectPathForInterpreter;
 use super::rules::InitDScriptContainsSkeletonTemplateContent;
 use super::rules::InitDScriptDependsOnUnknownVirtualFacility;
@@ -2347,6 +2348,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &Dep3FormatPatchAuthorOrFromIsBetter,
         &InvalidDep3FormatPatchNoDescriptionAndSubject,
         &InvalidDep3FormatPatchNoOrigin,
+        &IncorrectLocaleCode,
     ]
 }
 
@@ -3667,6 +3669,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &CapitalizationErrorInDescriptionSynopsis,
         &BadIntendedDistribution,
         &DebianNewsEntryUsesAsterisk,
+        &IncorrectLocaleCode,
     ]
 }
 

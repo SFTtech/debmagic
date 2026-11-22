@@ -196,6 +196,7 @@ use super::rules::EmptyField;
 use super::rules::EmptyRustLibraryDeclaresProvides;
 use super::rules::EmptySharedLibrarySymbols;
 use super::rules::EmptyShlibs;
+use super::rules::EmptyUdebPackage;
 use super::rules::EmptyUpstreamSources;
 use super::rules::ExampleIncorrectPathForInterpreter;
 use super::rules::ExampleInterpreterNotAbsolute;
@@ -2357,6 +2358,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &DfsgVersionWithTilde,
         &CompressedDuplicate,
         &BinSbinMismatch,
+        &EmptyUdebPackage,
     ]
 }
 
@@ -3682,6 +3684,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &LocaleUsesLanguageGroupCode,
         &CompressedDuplicate,
         &BinSbinMismatch,
+        &EmptyUdebPackage,
     ]
 }
 

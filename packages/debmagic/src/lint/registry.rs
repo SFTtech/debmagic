@@ -167,6 +167,7 @@ use super::rules::DistributionAndExperimentalMismatch;
 use super::rules::DjangoPackageDoesNotDependOnDjango;
 use super::rules::DocBaseFileReferencesMissingFile;
 use super::rules::DocPackageDependsOnMainPackage;
+use super::rules::DotBeforeRepackCount;
 use super::rules::DuplicateFontFile;
 use super::rules::DuplicateGlobbingPatterns;
 use super::rules::DuplicateOverrideContext;
@@ -2295,6 +2296,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &DocBaseFileReferencesMissingFile,
         &BinariesHaveFileConflict,
         &AnticipatedRepackCount,
+        &DotBeforeRepackCount,
     ]
 }
 
@@ -2719,6 +2721,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &LicenseProblemMd5sumNonDistributableFile,
         &LicenseProblemNonFreeImgLenna,
         &AnticipatedRepackCount,
+        &DotBeforeRepackCount,
     ]
 }
 

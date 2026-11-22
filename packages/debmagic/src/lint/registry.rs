@@ -94,6 +94,7 @@ use super::rules::DebianRulesUsesSpecialShellVariable;
 use super::rules::DebianRulesUsesUnnecessaryDhArgument;
 use super::rules::DebianRulesUsesWrongEnvironmentVariable;
 use super::rules::DebianUpstreamObsoletePath;
+use super::rules::DebugSymbolMigrationPossiblyComplete;
 use super::rules::DebugSymbolsDirectlyInUsrLibDebug;
 use super::rules::DebugSymbolsNotDetached;
 use super::rules::DeclaresPossiblyConflictingDebhelperCompatVersions;
@@ -1973,6 +1974,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &QuiltPatchMissingDescription,
         &DebianRulesParsesDpkgParsechangelog,
         &DebianRulesUsesAsNeededLinkerFlag,
+        &DebugSymbolMigrationPossiblyComplete,
     ]
 }
 
@@ -2345,6 +2347,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &QuiltPatchMissingDescription,
         &DebianRulesParsesDpkgParsechangelog,
         &DebianRulesUsesAsNeededLinkerFlag,
+        &DebugSymbolMigrationPossiblyComplete,
     ]
 }
 

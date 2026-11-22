@@ -489,9 +489,9 @@ pub(crate) use debian_rules::{
     DebianRulesUsesAsNeededLinkerFlag, DebianRulesUsesDebBuildOpts,
     DebianRulesUsesInstalledPythonVersions, DebianRulesUsesSpecialShellVariable,
     DebianRulesUsesSupportedPythonVersionsWithoutPythonAllBuildDepends,
-    DebianRulesUsesWrongEnvironmentVariable, MissingBuildDependsForCleanTargetInDebianRules,
-    OverrideDhCleanDoesNotCallDhClean, OverrideDhFixpermsDoesNotCallDhFixperms,
-    RulesRequireBuildPrerequisite,
+    DebianRulesUsesWrongEnvironmentVariable, DebugSymbolMigrationPossiblyComplete,
+    MissingBuildDependsForCleanTargetInDebianRules, OverrideDhCleanDoesNotCallDhClean,
+    OverrideDhFixpermsDoesNotCallDhFixperms, RulesRequireBuildPrerequisite,
 };
 pub(crate) use debian_shlibs::{
     DistantPrerequisiteInShlibs, DuplicateEntryInSymbolsControlFile, DuplicateInShlibs,

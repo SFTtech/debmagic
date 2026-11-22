@@ -9,6 +9,7 @@ use super::rules::AddComponentCopyright;
 use super::rules::AdoptedExtendedField;
 use super::rules::AlienTag;
 use super::rules::AlternatesNotAllowed;
+use super::rules::AnticipatedRepackCount;
 use super::rules::Apache2DeprecatedAuthConfig;
 use super::rules::Apache2ModuleDoesNotDependOnApache2Api;
 use super::rules::Apache2ModuleDoesNotShipLoadFile;
@@ -2293,6 +2294,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &UsrShareDocSymlinkToForeignPackage,
         &DocBaseFileReferencesMissingFile,
         &BinariesHaveFileConflict,
+        &AnticipatedRepackCount,
     ]
 }
 
@@ -2716,6 +2718,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &DhInstallInsteadOfDhInstallmodules,
         &LicenseProblemMd5sumNonDistributableFile,
         &LicenseProblemNonFreeImgLenna,
+        &AnticipatedRepackCount,
     ]
 }
 

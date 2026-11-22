@@ -394,6 +394,7 @@ pub(crate) use fields_distribution::MultipleDistributionsInChangesFile;
 pub(crate) use fields_distribution::UnreleasedChanges;
 pub(crate) use fields_distribution::UploadHasBackportsVersionNumber;
 pub(crate) use fields_distribution::BackportsChangesMissing;
+pub(crate) use fields_distribution::BackportsUploadHasIncorrectVersionNumber;
 pub(crate) use fields_distribution::BadDistributionInChangesFile;
 pub(crate) use fields_empty::EmptyField;
 pub(crate) use fields_format::MalformedChangesFile;

@@ -630,7 +630,8 @@ pub(crate) use files_foreign::{
     MacosDsStoreFileInPackage, MacosResourceForkFileInPackage,
     PackageContainsDocumentationOutsideUsrShareDoc, PackageContainsInfoDirFile,
     PackageContainsLindaOverride, PackageContainsReadmeForOtherPlatformOrDistro,
-    PackageInstallsAppimage, WindowsDevelFileInPackage, WindowsThumbnailDatabaseInPackage,
+    PackageInstallsAppimage, UdebContainsDocumentationFile, WindowsDevelFileInPackage,
+    WindowsThumbnailDatabaseInPackage,
 };
 pub(crate) use files_hard_links::PackageContainsHardlink;
 pub(crate) use files_hierarchy::{

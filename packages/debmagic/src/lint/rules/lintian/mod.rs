@@ -892,6 +892,11 @@ pub(crate) use debian_patches::{
     PatchFilePresentButNotMentionedInSeries, PatchNotForwardedUpstream,
     PatchSystemButNoSourceReadme, QuiltBuildDepButNoSeriesFile, QuiltPatchMissingDescription,
     QuiltPatchUsesDpatchPlaceholder, QuiltPatchUsingTemplateDescription,
+    Dep3FormatPatchAuthorOrFromIsBetter, Format30ButDebianChangesPatch,
+    InvalidDep3FormatPatchBugFieldDefaultValue, InvalidDep3FormatPatchBugNotContainUrl,
+    InvalidDep3FormatPatchMaybeBugDebian, InvalidDep3FormatPatchOriginFieldDefaultValue,
+    PackageUsesVendorSpecificPatchSeries, PatchFilePresentButNotMentionedInSeries,
+    PatchSystemButNoSourceReadme, QuiltBuildDepButNoSeriesFile, QuiltPatchMissingDescription,
     QuiltPatchWithNonStandardOptions, QuiltSeriesButNoBuildDep, QuiltSeriesWithoutTrailingNewline,
 };
 pub(crate) use debian_po_debconf::{

@@ -535,6 +535,7 @@ use super::rules::UnwantedPathTooSpecific;
 use super::rules::UploadHasBackportsVersionNumber;
 use super::rules::UploaderNameMissing;
 use super::rules::UpstartJobInEtcInitDNotRegisteredViaUpdateRcD;
+use super::rules::UpstreamMetadataFieldUnknown;
 use super::rules::UpstreamMetadataInNativeSource;
 use super::rules::UpstreamMetadataIsNotAFile;
 use super::rules::UselessAutoreconfBuildDepends;
@@ -2197,6 +2198,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &PackageBuildsDbgAndDbgsymVariants,
         &UnreleasedChanges,
         &UploadHasBackportsVersionNumber,
+        &UpstreamMetadataFieldUnknown,
     ]
 }
 
@@ -2599,6 +2601,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &SourceContainsPrebuiltJavascriptObject,
         &SourceContainsPrebuiltPythonObject,
         &SourceIsMissing,
+        &UpstreamMetadataFieldUnknown,
     ]
 }
 

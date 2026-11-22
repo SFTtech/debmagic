@@ -326,6 +326,7 @@ use super::rules::RcVersionGreaterThanExpectedVersion;
 use super::rules::ReadmeDebianContainsDebmakeTemplate;
 use super::rules::ReadmeSourceIsDhMakeTemplate;
 use super::rules::RedundantBuildPrerequisites;
+use super::rules::RedundantControlRelation;
 use super::rules::RedundantInstallationPrerequisite;
 use super::rules::RelativeConffile;
 use super::rules::RepeatedTriggerName;
@@ -1955,6 +1956,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &LicenseProblemGfdlNonOfficialText,
         &PackageUsesOldDebhelperCompatVersion,
         &DebianChangelogLineTooShort,
+        &RedundantControlRelation,
     ]
 }
 
@@ -2320,6 +2322,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &LicenseProblemGfdlInvariants,
         &LicenseProblemGfdlNonOfficialText,
         &PackageUsesOldDebhelperCompatVersion,
+        &RedundantControlRelation,
     ]
 }
 

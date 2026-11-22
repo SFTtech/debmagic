@@ -606,6 +606,7 @@ pub(crate) use debian_watch::{
     MultipleDebianWatchFileStandards, ObsoleteDebianWatchFileStandard,
     UnknownDebianWatchFileStandard,
     DebianWatchCouldVerifyDownload, DebianWatchFilePubkeyFileIsMissing,
+    DebianWatchFileIsMissing, DebianWatchFilePubkeyFileIsMissing,
     DebianWatchFileSpecifiesOldUpstreamVersion, DebianWatchFileSpecifiesWrongUpstreamVersion,
     DebianWatchFileUsesDeprecatedGithubredir, DebianWatchFileUsesDeprecatedSfRedirectorMethod,
     DebianWatchLacksSourceforgeRedirector, DebianWatchLineInvalid, DebianWatchNotManglingVersion,

@@ -1055,6 +1055,10 @@ pub(crate) use rules_and_control::{
     ExecutableDebhelperFileWithoutBeingExecutable, PackageFileIsExecutable,
     PackageUsesDebhelperButLacksBuildDepends, PackageUsesDhExecButLacksBuildDepends,
     PackageUsesDhRunitButLacksBreaksSubstvar, PackageUsesOldDebhelperCompatVersion,
+    DhExecSubstUnknownVariable, DhInstallmanpagesIsObsolete, DhQuiltAddonButQuiltSourceFormat,
+    ExcessiveDebhelperOverrides, ExecutableDebhelperFileWithoutBeingExecutable,
+    PackageFileIsExecutable, PackageUsesDebhelperButLacksBuildDepends,
+    PackageUsesDhExecButLacksBuildDepends, PackageUsesOldDebhelperCompatVersion,
     Python3DependsButNoPython3Helper, TemporaryDebhelperFile, UselessAutoreconfBuildDepends,
     WeakDependencyOnMiscDepends,
 };

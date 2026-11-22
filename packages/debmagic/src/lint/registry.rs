@@ -111,6 +111,7 @@ use super::rules::DependsOnMiscPreDepends;
 use super::rules::DependsOnSpecificJavaDocPackage;
 use super::rules::DescriptionIsDhMakeTemplate;
 use super::rules::DevelopmentPackageShipsElfBinaryInPath;
+use super::rules::DescriptionMentionsPlannedFeatures;
 use super::rules::DhCleanKIsDeprecated;
 use super::rules::DhExecInstallNotAllowedHere;
 use super::rules::DhExecPrivateHelper;
@@ -2047,6 +2048,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &StrayFolderInManual,
         &NoStrongDigestsInDsc,
         &CapitalizationErrorInDescription,
+        &DescriptionMentionsPlannedFeatures,
     ]
 }
 
@@ -3238,6 +3240,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &PythonTracebackInManpage,
         &StrayFolderInManual,
         &CapitalizationErrorInDescription,
+        &DescriptionMentionsPlannedFeatures,
     ]
 }
 

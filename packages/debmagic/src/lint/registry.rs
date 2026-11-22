@@ -379,6 +379,7 @@ use super::rules::ShipsUndeclaredSharedLibrary;
 use super::rules::SourceContainsEditorBackupFile;
 use super::rules::SourceContainsPatchFailureFile;
 use super::rules::SourceContainsPrebuiltBinary;
+use super::rules::SourceContainsPrebuiltDoxygenDocumentation;
 use super::rules::SourceContainsPrebuiltMsHelpFile;
 use super::rules::SourceContainsPrebuiltSilverlightObject;
 use super::rules::SourceContainsWafBinary;
@@ -2033,6 +2034,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &PackageContainsDocumentationOutsideUsrShareDoc,
         &PackageContainsUpstreamInstallationDocumentation,
         &UdebContainsDocumentationFile,
+        &SourceContainsPrebuiltDoxygenDocumentation,
     ]
 }
 
@@ -2418,6 +2420,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &DebianWatchUsesInsecureUri,
         &DebianControlHasObsoleteDbgPackage,
         &FileContainsFixmePlaceholder,
+        &SourceContainsPrebuiltDoxygenDocumentation,
     ]
 }
 

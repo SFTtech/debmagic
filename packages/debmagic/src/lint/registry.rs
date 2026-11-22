@@ -130,6 +130,7 @@ use super::rules::DebianWatchManglesDebianVersionImproperly;
 use super::rules::DebianWatchManglesUpstreamVersionImproperly;
 use super::rules::DebianWatchUsesInsecureUri;
 use super::rules::DebugFileWithNoDebugSymbols;
+use super::rules::DebugPackageForMultiArchSamePkgNotCoinstallable;
 use super::rules::DebugSymbolMigrationPossiblyComplete;
 use super::rules::DebianWatchUsesInsecureUri;
 use super::rules::DebugSymbolsDirectlyInUsrLibDebug;
@@ -2285,6 +2286,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &MissingNoticeFileForApacheLicense,
         &LacksUnversionedLinkToSharedLibrary,
         &PackageContainsBrokenSymlinkWildcard,
+        &DebugPackageForMultiArchSamePkgNotCoinstallable,
     ]
 }
 
@@ -3609,6 +3611,7 @@ pub(crate) fn group_rules() -> &'static [&'static dyn GroupRule] {
         &MissingNoticeFileForApacheLicense,
         &LacksUnversionedLinkToSharedLibrary,
         &PackageContainsBrokenSymlinkWildcard,
+        &DebugPackageForMultiArchSamePkgNotCoinstallable,
     ]
 }
 

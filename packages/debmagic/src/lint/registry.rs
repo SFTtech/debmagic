@@ -171,6 +171,7 @@ use super::rules::LibmoduleBuildPerlNeedsToBeInBuildDepends;
 use super::rules::LibmoduleBuildTinyPerlNeedsToBeInBuildDepends;
 use super::rules::LicenseProblemCcByNcSa;
 use super::rules::LicenseProblemGfdlInvariants;
+use super::rules::LicenseProblemGfdlNonOfficialText;
 use super::rules::LicenseProblemJsonEvil;
 use super::rules::LicenseProblemMd5sumNonFreeFile;
 use super::rules::LicenseProblemNonFreeRFC;
@@ -1949,6 +1950,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &UndeclaredElfPrerequisites,
         &MissingDependencyOnNumpyAbi,
         &LicenseProblemGfdlInvariants,
+        &LicenseProblemGfdlNonOfficialText,
     ]
 }
 
@@ -2312,6 +2314,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &SubstvarSourceVersionIsDeprecated,
         &SourcePackageComponentHasLongFileName,
         &LicenseProblemGfdlInvariants,
+        &LicenseProblemGfdlNonOfficialText,
     ]
 }
 

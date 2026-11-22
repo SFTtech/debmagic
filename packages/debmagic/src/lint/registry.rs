@@ -538,6 +538,7 @@ use super::rules::UpstartJobInEtcInitDNotRegisteredViaUpdateRcD;
 use super::rules::UpstreamMetadataFieldUnknown;
 use super::rules::UpstreamMetadataInNativeSource;
 use super::rules::UpstreamMetadataIsNotAFile;
+use super::rules::UpstreamMetadataMissingBugTracking;
 use super::rules::UselessAutoreconfBuildDepends;
 use super::rules::UsesDeprecatedAdttmp;
 use super::rules::UsesDeprecatedPythonStdlib;
@@ -2199,6 +2200,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &UnreleasedChanges,
         &UploadHasBackportsVersionNumber,
         &UpstreamMetadataFieldUnknown,
+        &UpstreamMetadataMissingBugTracking,
     ]
 }
 
@@ -2602,6 +2604,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &SourceContainsPrebuiltPythonObject,
         &SourceIsMissing,
         &UpstreamMetadataFieldUnknown,
+        &UpstreamMetadataMissingBugTracking,
     ]
 }
 

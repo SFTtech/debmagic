@@ -34,6 +34,7 @@ use super::rules::BadVersionInRelation;
 use super::rules::BadVersionNumber;
 use super::rules::BashTermInPosixShell;
 use super::rules::BinaryCompiledWithProfilingEnabled;
+use super::rules::BinaryHasUnneededSection;
 use super::rules::BinaryInEtc;
 use super::rules::BinaryNmuDebianRevisionInSource;
 use super::rules::BinaryPackageDependsOnToolchainPackage;
@@ -2166,6 +2167,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &MalformedDebArchive,
         &PackageContainsAncientFile,
         &MaintainerScriptSupportsAncientPackageVersion,
+        &BinaryHasUnneededSection,
     ]
 }
 
@@ -3412,6 +3414,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &MalformedDebArchive,
         &PackageContainsAncientFile,
         &MaintainerScriptSupportsAncientPackageVersion,
+        &BinaryHasUnneededSection,
     ]
 }
 

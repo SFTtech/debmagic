@@ -627,6 +627,15 @@ pub(crate) use debian_watch::{
     DebianWatchNotManglingVersion, DebianWatchUsesInsecureUri, MissingDebianWatchFileStandard,
     MultipleDebianWatchFileStandards, ObsoleteDebianWatchFileStandard,
     UnknownDebianWatchFileStandard,
+    DebianWatchContainsDhMakeTemplate, DebianWatchCouldVerifyDownload,
+    DebianWatchDoesNotCheckOpenpgpSignature, DebianWatchFileIsMissing,
+    DebianWatchFilePubkeyFileIsMissing, DebianWatchFileSpecifiesOldUpstreamVersion,
+    DebianWatchFileSpecifiesWrongUpstreamVersion, DebianWatchFileUsesDeprecatedGithubredir,
+    DebianWatchFileUsesDeprecatedSfRedirectorMethod, DebianWatchLacksSourceforgeRedirector,
+    DebianWatchLineInvalid, DebianWatchManglesDebianVersionImproperly,
+    DebianWatchManglesUpstreamVersionImproperly, DebianWatchNotManglingVersion,
+    DebianWatchUsesInsecureUri, MissingDebianWatchFileStandard, MultipleDebianWatchFileStandards,
+    ObsoleteDebianWatchFileStandard, UnknownDebianWatchFileStandard,
 };
 pub(crate) use description::{
     CapitalizationErrorInDescription, DescriptionContainsDhMakePerlTemplate,

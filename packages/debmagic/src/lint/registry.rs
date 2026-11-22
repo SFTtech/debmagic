@@ -97,6 +97,7 @@ use super::rules::DebianRulesUsesWrongEnvironmentVariable;
 use super::rules::DebianUpstreamObsoletePath;
 use super::rules::DebianWatchDoesNotCheckOpenpgpSignature;
 use super::rules::DebugSymbolMigrationPossiblyComplete;
+use super::rules::DebianWatchUsesInsecureUri;
 use super::rules::DebugSymbolsDirectlyInUsrLibDebug;
 use super::rules::DebugSymbolsNotDetached;
 use super::rules::DeclaresPossiblyConflictingDebhelperCompatVersions;
@@ -2019,6 +2020,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &InitDScriptDoesNotImplementStatusOption,
         &ClojurePackageButNotDhClojure,
         &OcamlDanglingCmx,
+        &DebianWatchUsesInsecureUri,
     ]
 }
 
@@ -2401,6 +2403,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &VeryLongLineLengthInSourceFile,
         &SourceContainsPrebuiltBinary,
         &ClojurePackageButNotDhClojure,
+        &DebianWatchUsesInsecureUri,
     ]
 }
 

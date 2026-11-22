@@ -532,6 +532,12 @@ pub(crate) use debian_watch::{
     DebianWatchLineInvalid, DebianWatchNotManglingVersion, MissingDebianWatchFileStandard,
     MultipleDebianWatchFileStandards, ObsoleteDebianWatchFileStandard,
     UnknownDebianWatchFileStandard,
+    DebianWatchCouldVerifyDownload, DebianWatchFilePubkeyFileIsMissing,
+    DebianWatchFileSpecifiesOldUpstreamVersion, DebianWatchFileSpecifiesWrongUpstreamVersion,
+    DebianWatchFileUsesDeprecatedGithubredir, DebianWatchFileUsesDeprecatedSfRedirectorMethod,
+    DebianWatchLacksSourceforgeRedirector, DebianWatchLineInvalid, DebianWatchNotManglingVersion,
+    DebianWatchUsesInsecureUri, MissingDebianWatchFileStandard, MultipleDebianWatchFileStandards,
+    ObsoleteDebianWatchFileStandard, UnknownDebianWatchFileStandard,
 };
 pub(crate) use description::{
     DescriptionContainsDhMakePerlTemplate, DescriptionContainsInvalidControlStatement,

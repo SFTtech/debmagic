@@ -411,6 +411,7 @@ use super::rules::TrailingWhitespace;
 use super::rules::TransitionalPackageNotOldlibsOptional;
 use super::rules::TripletDirAndArchitectureMismatch;
 use super::rules::TruetypeFontWrongFilename;
+use super::rules::TypelibInArchAllPackage;
 use super::rules::TypelibMissingGirDepends;
 use super::rules::TypelibNotInMultiarchDirectory;
 use super::rules::TypelibPackageNameDoesNotMatch;
@@ -2023,6 +2024,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &OcamlDanglingCmx,
         &DebianWatchUsesInsecureUri,
         &DebianControlHasObsoleteDbgPackage,
+        &TypelibInArchAllPackage,
     ]
 }
 
@@ -3202,6 +3204,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &ImageFileHasUnexpectedName,
         &InitDScriptDoesNotImplementStatusOption,
         &OcamlDanglingCmx,
+        &TypelibInArchAllPackage,
     ]
 }
 

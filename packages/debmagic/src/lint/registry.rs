@@ -249,6 +249,7 @@ use super::rules::NmuInChangelog;
 use super::rules::NoDebianChanges;
 use super::rules::NoDhSequencer;
 use super::rules::NoShlibs;
+use super::rules::NoStrongDigestsInDsc;
 use super::rules::NoTemplateName;
 use super::rules::NodejsModuleInstalledInBadDirectory;
 use super::rules::NonStandardApache2ModulePackageName;
@@ -2043,6 +2044,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &AcuteAccentInManualPage,
         &PythonTracebackInManpage,
         &StrayFolderInManual,
+        &NoStrongDigestsInDsc,
     ]
 }
 
@@ -2429,6 +2431,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &DebianControlHasObsoleteDbgPackage,
         &FileContainsFixmePlaceholder,
         &SourceContainsPrebuiltDoxygenDocumentation,
+        &NoStrongDigestsInDsc,
     ]
 }
 

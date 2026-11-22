@@ -266,6 +266,7 @@ const SOURCE_TREE_RECIPES: &[&str] = &[
     "checks/documentation/doxygen/cruft-doxygen-documentation",
     "checks/documentation/doxygen/files-doxygen-documentation",
     "checks/fields/architecture/magic-architecture-srcpkg-wrong",
+    "checks/fields/checksums/no-sha256-checksum",
     "checks/fields/dm-upload-allowed/fields-dmua",
     "checks/fields/dm-upload-allowed/legacy-binary",
     "checks/fields/dm-upload-allowed/legacy-foo++",
@@ -1244,6 +1245,7 @@ const SOURCE_PACKAGE_RECIPES: &[&str] = &[
     "checks/documentation/doxygen/cruft-doxygen-documentation",
     "checks/documentation/doxygen/files-doxygen-documentation",
     "checks/fields/architecture/magic-architecture-srcpkg-wrong",
+    "checks/fields/checksums/no-sha256-checksum",
     "checks/fields/dm-upload-allowed/fields-dmua",
     "checks/fields/dm-upload-allowed/legacy-binary",
     "checks/fields/dm-upload-allowed/legacy-foo++",
@@ -1692,6 +1694,7 @@ fn listed_source_package_recipes_match_vendored_catalogued() {
 #[test_case("checks/documentation/doxygen/cruft-doxygen-documentation"; "checks_documentation_doxygen_cruft_doxygen_documentation")]
 #[test_case("checks/documentation/doxygen/files-doxygen-documentation"; "checks_documentation_doxygen_files_doxygen_documentation")]
 #[test_case("checks/fields/architecture/magic-architecture-srcpkg-wrong"; "checks_fields_architecture_magic_architecture_srcpkg_wrong")]
+#[test_case("checks/fields/checksums/no-sha256-checksum"; "checks_fields_checksums_no_sha256_checksum")]
 #[test_case("checks/fields/dm-upload-allowed/fields-dmua"; "checks_fields_dm_upload_allowed_fields_dmua")]
 #[test_case("checks/fields/dm-upload-allowed/legacy-binary"; "checks_fields_dm_upload_allowed_legacy_binary")]
 #[test_case("checks/fields/dm-upload-allowed/legacy-foo++"; "checks_fields_dm_upload_allowed_legacy_foo_")]
@@ -2672,6 +2675,7 @@ fn lintian_parity_binary_package(recipe: &str) {
 #[test_case("checks/documentation/doxygen/cruft-doxygen-documentation"; "checks_documentation_doxygen_cruft_doxygen_documentation")]
 #[test_case("checks/documentation/doxygen/files-doxygen-documentation"; "checks_documentation_doxygen_files_doxygen_documentation")]
 #[test_case("checks/fields/architecture/magic-architecture-srcpkg-wrong"; "checks_fields_architecture_magic_architecture_srcpkg_wrong")]
+#[test_case("checks/fields/checksums/no-sha256-checksum"; "checks_fields_checksums_no_sha256_checksum")]
 #[test_case("checks/fields/dm-upload-allowed/fields-dmua"; "checks_fields_dm_upload_allowed_fields_dmua")]
 #[test_case("checks/fields/dm-upload-allowed/legacy-binary"; "checks_fields_dm_upload_allowed_legacy_binary")]
 #[test_case("checks/fields/dm-upload-allowed/legacy-foo++"; "checks_fields_dm_upload_allowed_legacy_foo_")]

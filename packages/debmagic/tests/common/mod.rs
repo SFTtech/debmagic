@@ -939,6 +939,10 @@ const RECIPES_THE_HOST_CANNOT_BUILD: &[(&str, &str)] = &[
         "checks/debian/copyright/dep5/components/control-file-upstream-signature-missing",
         "the harness does not synthesize the `signed`, `noext` and `component` orig tarballs, so dpkg-source builds a .dsc without them and no component is known",
     ),
+    (
+        "checks/fields/checksums/no-sha256-checksum",
+        "the recipe's `build-spec/post-build.sh` strips `Checksums-Sha256` from the `.dsc`, and the harness does not run post-build scripts",
+    ),
 ];
 
 /// Recipes whose expected hints cannot show up in a Source tree, because the
@@ -951,6 +955,10 @@ const RECIPES_SKIPPED_FOR_SOURCE_TREE: &[(&str, &str)] = &[
     (
         "checks/archive/file/name/length/filename-length-really-really-really-really-long-package-name",
         "the hints name the orig and debian tarballs of the Files field of a .dsc, which a Source tree does not have",
+    ),
+    (
+        "checks/fields/checksums/no-sha256-checksum",
+        "the hint is about the built `.dsc`'s `Checksums-Sha256`, and a Source tree has no `.dsc`",
     ),
 ];
 

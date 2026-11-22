@@ -107,6 +107,7 @@ use super::rules::DebianControlHasObsoleteDbgPackage;
 use super::rules::DebianControlHasUnusualFieldSpacing;
 use super::rules::DebianControlHasObsoleteDbgPackage;
 use super::rules::DebianRulesContainsUnnecessaryGetOrigSourceTarget;
+use super::rules::DebianNewsEntryUsesAsterisk;
 use super::rules::DebianRulesDefinesDpkgBuildApi;
 use super::rules::DebianRulesIsDhMakeTemplate;
 use super::rules::DebianRulesIsSymlink;
@@ -2333,6 +2334,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &DhExecSubstUnknownVariable,
         &DhExecUselessUsage,
         &BadIntendedDistribution,
+        &DebianNewsEntryUsesAsterisk,
     ]
 }
 
@@ -3646,6 +3648,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &TypoInManualPage,
         &CapitalizationErrorInDescriptionSynopsis,
         &BadIntendedDistribution,
+        &DebianNewsEntryUsesAsterisk,
     ]
 }
 

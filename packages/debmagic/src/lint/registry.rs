@@ -317,6 +317,7 @@ use super::rules::MaintainerScriptSetsAlternativeImproperly;
 use super::rules::MaintainerScriptSupportsAncientPackageVersion;
 use super::rules::MaintainerScriptSwitchesDirToSymlinkUnsafely;
 use super::rules::MaintainerScriptWithoutSetE;
+use super::rules::MaintainerShellScriptFailsSyntaxCheck;
 use super::rules::MaintainerUploadHasIncorrectVersionNumber;
 use super::rules::MalformedChangesFile;
 use super::rules::MalformedDebArchive;
@@ -2381,6 +2382,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &DebianPyversionsIsObsolete,
         &LicenseProblemFontAdobeCopyrightedFragment,
         &LicenseProblemFontAdobeCopyrightedFragmentNoCredit,
+        &MaintainerShellScriptFailsSyntaxCheck,
     ]
 }
 
@@ -3718,6 +3720,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &InitDScriptMissingLsbShortDescription,
         &LicenseProblemFontAdobeCopyrightedFragment,
         &LicenseProblemFontAdobeCopyrightedFragmentNoCredit,
+        &MaintainerShellScriptFailsSyntaxCheck,
     ]
 }
 

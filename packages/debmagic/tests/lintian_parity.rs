@@ -1615,6 +1615,7 @@ const GROUP_RECIPES: &[&str] = &[
     "checks/fields/format/changes-missing-format",
     "checks/fields/mail-address/changed-by-no-name",
     "checks/fields/urgency/generic-empty",
+    "checks/debhelper/debhelper-dh-runit-but-lacks-breaks-substvar",
     "checks/desktop/gnome/gir/gir",
     "checks/fields/version/fields-version-bad",
     "checks/fields/version/legacy-fields",
@@ -3265,6 +3266,7 @@ fn lintian_parity_source_package(recipe: &str) {
 #[test_case("checks/fields/format/changes-missing-format"; "checks_fields_format_changes_missing_format")]
 #[test_case("checks/fields/mail-address/changed-by-no-name"; "checks_fields_mail_address_changed_by_no_name")]
 #[test_case("checks/fields/urgency/generic-empty"; "checks_fields_urgency_generic_empty")]
+#[test_case("checks/debhelper/debhelper-dh-runit-but-lacks-breaks-substvar"; "checks_debhelper_debhelper_dh_runit_but_lacks_breaks_substvar")]
 #[test_case("checks/desktop/gnome/gir/gir"; "checks_desktop_gnome_gir_gir")]
 #[test_case("checks/fields/version/fields-version-bad"; "checks_fields_version_fields_version_bad")]
 #[test_case("checks/fields/version/legacy-fields"; "checks_fields_version_legacy_fields")]

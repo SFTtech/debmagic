@@ -395,6 +395,7 @@ use super::rules::PackageNotLowercase;
 use super::rules::PackagePlaceholderInSymbolsFile;
 use super::rules::PackageSupersededByPerl;
 use super::rules::PackageUsesDebhelperButLacksBuildDepends;
+use super::rules::PackageUsesDhRunitButLacksBreaksSubstvar;
 use super::rules::PackageUsesOldDebhelperCompatVersion;
 use super::rules::PackageUsesVendorSpecificPatchSeries;
 use super::rules::PatchNotForwardedUpstream;
@@ -2275,6 +2276,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &LicenseProblemMd5sumNonDistributableFile,
         &LicenseProblemNonFreeImgLenna,
         &GirMissingTypelibDependency,
+        &PackageUsesDhRunitButLacksBreaksSubstvar,
     ]
 }
 
@@ -3594,6 +3596,7 @@ pub(crate) fn group_rules() -> &'static [&'static dyn GroupRule] {
     &[
         &IntraSourcePackageCircularDependency,
         &GirMissingTypelibDependency,
+        &PackageUsesDhRunitButLacksBreaksSubstvar,
     ]
 }
 

@@ -286,6 +286,7 @@ use super::rules::ObsoleteRelationForm;
 use super::rules::ObsoleteRelationFormInSource;
 use super::rules::ObsoleteRuntimeTestsRestriction;
 use super::rules::OcamlDanglingCmx;
+use super::rules::OcamlDanglingCmi;
 use super::rules::OddPermissionsOnSharedLibrary;
 use super::rules::OddPlaceForManualPage;
 use super::rules::OldStyleConfigScript;
@@ -2095,6 +2096,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &MaintainerScriptCallsService,
         &BadSectionInChangesFile,
         &IntraSourcePackageCircularDependency,
+        &OcamlDanglingCmi,
     ]
 }
 
@@ -3306,6 +3308,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &DesktopEntryLacksKeywordsEntry,
         &FileInEtcModprobeD,
         &MaintainerScriptCallsService,
+        &OcamlDanglingCmi,
     ]
 }
 

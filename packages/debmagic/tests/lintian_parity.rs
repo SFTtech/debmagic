@@ -883,6 +883,7 @@ const BINARY_PACKAGE_RECIPES: &[&str] = &[
     "checks/languages/javascript/nodejs/pkg-js-tools-test-is-empty",
     "checks/languages/javascript/nodejs/pkg-js-tools-test-is-missing",
     "checks/languages/ocaml/byte-code/compiled/ocaml-general",
+    "checks/languages/ocaml/byte-code/interface/ocaml-general",
     "checks/languages/ocaml/byte-code/library/ocaml-general",
     "checks/languages/ocaml/byte-code/plugin/ocaml-general",
     "checks/languages/perl/files-foo-in-bar",
@@ -2380,6 +2381,7 @@ fn lintian_parity_source_tree(recipe: &str) {
 #[test_case("checks/languages/javascript/nodejs/pkg-js-tools-test-is-empty"; "checks_languages_javascript_nodejs_pkg_js_tools_test_is_empty")]
 #[test_case("checks/languages/javascript/nodejs/pkg-js-tools-test-is-missing"; "checks_languages_javascript_nodejs_pkg_js_tools_test_is_missing")]
 #[test_case("checks/languages/ocaml/byte-code/compiled/ocaml-general"; "checks_languages_ocaml_byte_code_compiled_ocaml_general")]
+#[test_case("checks/languages/ocaml/byte-code/interface/ocaml-general"; "checks_languages_ocaml_byte_code_interface_ocaml_general")]
 #[test_case("checks/languages/ocaml/byte-code/library/ocaml-general"; "checks_languages_ocaml_byte_code_library_ocaml_general")]
 #[test_case("checks/languages/ocaml/byte-code/plugin/ocaml-general"; "checks_languages_ocaml_byte_code_plugin_ocaml_general")]
 #[test_case("checks/languages/perl/files-foo-in-bar"; "checks_languages_perl_files_foo_in_bar")]

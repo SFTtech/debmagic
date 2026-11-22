@@ -26,6 +26,7 @@ use super::rules::BadRelation;
 use super::rules::BadSectionInChangesFile;
 use super::rules::BadVersionInRelation;
 use super::rules::BadVersionNumber;
+use super::rules::BashTermInPosixShell;
 use super::rules::BinaryCompiledWithProfilingEnabled;
 use super::rules::BinaryInEtc;
 use super::rules::BinaryNmuDebianRevisionInSource;
@@ -2121,6 +2122,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &LinkToSharedLibraryInWrongPackage,
         &MaintainerScriptSwitchesDirToSymlinkUnsafely,
         &MaintainerScriptWithoutSetE,
+        &BashTermInPosixShell,
     ]
 }
 
@@ -3345,6 +3347,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &LinkToSharedLibraryInWrongPackage,
         &MaintainerScriptSwitchesDirToSymlinkUnsafely,
         &MaintainerScriptWithoutSetE,
+        &BashTermInPosixShell,
     ]
 }
 

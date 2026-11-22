@@ -170,6 +170,7 @@ use super::rules::LibappPerlPackageName;
 use super::rules::LibmoduleBuildPerlNeedsToBeInBuildDepends;
 use super::rules::LibmoduleBuildTinyPerlNeedsToBeInBuildDepends;
 use super::rules::LicenseProblemCcByNcSa;
+use super::rules::LicenseProblemGfdlInvariants;
 use super::rules::LicenseProblemJsonEvil;
 use super::rules::LicenseProblemMd5sumNonFreeFile;
 use super::rules::LicenseProblemNonFreeRFC;
@@ -1947,6 +1948,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &SharedLibraryLacksPrerequisites,
         &UndeclaredElfPrerequisites,
         &MissingDependencyOnNumpyAbi,
+        &LicenseProblemGfdlInvariants,
     ]
 }
 
@@ -2309,6 +2311,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &SpellingErrorInRulesRequiresRoot,
         &SubstvarSourceVersionIsDeprecated,
         &SourcePackageComponentHasLongFileName,
+        &LicenseProblemGfdlInvariants,
     ]
 }
 

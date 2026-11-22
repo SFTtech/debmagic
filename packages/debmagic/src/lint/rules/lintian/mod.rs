@@ -218,6 +218,7 @@ mod ln1387_source_contains_prebuilt_binary;
 mod ln1388_source_contains_prebuilt_javascript_object;
 mod ln1389_source_contains_prebuilt_python_object;
 mod ln1390_source_is_missing;
+mod ln1560_bin_sbin_mismatch;
 mod mailbox;
 mod mailcap;
 mod maintainer_scripts_adduser;
@@ -1006,6 +1007,7 @@ pub(crate) use ln1387_source_contains_prebuilt_binary::SourceContainsPrebuiltBin
 pub(crate) use ln1388_source_contains_prebuilt_javascript_object::SourceContainsPrebuiltJavascriptObject;
 pub(crate) use ln1389_source_contains_prebuilt_python_object::SourceContainsPrebuiltPythonObject;
 pub(crate) use ln1390_source_is_missing::SourceIsMissing;
+pub(crate) use ln1560_bin_sbin_mismatch::BinSbinMismatch;
 pub(crate) use maintainer_scripts_adduser::AdduserWithHomeVarRun;
 pub(crate) use maintainer_scripts_diversion::{
     DiversionForUnknownFile, OrphanedDiversion, PackageUsesLocalDiversion,

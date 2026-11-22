@@ -40,6 +40,7 @@ use super::rules::BadVersionInRelation;
 use super::rules::BadVersionNumber;
 use super::rules::BashTermInPosixShell;
 use super::rules::BinariesHaveFileConflict;
+use super::rules::BinSbinMismatch;
 use super::rules::BinaryCompiledWithProfilingEnabled;
 use super::rules::BinaryFromOtherArchitecture;
 use super::rules::BinaryHasUnneededSection;
@@ -2355,6 +2356,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &LocaleUsesLanguageGroupCode,
         &DfsgVersionWithTilde,
         &CompressedDuplicate,
+        &BinSbinMismatch,
     ]
 }
 
@@ -3679,6 +3681,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &IncorrectLocaleCode,
         &LocaleUsesLanguageGroupCode,
         &CompressedDuplicate,
+        &BinSbinMismatch,
     ]
 }
 

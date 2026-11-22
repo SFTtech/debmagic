@@ -711,7 +711,7 @@ pub(crate) use fields_text::{
     RecommendedField, RedundantBugsField, RedundantOriginField, SectionIsDhMakeTemplate,
     HomepageForBioconductorPackageNotCanonical, HomepageForCpanPackageContainsVersion,
     HomepageForCranPackageNotCanonical, HomepageGithubUrlEndsWithDotGit,
-    HomepageGitlabUrlEndsWithDotGit, HomepageRefersToFilesystemListing,
+    HomepageGitlabUrlEndsWithDotGit, HomepageInBinaryPackage, HomepageRefersToFilesystemListing,
     HomepageRefersToObsoleteDebianInfrastructure, HomepageSalsaUrlEndsWithDotGit,
     MissingSeparatorBetweenItems, NewEssentialPackage, PriorityExtraIsReplacedByPriorityOptional,
     RecommendedField, RedundantBugsField, RedundantControlRelation, RedundantOriginField,

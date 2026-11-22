@@ -317,6 +317,7 @@ use super::rules::OutOfDateStandardsVersion;
 use super::rules::OutdatedRelationInShlibs;
 use super::rules::OverrideDhCleanDoesNotCallDhClean;
 use super::rules::OverrideFileInWrongPackage;
+use super::rules::PackageContainsAncientFile;
 use super::rules::PackageContainsCmakePrivateFile;
 use super::rules::PackageContainsEmptyDirectory;
 use super::rules::PackageContainsDocumentationOutsideUsrShareDoc;
@@ -2162,6 +2163,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &SpellingErrorInDocBaseTitleField,
         &EmbeddedLibrary,
         &MalformedDebArchive,
+        &PackageContainsAncientFile,
     ]
 }
 
@@ -3406,6 +3408,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &SpellingErrorInDocBaseTitleField,
         &EmbeddedLibrary,
         &MalformedDebArchive,
+        &PackageContainsAncientFile,
     ]
 }
 

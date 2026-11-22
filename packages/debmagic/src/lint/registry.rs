@@ -359,6 +359,7 @@ use super::rules::OverrideDhCleanDoesNotCallDhClean;
 use super::rules::OverrideFileInWrongPackage;
 use super::rules::PackageBuildsDbgAndDbgsymVariants;
 use super::rules::PackageContainsAncientFile;
+use super::rules::PackageContainsBrokenSymlinkWildcard;
 use super::rules::PackageContainsCmakePrivateFile;
 use super::rules::PackageContainsEmptyDirectory;
 use super::rules::PackageContainsDocumentationOutsideUsrShareDoc;
@@ -2283,6 +2284,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &DependencyIsNotMultiArchified,
         &MissingNoticeFileForApacheLicense,
         &LacksUnversionedLinkToSharedLibrary,
+        &PackageContainsBrokenSymlinkWildcard,
     ]
 }
 
@@ -3606,6 +3608,7 @@ pub(crate) fn group_rules() -> &'static [&'static dyn GroupRule] {
         &DependencyIsNotMultiArchified,
         &MissingNoticeFileForApacheLicense,
         &LacksUnversionedLinkToSharedLibrary,
+        &PackageContainsBrokenSymlinkWildcard,
     ]
 }
 

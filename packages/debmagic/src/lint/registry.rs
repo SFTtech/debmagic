@@ -332,6 +332,7 @@ use super::rules::PackageNameDefinedInConfigH;
 use super::rules::PackageNameDoesntMatchSonames;
 use super::rules::PackageNotLowercase;
 use super::rules::PackagePlaceholderInSymbolsFile;
+use super::rules::PackageSupersededByPerl;
 use super::rules::PackageUsesDebhelperButLacksBuildDepends;
 use super::rules::PackageUsesOldDebhelperCompatVersion;
 use super::rules::PackageUsesVendorSpecificPatchSeries;
@@ -2097,6 +2098,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &BadSectionInChangesFile,
         &IntraSourcePackageCircularDependency,
         &OcamlDanglingCmi,
+        &PackageSupersededByPerl,
     ]
 }
 
@@ -3309,6 +3311,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &FileInEtcModprobeD,
         &MaintainerScriptCallsService,
         &OcamlDanglingCmi,
+        &PackageSupersededByPerl,
     ]
 }
 

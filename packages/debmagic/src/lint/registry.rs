@@ -539,6 +539,7 @@ use super::rules::UpstreamMetadataFieldUnknown;
 use super::rules::UpstreamMetadataInNativeSource;
 use super::rules::UpstreamMetadataIsNotAFile;
 use super::rules::UpstreamMetadataMissingBugTracking;
+use super::rules::UpstreamMetadataMissingRepository;
 use super::rules::UselessAutoreconfBuildDepends;
 use super::rules::UsesDeprecatedAdttmp;
 use super::rules::UsesDeprecatedPythonStdlib;
@@ -2201,6 +2202,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &UploadHasBackportsVersionNumber,
         &UpstreamMetadataFieldUnknown,
         &UpstreamMetadataMissingBugTracking,
+        &UpstreamMetadataMissingRepository,
     ]
 }
 
@@ -2605,6 +2607,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &SourceIsMissing,
         &UpstreamMetadataFieldUnknown,
         &UpstreamMetadataMissingBugTracking,
+        &UpstreamMetadataMissingRepository,
     ]
 }
 

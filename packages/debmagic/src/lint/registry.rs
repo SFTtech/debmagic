@@ -265,6 +265,7 @@ use super::rules::PackageContainsInfoDirFile;
 use super::rules::PackageContainsMimeCacheFile;
 use super::rules::PackageContainsMimeinfoCacheFile;
 use super::rules::PackageContainsMultipleDpiFonts;
+use super::rules::PackageContainsNoArchDependentFiles;
 use super::rules::PackageContainsThumbnailsDir;
 use super::rules::PackageContainsTimestampedGzip;
 use super::rules::PackageContainsXvpicsDir;
@@ -1993,6 +1994,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &DebianWatchDoesNotCheckOpenpgpSignature,
         &VcsFieldUsesInsecureUri,
         &VcsFieldsUseMoreThanOneVcs,
+        &PackageContainsNoArchDependentFiles,
     ]
 }
 
@@ -3157,6 +3159,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &EmptySharedLibrarySymbols,
         &SymbolsDeclaresDependencyOnOtherPackage,
         &SymbolsFileMissingBuildDependsPackageField,
+        &PackageContainsNoArchDependentFiles,
     ]
 }
 

@@ -480,6 +480,7 @@ const BINARY_PACKAGE_RECIPES: &[&str] = &[
     "checks/appstream-metadata/appstream-metadata",
     "checks/apt/files-foo-in-bar",
     "checks/binaries/architecture/binaries-misplaced",
+    "checks/binaries/architecture/other/binaries-from-other-arch",
     "checks/binaries/corrupted/binaries-from-other-arch",
     "checks/binaries/corrupted/legacy-debug",
     "checks/binaries/debug-symbols/binaries-general",
@@ -2059,6 +2060,7 @@ fn lintian_parity_source_tree(recipe: &str) {
 #[test_case("checks/appstream-metadata/appstream-metadata"; "checks_appstream_metadata_appstream_metadata")]
 #[test_case("checks/apt/files-foo-in-bar"; "checks_apt_files_foo_in_bar")]
 #[test_case("checks/binaries/architecture/binaries-misplaced"; "checks_binaries_architecture_binaries_misplaced")]
+#[test_case("checks/binaries/architecture/other/binaries-from-other-arch"; "checks_binaries_architecture_other_binaries_from_other_arch")]
 #[test_case("checks/binaries/corrupted/binaries-from-other-arch"; "checks_binaries_corrupted_binaries_from_other_arch")]
 #[test_case("checks/binaries/corrupted/legacy-debug"; "checks_binaries_corrupted_legacy_debug")]
 #[test_case("checks/binaries/debug-symbols/binaries-general"; "checks_binaries_debug_symbols_binaries_general")]

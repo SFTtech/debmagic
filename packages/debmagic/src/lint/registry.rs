@@ -147,6 +147,7 @@ use super::rules::DependsOnSpecificJavaDocPackage;
 use super::rules::DescriptionIsDhMakeTemplate;
 use super::rules::DevelopmentPackageShipsElfBinaryInPath;
 use super::rules::DescriptionMentionsPlannedFeatures;
+use super::rules::DescriptionPossiblyContainsHomepage;
 use super::rules::DesktopEntryContainsEncodingKey;
 use super::rules::DesktopEntryLacksIconEntry;
 use super::rules::DesktopEntryLacksKeywordsEntry;
@@ -2313,6 +2314,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &HomepageSalsaUrlEndsWithDotGit,
         &HomepageRefersToFilesystemListing,
         &HomepageInBinaryPackage,
+        &DescriptionPossiblyContainsHomepage,
     ]
 }
 
@@ -3616,6 +3618,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &HomepageGitlabUrlEndsWithDotGit,
         &HomepageSalsaUrlEndsWithDotGit,
         &HomepageRefersToFilesystemListing,
+        &DescriptionPossiblyContainsHomepage,
     ]
 }
 

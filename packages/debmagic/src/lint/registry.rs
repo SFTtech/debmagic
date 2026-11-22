@@ -115,6 +115,7 @@ use super::rules::DescriptionIsDhMakeTemplate;
 use super::rules::DevelopmentPackageShipsElfBinaryInPath;
 use super::rules::DescriptionMentionsPlannedFeatures;
 use super::rules::DesktopEntryContainsEncodingKey;
+use super::rules::DesktopEntryLacksKeywordsEntry;
 use super::rules::DhCleanKIsDeprecated;
 use super::rules::DhExecInstallNotAllowedHere;
 use super::rules::DhExecPrivateHelper;
@@ -2079,6 +2080,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &PackageHasUnnecessaryActivationOfLdconfigTrigger,
         &NoMd5sumsControlFile,
         &DesktopEntryContainsEncodingKey,
+        &DesktopEntryLacksKeywordsEntry,
     ]
 }
 
@@ -3287,6 +3289,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &PackageHasUnnecessaryActivationOfLdconfigTrigger,
         &NoMd5sumsControlFile,
         &DesktopEntryContainsEncodingKey,
+        &DesktopEntryLacksKeywordsEntry,
     ]
 }
 

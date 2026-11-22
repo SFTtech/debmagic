@@ -28,6 +28,7 @@ use super::rules::BackportsChangesMissing;
 use super::rules::BackportsUploadHasIncorrectVersionNumber;
 use super::rules::BadDistributionInChangesFile;
 use super::rules::BadIntendedDistribution;
+use super::rules::ArchitectureEscape;
 use super::rules::BadJarName;
 use super::rules::BadPackageName;
 use super::rules::BadPermForFileInEtcSudoersD;
@@ -2359,6 +2360,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &CompressedDuplicate,
         &BinSbinMismatch,
         &EmptyUdebPackage,
+        &ArchitectureEscape,
     ]
 }
 
@@ -3685,6 +3687,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &CompressedDuplicate,
         &BinSbinMismatch,
         &EmptyUdebPackage,
+        &ArchitectureEscape,
     ]
 }
 

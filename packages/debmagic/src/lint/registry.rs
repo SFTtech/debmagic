@@ -161,6 +161,7 @@ use super::rules::DesktopEntryLacksKeywordsEntry;
 use super::rules::DesktopEntryLimitedToEnvironments;
 use super::rules::DevelopmentPackageShipsElfBinaryInPath;
 use super::rules::DfsgVersionWithPeriod;
+use super::rules::DfsgVersionWithTilde;
 use super::rules::DhCleanKIsDeprecated;
 use super::rules::DhExecInstallNotAllowedHere;
 use super::rules::DhExecPrivateHelper;
@@ -2351,6 +2352,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &InvalidDep3FormatPatchNoOrigin,
         &IncorrectLocaleCode,
         &LocaleUsesLanguageGroupCode,
+        &DfsgVersionWithTilde,
     ]
 }
 
@@ -2796,6 +2798,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &Dep3FormatPatchAuthorOrFromIsBetter,
         &InvalidDep3FormatPatchNoDescriptionAndSubject,
         &InvalidDep3FormatPatchNoOrigin,
+        &DfsgVersionWithTilde,
     ]
 }
 

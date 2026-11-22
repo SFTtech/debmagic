@@ -447,6 +447,7 @@ use super::rules::VcsBrowserLinksToEmptyView;
 use super::rules::VcsFieldHasUnexpectedSpaces;
 use super::rules::VcsFieldUsesInsecureUri;
 use super::rules::VcsFieldUsesUnknownUriFormat;
+use super::rules::VcsFieldsUseMoreThanOneVcs;
 use super::rules::VcsGitUsesInvalidUserUri;
 use super::rules::VersionRefersToDistribution;
 use super::rules::VersionRefersToUnstableDistributionWithExpVersion;
@@ -1991,6 +1992,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &TrailingWhitespace,
         &DebianWatchDoesNotCheckOpenpgpSignature,
         &VcsFieldUsesInsecureUri,
+        &VcsFieldsUseMoreThanOneVcs,
     ]
 }
 
@@ -2369,6 +2371,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &TrailingWhitespace,
         &DebianWatchDoesNotCheckOpenpgpSignature,
         &VcsFieldUsesInsecureUri,
+        &VcsFieldsUseMoreThanOneVcs,
     ]
 }
 

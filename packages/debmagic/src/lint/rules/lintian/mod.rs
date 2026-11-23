@@ -570,6 +570,7 @@ pub(crate) use maintainer_scripts_ancient_version::MaintainerScriptSupportsAncie
 pub(crate) use maintainer_scripts_dpkg_statoverride::UnconditionalUseOfDpkgStatoverride;
 pub(crate) use origtar::EmptyUpstreamSources;
 pub(crate) use script_deprecated_chown::ChownWithDot;
+pub(crate) use script_syntax::ExampleShellScriptFailsSyntaxCheck;
 pub(crate) use script_syntax::MaintainerShellScriptFailsSyntaxCheck;
 pub(crate) use script_syntax::ShellScriptFailsSyntaxCheck;
 pub(crate) use shell_bash_completion::BashCompletionWithHashbang;

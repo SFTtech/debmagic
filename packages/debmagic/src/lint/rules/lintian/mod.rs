@@ -1203,6 +1203,9 @@ pub(crate) use rules_and_control::{
     DhQuiltAddonButQuiltSourceFormat, ExcessiveDebhelperOverrides,
     ExecutableDebhelperFileWithoutBeingExecutable, PackageFileIsExecutable,
     PackageUsesDebhelperButLacksBuildDepends, PackageUsesDhExecButLacksBuildDepends,
+    ExecutableDebhelperFileWithoutBeingExecutable, PackageDoesNotUseDebhelper,
+    PackageFileIsExecutable, PackageUsesDebhelperButLacksBuildDepends,
+    PackageUsesDhExecButLacksBuildDepends, PackageUsesDhRunitButLacksBreaksSubstvar,
     PackageUsesOldDebhelperCompatVersion, Python3DependsButNoPython3Helper, TemporaryDebhelperFile,
     UselessAutoreconfBuildDepends, WeakDependencyOnMiscDepends,
 };

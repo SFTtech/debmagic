@@ -43,6 +43,7 @@ mod debian_control_field_spacing;
 mod debian_control_link;
 mod debian_copyright;
 mod debian_debconf;
+mod debian_desktop_entries;
 mod debian_dpkg_build_api;
 mod debian_filenames;
 mod debian_line_separators;
@@ -380,6 +381,7 @@ pub(crate) use debian_control_field_rules_requires_root::RedundantRulesRequiresR
 pub(crate) use debian_control_field_rules_requires_root::SpellingErrorInRulesRequiresRoot;
 pub(crate) use debian_control_field_spacing::DebianControlHasUnusualFieldSpacing;
 pub(crate) use debian_control_link::DebianControlFileIsASymlink;
+pub(crate) use debian_desktop_entries::MaintainerDesktopEntry;
 pub(crate) use debian_dpkg_build_api::DebianRulesDefinesDpkgBuildApi;
 pub(crate) use debian_lintian_overrides_comments::CapitalizationInOverrideComment;
 pub(crate) use debian_lintian_overrides_comments::SpellingInOverrideComment;

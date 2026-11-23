@@ -563,6 +563,7 @@ use super::rules::QuiltPatchUsesDpatchPlaceholder;
 use super::rules::QuiltPatchUsingTemplateDescription;
 use super::rules::QuiltPatchWithNonStandardOptions;
 use super::rules::QuiltSeriesButNoBuildDep;
+use super::rules::QuiltSeriesReferencesNonExistentPatch;
 use super::rules::QuiltSeriesWithoutTrailingNewline;
 use super::rules::RPackageNotArchAll;
 use super::rules::RasterImageInScalableDirectory;
@@ -2649,6 +2650,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &StaticLibraryHasUnneededSections,
         &UnstrippedStaticLibrary,
         &PatchModifyingDebianFiles,
+        &QuiltSeriesReferencesNonExistentPatch,
     ]
 }
 
@@ -3178,6 +3180,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &SuperficialTests,
         &TestsuiteOredDependsOnObsoletePackage,
         &PatchModifyingDebianFiles,
+        &QuiltSeriesReferencesNonExistentPatch,
     ]
 }
 

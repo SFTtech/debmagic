@@ -25,6 +25,7 @@ mod ln1524_invalid_dep3_format_patch_no_origin;
 mod ln1704_quilt_patch_uses_dpatch_extension;
 mod ln1705_spelling_error_in_patch_description;
 mod ln1770_patch_modifying_debian_files;
+mod ln1771_quilt_series_references_non_existent_patch;
 mod series_patches;
 
 pub(crate) use ln0396_format_3_0_but_debian_changes_patch::Format30ButDebianChangesPatch;
@@ -51,3 +52,4 @@ pub(crate) use ln1524_invalid_dep3_format_patch_no_origin::InvalidDep3FormatPatc
 pub(crate) use ln1704_quilt_patch_uses_dpatch_extension::QuiltPatchUsesDpatchExtension;
 pub(crate) use ln1705_spelling_error_in_patch_description::SpellingErrorInPatchDescription;
 pub(crate) use ln1770_patch_modifying_debian_files::PatchModifyingDebianFiles;
+pub(crate) use ln1771_quilt_series_references_non_existent_patch::QuiltSeriesReferencesNonExistentPatch;

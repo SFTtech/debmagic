@@ -594,6 +594,7 @@ pub(crate) use substvars_misc_pre_depends::DependsOnMiscPreDepends;
 pub(crate) use team_pkg_perl_testsuite::NoTeamTests;
 pub(crate) use team_pkg_perl_vcs::NoGit;
 pub(crate) use team_pkg_perl_vcs::NoTeamUrl;
+pub(crate) use team_pkg_perl_testsuite::AutopkgtestNeedsUseName;
 pub(crate) use team_pkg_perl_testsuite::NoTestsuiteHeader;
 pub(crate) use template_dh_make_control::ControlFileContainsDhMakeVcsComment;
 pub(crate) use udev::UdevRuleInEtc;

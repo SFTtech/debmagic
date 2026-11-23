@@ -849,7 +849,13 @@ const BINARY_PACKAGE_RECIPES: &[&str] = &[
     "checks/files/compressed/gz/not-a-gz",
     "checks/files/compressed/gz/timestamp-in-gzip",
     "checks/files/compressed/legacy-filenames",
+    "checks/files/compressed/bz2/not-a-bz2",
+    "checks/files/compressed/gz/files-gzip-ma-same",
+    "checks/files/compressed/gz/not-a-gz",
+    "checks/files/compressed/gz/timestamp-in-gzip",
+    "checks/files/compressed/lz/not-an-lz",
     "checks/files/compressed/lzma/not-an-lzma",
+    "checks/files/compressed/lzo/not-an-lzo",
     "checks/files/compressed/xz/not-an-xz",
     "checks/files/compressed/zip/not-a-zip",
     "checks/files/config-scripts/files-old-config-script",
@@ -2576,7 +2582,13 @@ fn lintian_parity_source_tree(recipe: &str) {
 #[test_case("checks/files/compressed/gz/not-a-gz"; "checks_files_compressed_gz_not_a_gz")]
 #[test_case("checks/files/compressed/gz/timestamp-in-gzip"; "checks_files_compressed_gz_timestamp_in_gzip")]
 #[test_case("checks/files/compressed/legacy-filenames"; "checks_files_compressed_legacy_filenames")]
+#[test_case("checks/files/compressed/bz2/not-a-bz2"; "checks_files_compressed_bz2_not_a_bz2")]
+#[test_case("checks/files/compressed/gz/files-gzip-ma-same"; "checks_files_compressed_gz_files_gzip_ma_same")]
+#[test_case("checks/files/compressed/gz/not-a-gz"; "checks_files_compressed_gz_not_a_gz")]
+#[test_case("checks/files/compressed/gz/timestamp-in-gzip"; "checks_files_compressed_gz_timestamp_in_gzip")]
+#[test_case("checks/files/compressed/lz/not-an-lz"; "checks_files_compressed_lz_not_an_lz")]
 #[test_case("checks/files/compressed/lzma/not-an-lzma"; "checks_files_compressed_lzma_not_an_lzma")]
+#[test_case("checks/files/compressed/lzo/not-an-lzo"; "checks_files_compressed_lzo_not_an_lzo")]
 #[test_case("checks/files/compressed/xz/not-an-xz"; "checks_files_compressed_xz_not_an_xz")]
 #[test_case("checks/files/compressed/zip/not-a-zip"; "checks_files_compressed_zip_not_a_zip")]
 #[test_case("checks/files/config-scripts/files-old-config-script"; "checks_files_config_scripts_files_old_config_script")]

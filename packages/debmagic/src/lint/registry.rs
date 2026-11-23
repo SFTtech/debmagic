@@ -428,6 +428,7 @@ use super::rules::NoPhrase;
 use super::rules::NoShlibs;
 use super::rules::NoStrongDigestsInDsc;
 use super::rules::NoSymbolsControlFile;
+use super::rules::NoTeamUrl;
 use super::rules::NoTemplateName;
 use super::rules::NodejsModuleInstalledInBadDirectory;
 use super::rules::NonConsecutiveDebianRevision;
@@ -2674,6 +2675,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &BadOwnerForDocFile,
         &WrongFileOwnerUidOrGid,
         &NoGit,
+        &NoTeamUrl,
     ]
 }
 
@@ -3208,6 +3210,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &DebianFilesListInSource,
         &SphinxdocButNoSphinxdocDepends,
         &NoGit,
+        &NoTeamUrl,
     ]
 }
 

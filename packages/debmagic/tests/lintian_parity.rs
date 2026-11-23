@@ -251,6 +251,8 @@ const SOURCE_TREE_RECIPES: &[&str] = &[
     "checks/debian/upstream/metadata/upstream-metadata-missing-bug-tracking",
     "checks/debian/upstream/metadata/upstream-metadata-missing-repository",
     "checks/debian/upstream/metadata/yaml-sequence",
+    "checks/debian/upstream/signing-key/upstream-key-empty",
+    "checks/debian/upstream/signing-key/upstream-key-nonsense",
     "checks/debian/variables/build-multiarch-in-install",
     "checks/debian/variables/build-multiarch-in-links",
     "checks/debian/version-substvars/legacy-binary",
@@ -1399,6 +1401,8 @@ const SOURCE_PACKAGE_RECIPES: &[&str] = &[
     "checks/debian/upstream/metadata/upstream-metadata-missing-bug-tracking",
     "checks/debian/upstream/metadata/upstream-metadata-missing-repository",
     "checks/debian/upstream/metadata/yaml-sequence",
+    "checks/debian/upstream/signing-key/upstream-key-empty",
+    "checks/debian/upstream/signing-key/upstream-key-nonsense",
     "checks/debian/variables/build-multiarch-in-install",
     "checks/debian/variables/build-multiarch-in-links",
     "checks/debian/version-substvars/legacy-binary",
@@ -1986,6 +1990,8 @@ fn listed_group_recipes_match_vendored_catalogued() {
 #[test_case("checks/debian/upstream/metadata/upstream-metadata-missing-bug-tracking"; "checks_debian_upstream_metadata_upstream_metadata_missing_bug_tracking")]
 #[test_case("checks/debian/upstream/metadata/upstream-metadata-missing-repository"; "checks_debian_upstream_metadata_upstream_metadata_missing_repository")]
 #[test_case("checks/debian/upstream/metadata/yaml-sequence"; "checks_debian_upstream_metadata_yaml_sequence")]
+#[test_case("checks/debian/upstream/signing-key/upstream-key-empty"; "checks_debian_upstream_signing_key_upstream_key_empty")]
+#[test_case("checks/debian/upstream/signing-key/upstream-key-nonsense"; "checks_debian_upstream_signing_key_upstream_key_nonsense")]
 #[test_case("checks/debian/variables/build-multiarch-in-install"; "checks_debian_variables_build_multiarch_in_install")]
 #[test_case("checks/debian/variables/build-multiarch-in-links"; "checks_debian_variables_build_multiarch_in_links")]
 #[test_case("checks/debian/version-substvars/legacy-binary"; "checks_debian_version_substvars_legacy_binary")]
@@ -3136,6 +3142,8 @@ fn lintian_parity_binary_package(recipe: &str) {
 #[test_case("checks/debian/upstream/metadata/upstream-metadata-missing-bug-tracking"; "checks_debian_upstream_metadata_upstream_metadata_missing_bug_tracking")]
 #[test_case("checks/debian/upstream/metadata/upstream-metadata-missing-repository"; "checks_debian_upstream_metadata_upstream_metadata_missing_repository")]
 #[test_case("checks/debian/upstream/metadata/yaml-sequence"; "checks_debian_upstream_metadata_yaml_sequence")]
+#[test_case("checks/debian/upstream/signing-key/upstream-key-empty"; "checks_debian_upstream_signing_key_upstream_key_empty")]
+#[test_case("checks/debian/upstream/signing-key/upstream-key-nonsense"; "checks_debian_upstream_signing_key_upstream_key_nonsense")]
 #[test_case("checks/debian/variables/build-multiarch-in-install"; "checks_debian_variables_build_multiarch_in_install")]
 #[test_case("checks/debian/variables/build-multiarch-in-links"; "checks_debian_variables_build_multiarch_in_links")]
 #[test_case("checks/debian/version-substvars/legacy-binary"; "checks_debian_version_substvars_legacy_binary")]

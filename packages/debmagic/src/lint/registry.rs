@@ -85,6 +85,7 @@ use super::rules::CommaSeparatedFilesInDep5Copyright;
 use super::rules::ComposerPackageWithoutPkgPhpToolsBuilddep;
 use super::rules::ComposerPrerequisite;
 use super::rules::CompressedDuplicate;
+use super::rules::ConcatenatedUpstreamSignatures;
 use super::rules::ConfigDoesNotLoadConfmodule;
 use super::rules::ConfigureGeneratedFileInSource;
 use super::rules::ConflictingNegationInSourceRelation;
@@ -2423,6 +2424,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &OcamlCustomExecutable,
         &StaticLinkTimeOptimization,
         &NoSymbolsControlFile,
+        &ConcatenatedUpstreamSignatures,
     ]
 }
 
@@ -2880,6 +2882,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &RuntimeTestFileIsNotARegularFile,
         &UpstreamFileWithoutUtf8Name,
         &PublicUpstreamKeyUnusable,
+        &ConcatenatedUpstreamSignatures,
     ]
 }
 

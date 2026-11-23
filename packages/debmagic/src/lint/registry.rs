@@ -277,6 +277,7 @@ use super::rules::InvalidDep3FormatPatchNoDescriptionAndSubject;
 use super::rules::InvalidDep3FormatPatchNoOrigin;
 use super::rules::InvalidEscapeSequenceInDep5Copyright;
 use super::rules::InvalidOverrideRestriction;
+use super::rules::InvalidPotfilesIn;
 use super::rules::InvalidProfileNameInBuildProfilesField;
 use super::rules::InvalidProfileNameInSourceRelation;
 use super::rules::InvalidSystemdDocumentation;
@@ -367,8 +368,10 @@ use super::rules::NativeSourceFileWithoutUtf8Name;
 use super::rules::NeedlessDependencyOnJre;
 use super::rules::NewPackageShouldNotPackagePython2Module;
 use super::rules::NewPackageUsesDateBasedVersionNumber;
+use super::rules::NewerDebconfTemplates;
 use super::rules::NmuInChangelog;
 use super::rules::NoCodeSections;
+use super::rules::NoCompleteDebconfTranslation;
 use super::rules::NoDebianChanges;
 use super::rules::NoDhSequencer;
 use super::rules::NoMd5sumsControlFile;
@@ -2385,6 +2388,9 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &LicenseProblemFontAdobeCopyrightedFragmentNoCredit,
         &MaintainerShellScriptFailsSyntaxCheck,
         &ShellScriptFailsSyntaxCheck,
+        &InvalidPotfilesIn,
+        &NewerDebconfTemplates,
+        &NoCompleteDebconfTranslation,
     ]
 }
 
@@ -2836,6 +2842,9 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &PearPackageNotUsingSubstvar,
         &DebianPycompatIsObsolete,
         &DebianPyversionsIsObsolete,
+        &InvalidPotfilesIn,
+        &NewerDebconfTemplates,
+        &NoCompleteDebconfTranslation,
     ]
 }
 

@@ -337,6 +337,7 @@ use super::rules::LacksVersionedLinkToSharedLibrary;
 use super::rules::LdconfigEscape;
 use super::rules::LdconfigSymlinkIsNotASymlink;
 use super::rules::LdconfigSymlinkReferencingWrongFile;
+use super::rules::LegacyVendorarchDirectory;
 use super::rules::LibRecommendsDocumentation;
 use super::rules::LibappPerlPackageName;
 use super::rules::LibmoduleBuildPerlNeedsToBeInBuildDepends;
@@ -2721,6 +2722,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &UnpackMessageForOrig,
         &OrigTarballContainsAncientFile,
         &EmbeddedPearModule,
+        &LegacyVendorarchDirectory,
     ]
 }
 
@@ -4213,6 +4215,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &AnsiEscape,
         &NodejsBadBufferUsage,
         &EmbeddedPearModule,
+        &LegacyVendorarchDirectory,
     ]
 }
 

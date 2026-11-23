@@ -321,6 +321,7 @@ use super::rules::InvalidPotfilesIn;
 use super::rules::InvalidProfileNameInBuildProfilesField;
 use super::rules::InvalidProfileNameInSourceRelation;
 use super::rules::InvalidSystemdDocumentation;
+use super::rules::InvalidVersionNumberForDerivative;
 use super::rules::InvalidVersionedProvides;
 use super::rules::InvalidYaml;
 use super::rules::IsdefaultFlagIsDeprecated;
@@ -2699,6 +2700,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &NodejsBadBufferUsage,
         &ChangedByInvalidForDerivative,
         &InvalidFieldForDerivative,
+        &InvalidVersionNumberForDerivative,
     ]
 }
 
@@ -3243,6 +3245,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &AnsiEscape,
         &InvalidYaml,
         &InvalidFieldForDerivative,
+        &InvalidVersionNumberForDerivative,
     ]
 }
 

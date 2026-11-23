@@ -688,6 +688,7 @@ pub(crate) use fields_version::{
     DebianRevisionNotWellFormed, DfsgVersionInNativePackage, DfsgVersionMisspelled,
     DfsgVersionWithTilde,
     DfsgVersionMisspelled, DfsgVersionWithPeriod, DfsgVersionWithTilde, DotBeforeRepackCount,
+    InvalidVersionNumberForDerivative,
 };
 
 pub(crate) use debian_debconf::{

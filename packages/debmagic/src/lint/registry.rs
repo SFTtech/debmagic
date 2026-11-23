@@ -195,6 +195,7 @@ use super::rules::DjangoPackageDoesNotDependOnDjango;
 use super::rules::DocBaseFileReferencesMissingFile;
 use super::rules::DocPackageDependsOnMainPackage;
 use super::rules::DotBeforeRepackCount;
+use super::rules::DoublyArmoredUpstreamSignature;
 use super::rules::DuplicateFontFile;
 use super::rules::DuplicateGlobbingPatterns;
 use super::rules::DuplicateLongDescription;
@@ -2425,6 +2426,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &StaticLinkTimeOptimization,
         &NoSymbolsControlFile,
         &ConcatenatedUpstreamSignatures,
+        &DoublyArmoredUpstreamSignature,
     ]
 }
 
@@ -2883,6 +2885,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &UpstreamFileWithoutUtf8Name,
         &PublicUpstreamKeyUnusable,
         &ConcatenatedUpstreamSignatures,
+        &DoublyArmoredUpstreamSignature,
     ]
 }
 

@@ -432,6 +432,7 @@ use super::rules::NoTeamTests;
 use super::rules::NoTeamUrl;
 use super::rules::NoTemplateName;
 use super::rules::NoTests;
+use super::rules::NoTestsuiteHeader;
 use super::rules::NodejsModuleInstalledInBadDirectory;
 use super::rules::NonConsecutiveDebianRevision;
 use super::rules::NonStandardApache2ModulePackageName;
@@ -2680,6 +2681,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &NoTeamUrl,
         &NoTeamTests,
         &NoTests,
+        &NoTestsuiteHeader,
     ]
 }
 
@@ -3217,6 +3219,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &NoTeamUrl,
         &NoTeamTests,
         &NoTests,
+        &NoTestsuiteHeader,
     ]
 }
 

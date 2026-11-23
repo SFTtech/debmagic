@@ -535,6 +535,7 @@ use super::rules::RedundantControlRelation;
 use super::rules::RedundantGlobbingPatterns;
 use super::rules::RedundantInstallationPrerequisite;
 use super::rules::RedundantPriorityOptionalField;
+use super::rules::RedundantRulesRequiresRootNoField;
 use super::rules::RelativeConffile;
 use super::rules::RenamedTag;
 use super::rules::RepackagedSourceNotAdvertised;
@@ -2500,6 +2501,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &ExperimentalToUnstableWithoutComment,
         &MissingVcsBrowserField,
         &NoHomepageField,
+        &RedundantRulesRequiresRootNoField,
     ]
 }
 
@@ -2989,6 +2991,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &NonConsecutiveDebianRevision,
         &MissingVcsBrowserField,
         &NoHomepageField,
+        &RedundantRulesRequiresRootNoField,
     ]
 }
 

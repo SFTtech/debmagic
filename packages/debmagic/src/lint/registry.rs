@@ -127,6 +127,8 @@ use super::rules::DebianControlHasEmptyField;
 use super::rules::DebianControlHasObsoleteDbgPackage;
 use super::rules::DebianControlHasUnusualFieldSpacing;
 use super::rules::DebianControlHasObsoleteDbgPackage;
+use super::rules::DebianFilesListInSource;
+use super::rules::DebianNewsEntryUsesAsterisk;
 use super::rules::DebianPycompatIsObsolete;
 use super::rules::DebianPyversionsIsObsolete;
 use super::rules::DebianRulesContainsUnnecessaryGetOrigSourceTarget;
@@ -2653,6 +2655,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &PatchModifyingDebianFiles,
         &QuiltSeriesReferencesNonExistentPatch,
         &SourceContainsQuiltControlDir,
+        &DebianFilesListInSource,
     ]
 }
 
@@ -3184,6 +3187,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &PatchModifyingDebianFiles,
         &QuiltSeriesReferencesNonExistentPatch,
         &SourceContainsQuiltControlDir,
+        &DebianFilesListInSource,
     ]
 }
 

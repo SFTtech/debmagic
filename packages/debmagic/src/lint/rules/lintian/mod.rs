@@ -56,6 +56,7 @@ mod debian_readme;
 mod debian_rules;
 mod debian_shlibs;
 mod debian_source_dir;
+mod debian_source_include_binaries;
 mod debian_symbols;
 mod debian_trailing_whitespace;
 mod debian_upstream;
@@ -384,6 +385,7 @@ pub(crate) use debian_lintian_overrides_comments::CapitalizationInOverrideCommen
 pub(crate) use debian_lintian_overrides_comments::SpellingInOverrideComment;
 pub(crate) use debian_lintian_overrides_restricted::InvalidOverrideRestriction;
 pub(crate) use debian_not_installed::UnwantedPathTooSpecific;
+pub(crate) use debian_source_include_binaries::UnusedEntryInDebianSourceIncludeBinaries;
 pub(crate) use debian_symbols::PackagePlaceholderInSymbolsFile;
 pub(crate) use debian_trailing_whitespace::NoNewlineAtEnd;
 pub(crate) use debian_trailing_whitespace::TrailingWhitespace;

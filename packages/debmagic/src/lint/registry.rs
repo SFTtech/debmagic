@@ -340,6 +340,7 @@ use super::rules::LicenseProblemNonFreeRFCBCP78;
 use super::rules::LicenseProblemNvidiaIntellectual;
 use super::rules::LicenseProblemOldUnicode;
 use super::rules::LinkToSharedLibraryInWrongPackage;
+use super::rules::LinkedWithObsoleteLibrary;
 use super::rules::LocaleUsesLanguageGroupCode;
 use super::rules::MagicArchInArchList;
 use super::rules::MaintainerDesktopEntry;
@@ -2627,6 +2628,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &ExampleShellScriptFailsSyntaxCheck,
         &OutputOfUpdatercDNotRedirectedToDevNull,
         &JavalibButNoPublicJars,
+        &LinkedWithObsoleteLibrary,
     ]
 }
 
@@ -4079,6 +4081,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &ExampleShellScriptFailsSyntaxCheck,
         &OutputOfUpdatercDNotRedirectedToDevNull,
         &JavalibButNoPublicJars,
+        &LinkedWithObsoleteLibrary,
     ]
 }
 

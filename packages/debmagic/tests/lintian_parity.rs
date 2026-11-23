@@ -462,6 +462,7 @@ const SOURCE_TREE_RECIPES: &[&str] = &[
     "checks/files/unicode/trojan/exe-vs-gif-in-patched-filename",
     "checks/files/unicode/trojan/rte-in-contents",
     "checks/languages/clojure/dh-clojure/lein-but-not-dh-clojure",
+    "checks/languages/golang/built-using/binaries-golang",
     "checks/languages/golang/module-path/binaries-golang",
     "checks/languages/golang/module-path/control-file-golang-built-using",
     "checks/languages/golang/module-path/golang-package-without-version-suffix",
@@ -1674,6 +1675,7 @@ const SOURCE_PACKAGE_RECIPES: &[&str] = &[
     "checks/files/unicode/trojan/exe-vs-gif-in-patched-filename",
     "checks/files/unicode/trojan/rte-in-contents",
     "checks/languages/clojure/dh-clojure/lein-but-not-dh-clojure",
+    "checks/languages/golang/built-using/binaries-golang",
     "checks/languages/golang/module-path/binaries-golang",
     "checks/languages/golang/module-path/control-file-golang-built-using",
     "checks/languages/golang/module-path/golang-package-without-version-suffix",
@@ -2303,6 +2305,7 @@ fn listed_group_recipes_match_vendored_catalogued() {
 #[test_case("checks/files/unicode/trojan/exe-vs-gif-in-patched-filename"; "checks_files_unicode_trojan_exe_vs_gif_in_patched_filename")]
 #[test_case("checks/files/unicode/trojan/rte-in-contents"; "checks_files_unicode_trojan_rte_in_contents")]
 #[test_case("checks/languages/clojure/dh-clojure/lein-but-not-dh-clojure"; "checks_languages_clojure_dh_clojure_lein_but_not_dh_clojure")]
+#[test_case("checks/languages/golang/built-using/binaries-golang"; "checks_languages_golang_built_using_binaries_golang")]
 #[test_case("checks/languages/golang/module-path/binaries-golang"; "checks_languages_golang_module_path_binaries_golang")]
 #[test_case("checks/languages/golang/module-path/control-file-golang-built-using"; "checks_languages_golang_module_path_control_file_golang_built_using")]
 #[test_case("checks/languages/golang/module-path/golang-package-without-version-suffix"; "checks_languages_golang_module_path_golang_package_without_version_suffix")]
@@ -3517,6 +3520,7 @@ fn lintian_parity_binary_package(recipe: &str) {
 #[test_case("checks/files/unicode/trojan/exe-vs-gif-in-patched-filename"; "checks_files_unicode_trojan_exe_vs_gif_in_patched_filename")]
 #[test_case("checks/files/unicode/trojan/rte-in-contents"; "checks_files_unicode_trojan_rte_in_contents")]
 #[test_case("checks/languages/clojure/dh-clojure/lein-but-not-dh-clojure"; "checks_languages_clojure_dh_clojure_lein_but_not_dh_clojure")]
+#[test_case("checks/languages/golang/built-using/binaries-golang"; "checks_languages_golang_built_using_binaries_golang")]
 #[test_case("checks/languages/golang/module-path/binaries-golang"; "checks_languages_golang_module_path_binaries_golang")]
 #[test_case("checks/languages/golang/module-path/control-file-golang-built-using"; "checks_languages_golang_module_path_control_file_golang_built_using")]
 #[test_case("checks/languages/golang/module-path/golang-package-without-version-suffix"; "checks_languages_golang_module_path_golang_package_without_version_suffix")]

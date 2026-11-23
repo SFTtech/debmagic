@@ -438,6 +438,7 @@ use super::rules::NoTeamUrl;
 use super::rules::NoTemplateName;
 use super::rules::NoTests;
 use super::rules::NoTestsuiteHeader;
+use super::rules::NodejsBadBufferUsage;
 use super::rules::NodejsModuleInstalledInBadDirectory;
 use super::rules::NonConsecutiveDebianRevision;
 use super::rules::NonStandardApache2ModulePackageName;
@@ -2693,6 +2694,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &PatchSystemButDirectChangesInDiff,
         &AnsiEscape,
         &InvalidYaml,
+        &NodejsBadBufferUsage,
     ]
 }
 
@@ -4176,6 +4178,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &BadOwnerForDocFile,
         &WrongFileOwnerUidOrGid,
         &AnsiEscape,
+        &NodejsBadBufferUsage,
     ]
 }
 

@@ -401,6 +401,7 @@ use super::rules::ObsoleteFieldInDep5Copyright;
 use super::rules::ObsoleteRelationForm;
 use super::rules::ObsoleteRelationFormInSource;
 use super::rules::ObsoleteRuntimeTestsRestriction;
+use super::rules::OcamlCustomExecutable;
 use super::rules::OcamlDanglingCmi;
 use super::rules::OcamlDanglingCmx;
 use super::rules::OddPermissionsOnSharedLibrary;
@@ -2417,6 +2418,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &ChecksumMismatchInChangesFile,
         &SpareManualPage,
         &PublicUpstreamKeyUnusable,
+        &OcamlCustomExecutable,
     ]
 }
 
@@ -3766,6 +3768,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &BrokenBz2,
         &BrokenLz,
         &BrokenLzo,
+        &OcamlCustomExecutable,
     ]
 }
 

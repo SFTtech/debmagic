@@ -41,6 +41,7 @@ use super::rules::BadSectionInChangesFile;
 use super::rules::BadUrgencyInChangesFile;
 use super::rules::BadVersionInRelation;
 use super::rules::BadVersionNumber;
+use super::rules::BashCompletionWithHashbang;
 use super::rules::BashTermInPosixShell;
 use super::rules::BinariesHaveFileConflict;
 use super::rules::BinSbinMismatch;
@@ -2571,6 +2572,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &SourceContainsPrebuiltYappParser,
         &EmbeddedScriptIncludesCopyrightStatement,
         &ManualPageForSystemCommand,
+        &BashCompletionWithHashbang,
     ]
 }
 
@@ -3995,6 +3997,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &SpellingInOverrideComment,
         &CapitalizationInOverrideComment,
         &ManualPageForSystemCommand,
+        &BashCompletionWithHashbang,
     ]
 }
 

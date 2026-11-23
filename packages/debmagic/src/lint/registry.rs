@@ -608,6 +608,7 @@ use super::rules::SpellingErrorInDocBaseAbstractField;
 use super::rules::SpellingErrorInDocBaseTitleField;
 use super::rules::SpellingErrorInNewsDebian;
 use super::rules::SpellingErrorInReadmeDebian;
+use super::rules::SpellingErrorInPatchDescription;
 use super::rules::SpellingErrorInRulesRequiresRoot;
 use super::rules::SpellingInOverrideComment;
 use super::rules::SpuriousFieldsInUpstreamSignature;
@@ -2535,6 +2536,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &UnknownRuntimeTestsRestriction,
         &UnusedEntryInDebianSourceIncludeBinaries,
         &QuiltPatchUsesDpatchExtension,
+        &SpellingErrorInPatchDescription,
     ]
 }
 
@@ -3034,6 +3036,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &UnknownRuntimeTestsRestriction,
         &UnusedEntryInDebianSourceIncludeBinaries,
         &QuiltPatchUsesDpatchExtension,
+        &SpellingErrorInPatchDescription,
     ]
 }
 

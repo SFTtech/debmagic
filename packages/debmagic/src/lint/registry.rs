@@ -227,6 +227,8 @@ use super::rules::ExecutableJarWithoutMainClass;
 use super::rules::ExecutableManualPage;
 use super::rules::ExecutableMenuFile;
 use super::rules::ExecutableStackInSharedLibrary;
+use super::rules::ExplicitlyArmoredUpstreamSignature;
+use super::rules::ExtendedDescriptionIsProbablyTooShort;
 use super::rules::ExtraLicenseFile;
 use super::rules::ExtendedDescriptionIsProbablyTooShort;
 use super::rules::ExtraWhitespaceAroundNameInChangelogTrailer;
@@ -2427,6 +2429,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &NoSymbolsControlFile,
         &ConcatenatedUpstreamSignatures,
         &DoublyArmoredUpstreamSignature,
+        &ExplicitlyArmoredUpstreamSignature,
     ]
 }
 
@@ -2886,6 +2889,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &PublicUpstreamKeyUnusable,
         &ConcatenatedUpstreamSignatures,
         &DoublyArmoredUpstreamSignature,
+        &ExplicitlyArmoredUpstreamSignature,
     ]
 }
 

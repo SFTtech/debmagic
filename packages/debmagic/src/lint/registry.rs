@@ -552,6 +552,7 @@ use super::rules::SourceFieldMalformed;
 use super::rules::SourceIsMissing;
 use super::rules::SourceOnlyUploadToNonFreeWithoutAutobuild;
 use super::rules::SourcePackageComponentHasLongFileName;
+use super::rules::SpareManualPage;
 use super::rules::SpecialFile;
 use super::rules::SpecificAddressInSharedLibrary;
 use super::rules::SpellingErrorInBinary;
@@ -2413,6 +2414,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &RuntimeTestFileIsNotARegularFile,
         &UpstreamFileWithoutUtf8Name,
         &ChecksumMismatchInChangesFile,
+        &SpareManualPage,
     ]
 }
 
@@ -3807,6 +3809,7 @@ pub(crate) fn group_rules() -> &'static [&'static dyn GroupRule] {
         &SourceOnlyUploadToNonFreeWithoutAutobuild,
         &ChangelogDistributionDoesNotMatchChangesFile,
         &InconsistentMaintainer,
+        &SpareManualPage,
     ]
 }
 

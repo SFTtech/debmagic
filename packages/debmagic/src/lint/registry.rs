@@ -294,6 +294,7 @@ use super::rules::LibappPerlPackageName;
 use super::rules::LibmoduleBuildPerlNeedsToBeInBuildDepends;
 use super::rules::LibmoduleBuildTinyPerlNeedsToBeInBuildDepends;
 use super::rules::LicenseProblemCcByNcSa;
+use super::rules::LicenseProblemFontAdobeCopyrightedFragment;
 use super::rules::LicenseProblemGfdlInvariants;
 use super::rules::LicenseProblemGfdlInvariantsEmpty;
 use super::rules::LicenseProblemGfdlNonOfficialText;
@@ -2377,6 +2378,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &PearPackageNotUsingSubstvar,
         &DebianPycompatIsObsolete,
         &DebianPyversionsIsObsolete,
+        &LicenseProblemFontAdobeCopyrightedFragment,
     ]
 }
 
@@ -3712,6 +3714,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &ArchDepPackageHasBigUsrShare,
         &InitDScriptDoesNotProvideItself,
         &InitDScriptMissingLsbShortDescription,
+        &LicenseProblemFontAdobeCopyrightedFragment,
     ]
 }
 

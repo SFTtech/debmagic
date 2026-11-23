@@ -546,6 +546,7 @@ use super::rules::SourceContainsPrebuiltSilverlightObject;
 use super::rules::SourceContainsWafBinary;
 use super::rules::SourceFieldMalformed;
 use super::rules::SourceIsMissing;
+use super::rules::SourceOnlyUploadToNonFreeWithoutAutobuild;
 use super::rules::SourcePackageComponentHasLongFileName;
 use super::rules::SpecialFile;
 use super::rules::SpecificAddressInSharedLibrary;
@@ -2401,6 +2402,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &BrokenLz,
         &BrokenLzo,
         &ChecksumCountMismatchInChangesFile,
+        &SourceOnlyUploadToNonFreeWithoutAutobuild,
     ]
 }
 
@@ -3789,6 +3791,7 @@ pub(crate) fn group_rules() -> &'static [&'static dyn GroupRule] {
         &UsrShareDocSymlinkToForeignPackage,
         &DocBaseFileReferencesMissingFile,
         &BinariesHaveFileConflict,
+        &SourceOnlyUploadToNonFreeWithoutAutobuild,
     ]
 }
 

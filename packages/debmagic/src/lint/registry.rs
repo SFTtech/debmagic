@@ -80,6 +80,7 @@ use super::rules::ChangelogIsSymlink;
 use super::rules::ChangelogNotCompressedWithMaxCompression;
 use super::rules::ChecksumCountMismatchInChangesFile;
 use super::rules::ChecksumMismatchInChangesFile;
+use super::rules::ChownWithDot;
 use super::rules::ClasspathContainsRelativePath;
 use super::rules::ClojurePackageButNotDhClojure;
 use super::rules::CoMaintainedPackageWithNoVcsFields;
@@ -2573,6 +2574,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &EmbeddedScriptIncludesCopyrightStatement,
         &ManualPageForSystemCommand,
         &BashCompletionWithHashbang,
+        &ChownWithDot,
     ]
 }
 
@@ -3998,6 +4000,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &CapitalizationInOverrideComment,
         &ManualPageForSystemCommand,
         &BashCompletionWithHashbang,
+        &ChownWithDot,
     ]
 }
 

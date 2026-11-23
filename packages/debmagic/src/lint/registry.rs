@@ -315,6 +315,7 @@ use super::rules::InvalidDep3FormatPatchWrongLastUpdate;
 use super::rules::InvalidDep3FormatPatchNoDescriptionAndSubject;
 use super::rules::InvalidDep3FormatPatchNoOrigin;
 use super::rules::InvalidEscapeSequenceInDep5Copyright;
+use super::rules::InvalidFieldForDerivative;
 use super::rules::InvalidOverrideRestriction;
 use super::rules::InvalidPotfilesIn;
 use super::rules::InvalidProfileNameInBuildProfilesField;
@@ -2697,6 +2698,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &InvalidYaml,
         &NodejsBadBufferUsage,
         &ChangedByInvalidForDerivative,
+        &InvalidFieldForDerivative,
     ]
 }
 
@@ -3240,6 +3242,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &PatchSystemButDirectChangesInDiff,
         &AnsiEscape,
         &InvalidYaml,
+        &InvalidFieldForDerivative,
     ]
 }
 

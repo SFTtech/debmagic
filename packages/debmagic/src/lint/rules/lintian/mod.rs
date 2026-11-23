@@ -876,15 +876,16 @@ pub(crate) use languages_perl::{
 };
 pub(crate) use languages_python::{
     AncientPythonVersionField, BogusPythonPrerequisite, DebianPycompatIsObsolete,
-    DjangoPackageDoesNotDependOnDjango, DuplicateP3distOverride, EmbeddedFeedparserLibrary,
-    FileInUsrLibSitePython, MalformedPythonVersion, MissingPrerequisiteForPyprojectBackend,
-    NewPackageShouldNotPackagePython2Module, PackageInstallsDeprecatedPython2Path,
-    PackageInstallsLegacyPythonEggInfo, PackageInstallsPythonBytecode, PackageInstallsPythonEgg,
-    PackageInstallsPythonPycacheDir, PypiHomepage, PythonDebugInWrongLocation,
-    PythonModuleHasOverlyGenericName, PythonModuleInWrongLocation,
-    PythonPackageMissingDependsOnPython, PythonVersionCurrentIsDeprecated,
-    ScriptUsesUnversionedPythonInShebang, SourcePackageEncodesPythonVersion,
-    ThirdPartyPackageInPythonDir, UnknownFileInPythonModuleDirectory, UsesDeprecatedPythonStdlib,
+    DebianPyversionsIsObsolete, DjangoPackageDoesNotDependOnDjango, DuplicateP3distOverride,
+    EmbeddedFeedparserLibrary, FileInUsrLibSitePython, MalformedPythonVersion,
+    MissingPrerequisiteForPyprojectBackend, NewPackageShouldNotPackagePython2Module,
+    PackageInstallsDeprecatedPython2Path, PackageInstallsLegacyPythonEggInfo,
+    PackageInstallsPythonBytecode, PackageInstallsPythonEgg, PackageInstallsPythonPycacheDir,
+    PypiHomepage, PythonDebugInWrongLocation, PythonModuleHasOverlyGenericName,
+    PythonModuleInWrongLocation, PythonPackageMissingDependsOnPython,
+    PythonVersionCurrentIsDeprecated, ScriptUsesUnversionedPythonInShebang,
+    SourcePackageEncodesPythonVersion, ThirdPartyPackageInPythonDir,
+    UnknownFileInPythonModuleDirectory, UsesDeprecatedPythonStdlib,
 };
 pub(crate) use libraries_shared_soname::PackageNameDoesntMatchSonames;
 pub(crate) use libraries_shared_soname::SharedobjectInLibraryDirectoryMissingSoname;

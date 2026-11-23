@@ -112,6 +112,7 @@ use super::rules::DebianControlHasObsoleteDbgPackage;
 use super::rules::DebianControlHasUnusualFieldSpacing;
 use super::rules::DebianControlHasObsoleteDbgPackage;
 use super::rules::DebianPycompatIsObsolete;
+use super::rules::DebianPyversionsIsObsolete;
 use super::rules::DebianRulesContainsUnnecessaryGetOrigSourceTarget;
 use super::rules::DebianNewsEntryUsesAsterisk;
 use super::rules::DebianRulesDefinesDpkgBuildApi;
@@ -2375,6 +2376,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &ComposerPackageWithoutPkgPhpToolsBuilddep,
         &PearPackageNotUsingSubstvar,
         &DebianPycompatIsObsolete,
+        &DebianPyversionsIsObsolete,
     ]
 }
 
@@ -2825,6 +2827,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &ComposerPackageWithoutPkgPhpToolsBuilddep,
         &PearPackageNotUsingSubstvar,
         &DebianPycompatIsObsolete,
+        &DebianPyversionsIsObsolete,
     ]
 }
 

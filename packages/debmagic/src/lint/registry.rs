@@ -396,6 +396,7 @@ use super::rules::NoCodeSections;
 use super::rules::NoCompleteDebconfTranslation;
 use super::rules::NoDebianChanges;
 use super::rules::NoDhSequencer;
+use super::rules::NoHomepageField;
 use super::rules::NoMd5sumsControlFile;
 use super::rules::NoPhrase;
 use super::rules::NoShlibs;
@@ -2498,6 +2499,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &NonConsecutiveDebianRevision,
         &ExperimentalToUnstableWithoutComment,
         &MissingVcsBrowserField,
+        &NoHomepageField,
     ]
 }
 
@@ -2986,6 +2988,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &HyphenInUpstreamPartOfDebianChangelogVersion,
         &NonConsecutiveDebianRevision,
         &MissingVcsBrowserField,
+        &NoHomepageField,
     ]
 }
 

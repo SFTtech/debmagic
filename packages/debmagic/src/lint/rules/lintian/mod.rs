@@ -783,6 +783,11 @@ pub(crate) use fields_vcs::{
     VcsFieldUsesInsecureUri, VcsFieldUsesUnknownUriFormat, VcsFieldsUseMoreThanOneVcs,
     VcsGitUsesInvalidUserUri,
     VcsFieldNotCanonical, VcsFieldUsesUnknownUriFormat, VcsGitUsesInvalidUserUri,
+    CoMaintainedPackageWithNoVcsFields, OrphanedPackageMaintainedInPrivateSpace,
+    OrphanedPackageNotMaintainedInDebianInfrastructure, VcsBrowserLinksToEmptyView,
+    VcsFieldBitrotted, VcsFieldHasUnexpectedSpaces, VcsFieldMismatch, VcsFieldNotCanonical,
+    VcsFieldUsesInsecureUri, VcsFieldUsesUnknownUriFormat, VcsFieldsUseMoreThanOneVcs,
+    VcsGitUsesInvalidUserUri,
 };
 pub(crate) use files_artifact::{
     DebianAddsArchControlDir, DebianAddsArchInventoryFile, DebianAddsBtsControlDir,

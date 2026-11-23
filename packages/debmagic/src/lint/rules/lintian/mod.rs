@@ -1270,6 +1270,10 @@ pub(crate) use testsuite::{
     TestsuiteDependencyHasUnparsableElements, TestsuiteDependsOnObsoletePackage,
     TestsuiteRestrictionsHasDeprecatedSkipNotInstallable, UnknownRuntimeTestsFeature,
     UnknownRuntimeTestsField, UnknownRuntimeTestsRestriction, UnknownTestsuite,
+    RuntimeTestFileUsesSupportedPythonVersionsWithoutTestDepends, SuperficialTests,
+    TestLeavesPythonVersionUntested, TestsuiteDependencyHasUnparsableElements,
+    TestsuiteDependsOnObsoletePackage, TestsuiteOredDependsOnObsoletePackage,
+    TestsuiteRestrictionsHasDeprecatedSkipNotInstallable, UnknownTestsuite,
     UnnecessaryTestsuiteAutopkgtestField, UsesDeprecatedAdttmp,
 };
 pub(crate) use triggers::RepeatedTriggerName;

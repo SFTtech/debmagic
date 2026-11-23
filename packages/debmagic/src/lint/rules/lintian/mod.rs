@@ -790,6 +790,11 @@ pub(crate) use fields_vcs::{
     VcsFieldBitrotted, VcsFieldHasUnexpectedSpaces, VcsFieldMismatch, VcsFieldNotCanonical,
     VcsFieldUsesInsecureUri, VcsFieldUsesUnknownUriFormat, VcsFieldsUseMoreThanOneVcs,
     VcsGitUsesInvalidUserUri,
+    CoMaintainedPackageWithNoVcsFields, MissingVcsBrowserField,
+    OrphanedPackageMaintainedInPrivateSpace, OrphanedPackageNotMaintainedInDebianInfrastructure,
+    VcsBrowserLinksToEmptyView, VcsFieldBitrotted, VcsFieldHasUnexpectedSpaces, VcsFieldMismatch,
+    VcsFieldNotCanonical, VcsFieldUsesInsecureUri, VcsFieldUsesUnknownUriFormat,
+    VcsFieldsUseMoreThanOneVcs, VcsGitUsesInvalidUserUri,
 };
 pub(crate) use files_artifact::{
     DebianAddsArchControlDir, DebianAddsArchInventoryFile, DebianAddsBtsControlDir,

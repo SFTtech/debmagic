@@ -225,6 +225,7 @@ use super::rules::DuplicateUpdatercDCallsInPostrm;
 use super::rules::ElevatedPrivileges;
 use super::rules::EmbeddedLibrary;
 use super::rules::ElfError;
+use super::rules::EmbeddedPearModule;
 use super::rules::EmbeddedScriptIncludesCopyrightStatement;
 use super::rules::EmptyField;
 use super::rules::EmptyRustLibraryDeclaresProvides;
@@ -2719,6 +2720,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &UnpackMessageForSource,
         &UnpackMessageForOrig,
         &OrigTarballContainsAncientFile,
+        &EmbeddedPearModule,
     ]
 }
 
@@ -4210,6 +4212,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &WrongFileOwnerUidOrGid,
         &AnsiEscape,
         &NodejsBadBufferUsage,
+        &EmbeddedPearModule,
     ]
 }
 

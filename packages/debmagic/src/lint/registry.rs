@@ -111,6 +111,7 @@ use super::rules::DebianControlHasEmptyField;
 use super::rules::DebianControlHasObsoleteDbgPackage;
 use super::rules::DebianControlHasUnusualFieldSpacing;
 use super::rules::DebianControlHasObsoleteDbgPackage;
+use super::rules::DebianPycompatIsObsolete;
 use super::rules::DebianRulesContainsUnnecessaryGetOrigSourceTarget;
 use super::rules::DebianNewsEntryUsesAsterisk;
 use super::rules::DebianRulesDefinesDpkgBuildApi;
@@ -2373,6 +2374,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &MissingXsGoImportPathForGolangPackage,
         &ComposerPackageWithoutPkgPhpToolsBuilddep,
         &PearPackageNotUsingSubstvar,
+        &DebianPycompatIsObsolete,
     ]
 }
 
@@ -2822,6 +2824,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &MissingXsGoImportPathForGolangPackage,
         &ComposerPackageWithoutPkgPhpToolsBuilddep,
         &PearPackageNotUsingSubstvar,
+        &DebianPycompatIsObsolete,
     ]
 }
 

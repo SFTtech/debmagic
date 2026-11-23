@@ -602,6 +602,7 @@ use super::rules::SpellingErrorInDescriptionSynopsis;
 use super::rules::SpellingErrorInDocBaseAbstractField;
 use super::rules::SpellingErrorInDocBaseTitleField;
 use super::rules::SpellingErrorInNewsDebian;
+use super::rules::SpellingErrorInReadmeDebian;
 use super::rules::SpellingErrorInRulesRequiresRoot;
 use super::rules::StaticLinkTimeOptimization;
 use super::rules::SpuriousFieldsInUpstreamSignature;
@@ -2510,6 +2511,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &PerlModuleNameNotMentionedInDescription,
         &SpellingErrorInDescriptionSynopsis,
         &UnusualDocumentationPackageName,
+        &SpellingErrorInReadmeDebian,
     ]
 }
 
@@ -3905,6 +3907,7 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &PerlModuleNameNotMentionedInDescription,
         &SpellingErrorInDescriptionSynopsis,
         &UnusualDocumentationPackageName,
+        &SpellingErrorInReadmeDebian,
     ]
 }
 

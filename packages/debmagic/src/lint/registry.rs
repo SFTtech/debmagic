@@ -264,6 +264,7 @@ use super::rules::ImageFileHasUnexpectedName;
 use super::rules::IncompatibleJavaBytecodeFormat;
 use super::rules::InconsistentAppstreamMetadataLicense;
 use super::rules::IncorrectLocaleCode;
+use super::rules::InconsistentMaintainer;
 use super::rules::IncorrectPathForInterpreter;
 use super::rules::InitDScriptContainsSkeletonTemplateContent;
 use super::rules::InitDScriptDependsOnUnknownVirtualFacility;
@@ -2405,6 +2406,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &ChecksumCountMismatchInChangesFile,
         &SourceOnlyUploadToNonFreeWithoutAutobuild,
         &ChangelogDistributionDoesNotMatchChangesFile,
+        &InconsistentMaintainer,
     ]
 }
 
@@ -3795,6 +3797,7 @@ pub(crate) fn group_rules() -> &'static [&'static dyn GroupRule] {
         &BinariesHaveFileConflict,
         &SourceOnlyUploadToNonFreeWithoutAutobuild,
         &ChangelogDistributionDoesNotMatchChangesFile,
+        &InconsistentMaintainer,
     ]
 }
 

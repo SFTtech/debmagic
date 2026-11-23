@@ -763,6 +763,7 @@ use super::rules::UnknownTrigger;
 use super::rules::UnnecessarySourceDateEpochAssignment;
 use super::rules::UnnecessaryTeamUpload;
 use super::rules::UnpackMessageForDebData;
+use super::rules::UnpackMessageForSource;
 use super::rules::UnparsableMenuItem;
 use super::rules::UnreleasedChangelogDistribution;
 use super::rules::UnreleasedChanges;
@@ -2711,6 +2712,7 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &UnreleasedChangelogDistribution,
         &PackageUsesExperimentalDebhelperCompatVersion,
         &FileReferencesPackageBuildPath,
+        &UnpackMessageForSource,
     ]
 }
 
@@ -3257,6 +3259,7 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &InvalidFieldForDerivative,
         &InvalidVersionNumberForDerivative,
         &PackageUsesExperimentalDebhelperCompatVersion,
+        &UnpackMessageForSource,
     ]
 }
 

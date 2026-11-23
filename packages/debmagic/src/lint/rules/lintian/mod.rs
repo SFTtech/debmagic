@@ -584,6 +584,7 @@ pub(crate) use fields_version::{
     BadVersionNumber, BinaryNmuDebianRevisionInSource, DebianRevisionIsZero,
     DebianRevisionNotWellFormed, DfsgVersionInNativePackage, DfsgVersionMisspelled,
     DfsgVersionWithTilde,
+    DfsgVersionMisspelled, DfsgVersionWithPeriod, DfsgVersionWithTilde, DotBeforeRepackCount,
 };
 
 pub(crate) use debian_debconf::{

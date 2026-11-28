@@ -49,8 +49,9 @@ impl BinaryPackageRule for IncorrectLocaleCode {
                     replace_prefix(folder.name, folder.language, preferred.as_bytes())
                 }
             };
+            // Lintian's pointer names a directory with its trailing slash.
             reports.push((
-                entry.path().to_path_buf(),
+                entry.path().join(""),
                 format!(
                     "{} -> {}",
                     String::from_utf8_lossy(folder.name),
@@ -101,5 +102,20 @@ mod tests {
             dir("usr/share/locale/gr"),
         ];
         BinaryPackageTester::new(IncorrectLocaleCode, pass, fail).test_and_snapshot();
+    }
+
+    /// Lintian points at a directory with its trailing `/` (`$item->pointer` names
+    /// the Index item), so the pointer is `[usr/share/locale/ind/]`.
+    #[test]
+    fn directory_pointer_has_trailing_slash() {
+        let fail = vec![dir("usr/share/locale/ind")];
+        let tester =
+            BinaryPackageTester::new(IncorrectLocaleCode, Vec::<BinaryPackageCase>::new(), fail);
+        let diagnostics = tester.diagnostics(dir("usr/share/locale/ind"));
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(
+            diagnostics[0].override_context(),
+            "ind -> id [usr/share/locale/ind/]"
+        );
     }
 }

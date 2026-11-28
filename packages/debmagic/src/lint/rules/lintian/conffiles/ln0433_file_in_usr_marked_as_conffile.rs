@@ -1,18 +1,21 @@
+use std::path::PathBuf;
+
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
-use crate::lint::diagnostic::Diagnostic;
+use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::rule::BinaryPackageRule;
+
+use super::declared::declared;
 
 pub struct FileInUsrMarkedAsConffile;
 
 declare_rule! {
-    /// A `conffiles` entry's path starts with `usr/`.
+    /// A `conffiles` line names a path under `usr/`.
     ///
-    /// The control member is parsed as lintian does: right-trimmed lines, one
-    /// path per line (the last word), a single leading `/` removed. Each
-    /// `usr/` entry is reported, including duplicates. The file does not have
-    /// to be installed. Extra is the path without that leading slash. This is
-    /// the `.deb` check, so udebs are not checked.
+    /// The path (leading `/` removed) must start with `usr/`. Each such line is
+    /// reported, duplicates included. The file does not have to be installed.
+    /// Extra is the path; Location is `conffiles` at that line. This is the
+    /// `.deb` check, so udebs are not checked.
     FileInUsrMarkedAsConffile,
     code = "LN0433",
     tag = "file-in-usr-marked-as-conffile",
@@ -25,34 +28,17 @@ impl BinaryPackageRule for FileInUsrMarkedAsConffile {
         if ctx.is_udeb() {
             return;
         }
-        let Some(text) = control_text(ctx, "conffiles") else {
-            return;
-        };
-        for path in usr_paths(&text) {
-            ctx.diagnostic(Diagnostic::error(path));
+        for entry in declared(ctx) {
+            if !entry.path.starts_with("usr/") {
+                continue;
+            }
+            ctx.diagnostic(Diagnostic::error(entry.path).with_location(Location {
+                path: PathBuf::from("conffiles"),
+                line: Some(entry.line),
+                column: None,
+            }));
         }
     }
-}
-
-fn control_text(ctx: &mut BinaryPackageContext<'_>, name: &str) -> Option<String> {
-    let files = ctx.control_files()?;
-    let entry = files.get(name)?;
-    let bytes = files.read(entry).ok()?;
-    String::from_utf8(bytes).ok()
-}
-
-fn usr_paths(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|line| {
-            let line = line.trim_end();
-            if line.is_empty() {
-                return None;
-            }
-            let path = line.split_whitespace().next_back()?;
-            let path = path.strip_prefix('/').unwrap_or(path);
-            path.starts_with("usr/").then(|| path.to_string())
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -77,7 +63,7 @@ mod tests {
         let fail = vec![
             conffiles("/usr/share/foo\n/etc/foo\n/usr/gone\n"),
             conffiles("remove-on-upgrade /usr/bin/foo\n"),
-            conffiles("/usr/bin/foo\n/usr/bin/foo\n"),
+            conffiles("/usr/bin/foo\n\n/usr/bin/foo\n"),
             conffiles("usr/lib/foo\n"),
         ];
         BinaryPackageTester::new(FileInUsrMarkedAsConffile, pass, fail).test_and_snapshot();

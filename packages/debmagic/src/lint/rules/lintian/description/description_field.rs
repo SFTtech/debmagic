@@ -57,6 +57,7 @@ pub(super) fn description(ctx: &BinaryPackageContext<'_>) -> Option<Description>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lint::debian_control::ControlParagraph;
 
     #[test]
     fn splits_synopsis_and_extended_lines() {
@@ -66,5 +67,24 @@ mod tests {
         assert_eq!(lines, [(1, " one"), (3, " two")]);
         assert!(Description::parse("  syn  ").lines.is_empty());
         assert_eq!(Description::parse("  syn  ").synopsis, "syn");
+    }
+
+    #[test]
+    fn keeps_extended_lines_when_the_synopsis_starts_with_a_hash() {
+        let paragraph = ControlParagraph::parse_single(
+            "Package: librust-example-dev\nDescription: #[derive(Encode, Decode)] for example - Rust source code\n Source code for Debianized Rust crate \"example\"\n",
+            "control",
+        )
+        .expect("valid control");
+        let description =
+            Description::parse(paragraph.untrimmed_value("Description").expect("declared"));
+        assert_eq!(
+            description.synopsis,
+            "#[derive(Encode, Decode)] for example - Rust source code"
+        );
+        assert_eq!(
+            description.lines,
+            [" Source code for Debianized Rust crate \"example\""]
+        );
     }
 }

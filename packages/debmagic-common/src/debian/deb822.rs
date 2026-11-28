@@ -149,14 +149,17 @@ fn located_field(entry: Entry) -> Option<Field> {
 }
 
 /// What follows `Name:` in a field's text: leading blanks of the first line
-/// and the final line break dropped, comment lines removed.
+/// and the final line break dropped, comment lines removed. The first line
+/// is the field's own line, so a value starting with `#` (a synopsis such as
+/// `#[derive(Encode)] ...`) is kept; only continuation lines are comments.
 fn untrimmed_from_text(text: &str) -> String {
     let after_colon = text.split_once(':').map_or(text, |(_, rest)| rest);
     let value = after_colon.trim_start_matches([' ', '\t']);
     let value = value.strip_suffix('\n').unwrap_or(value);
-    value
-        .split('\n')
-        .filter(|line| !line.starts_with('#'))
+    let mut lines = value.split('\n');
+    let first = lines.next().unwrap_or_default();
+    std::iter::once(first)
+        .chain(lines.filter(|line| !line.starts_with('#')))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -202,6 +205,19 @@ Description: example\n extra\n";
             source.unfolded_value("Build-Depends").as_deref(),
             Some("debhelper-compat (= 13), libfoo-dev, libbar-dev")
         );
+    }
+
+    #[test]
+    fn untrimmed_keeps_a_hash_on_the_field_line() {
+        let paragraph = &parse(
+            "Package: example\nDescription: #[derive(Encode)] for example\n extended\n# comment\n",
+        )
+        .paragraphs[0];
+        assert_eq!(
+            paragraph.untrimmed_value("Description"),
+            Some("#[derive(Encode)] for example\n extended")
+        );
+        assert_eq!(paragraph.untrimmed_value("Package"), Some("example"));
     }
 
     #[test]

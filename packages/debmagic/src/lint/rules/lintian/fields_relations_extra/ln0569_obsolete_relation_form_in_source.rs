@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -5,7 +6,7 @@ use regex::Regex;
 use crate::declare_rule;
 use crate::lint::context::SourceContext;
 use crate::lint::debian_control::ControlParagraph;
-use crate::lint::diagnostic::Diagnostic;
+use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::rule::SourceRule;
 
 use super::comma_list;
@@ -68,20 +69,25 @@ impl SourceRule for ObsoleteRelationFormInSource {
                 ));
             }
         }
-        for message in messages {
-            ctx.diagnostic(Diagnostic::error(message));
+        for (line, message) in messages {
+            ctx.diagnostic(Diagnostic::error(message).with_location(Location {
+                path: PathBuf::from("debian/control"),
+                line,
+                column: None,
+            }));
         }
     }
 }
 
-fn scan(fields: &ControlParagraph, names: &[&str], section: &str) -> Vec<String> {
+/// One `(line, extra)` per obsolete item; the line is the field's own.
+fn scan(fields: &ControlParagraph, names: &[&str], section: &str) -> Vec<(Option<u32>, String)> {
     names
         .iter()
         .flat_map(|field| {
             comma_list(fields, field)
                 .into_iter()
                 .filter(|item| OBSOLETE.is_match(item))
-                .map(|item| format!("{section} {field} {item}"))
+                .map(|item| (fields.position(field), format!("{section} {field} {item}")))
                 .collect::<Vec<_>>()
         })
         .collect()

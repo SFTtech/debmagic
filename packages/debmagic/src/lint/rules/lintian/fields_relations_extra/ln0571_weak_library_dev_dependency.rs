@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -5,7 +6,7 @@ use regex::Regex;
 use crate::declare_rule;
 use crate::lint::context::SourceContext;
 use crate::lint::debian_control::DebianControl;
-use crate::lint::diagnostic::Diagnostic;
+use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::rule::SourceRule;
 
 use super::{comma_list, is_arch_all};
@@ -56,13 +57,17 @@ static LOWER: LazyLock<Regex> = LazyLock::new(|| {
 impl SourceRule for WeakLibraryDevDependency {
     fn run(&self, ctx: &mut SourceContext<'_>) {
         let messages = ctx.debian_control().map(messages).unwrap_or_default();
-        for message in messages {
-            ctx.diagnostic(Diagnostic::error(message));
+        for (line, message) in messages {
+            ctx.diagnostic(Diagnostic::error(message).with_location(Location {
+                path: PathBuf::from("debian/control"),
+                line,
+                column: None,
+            }));
         }
     }
 }
 
-fn messages(control: &DebianControl) -> Vec<String> {
+fn messages(control: &DebianControl) -> Vec<(Option<u32>, String)> {
     let mut hits = Vec::new();
     for dev in control.installables() {
         if !dev.name().ends_with("-dev") || !dev.fields().declares("Depends") {
@@ -113,7 +118,10 @@ fn messages(control: &DebianControl) -> Vec<String> {
                 _ => None,
             };
             if let Some(context) = context {
-                hits.push(format!("(in section for {}) Depends {context}", dev.name()));
+                hits.push((
+                    dev.fields().position("Depends"),
+                    format!("(in section for {}) Depends {context}", dev.name()),
+                ));
             }
         }
     }

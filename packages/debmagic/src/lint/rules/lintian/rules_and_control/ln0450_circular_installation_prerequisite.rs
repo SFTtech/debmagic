@@ -1,6 +1,8 @@
+use std::path::PathBuf;
+
 use crate::declare_rule;
 use crate::lint::context::SourceContext;
-use crate::lint::diagnostic::Diagnostic;
+use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::rule::SourceRule;
 
 pub struct CircularInstallationPrerequisite;
@@ -36,16 +38,23 @@ impl SourceRule for CircularInstallationPrerequisite {
                     continue;
                 };
                 if relation.satisfies(installable.name()) {
-                    messages.push(format!(
-                        "(in section for {}) {field} {}",
-                        installable.name(),
-                        relation.to_lintian_string()
+                    messages.push((
+                        installable.fields().position(field),
+                        format!(
+                            "(in section for {}) {field} {}",
+                            installable.name(),
+                            relation.to_lintian_string()
+                        ),
                     ));
                 }
             }
         }
-        for message in messages {
-            ctx.diagnostic(Diagnostic::warn(message));
+        for (line, message) in messages {
+            ctx.diagnostic(Diagnostic::warn(message).with_location(Location {
+                path: PathBuf::from("debian/control"),
+                line,
+                column: None,
+            }));
         }
     }
 }

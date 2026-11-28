@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -5,7 +6,7 @@ use regex::Regex;
 use crate::declare_rule;
 use crate::lint::context::SourceContext;
 use crate::lint::debian_control::ControlParagraph;
-use crate::lint::diagnostic::Diagnostic;
+use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::rule::SourceRule;
 
 pub struct MissingSeparatorBetweenItems;
@@ -73,19 +74,32 @@ impl SourceRule for MissingSeparatorBetweenItems {
                 &format!("(in section for {})", installable.name()),
             ));
         }
-        for message in found {
-            ctx.diagnostic(Diagnostic::error(message));
+        for (line, message) in found {
+            ctx.diagnostic(Diagnostic::error(message).with_location(Location {
+                path: PathBuf::from("debian/control"),
+                line,
+                column: None,
+            }));
         }
     }
 }
 
-fn separator_messages(fields: &ControlParagraph, names: &[&str], explainer: &str) -> Vec<String> {
+/// One `(line, extra)` per field with a missing separator; the line is the
+/// field's own, as lintian's pointer.
+fn separator_messages(
+    fields: &ControlParagraph,
+    names: &[&str],
+    explainer: &str,
+) -> Vec<(Option<u32>, String)> {
     names
         .iter()
         .filter_map(|name| {
             let value = fields.untrimmed_value(name)?;
             let (prev, next) = missing_pair(value.trim())?;
-            Some(format!("{explainer} '{prev}' and '{next}'"))
+            Some((
+                fields.position(name),
+                format!("{explainer} '{prev}' and '{next}'"),
+            ))
         })
         .collect()
 }

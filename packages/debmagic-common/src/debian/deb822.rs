@@ -1,0 +1,377 @@
+//! Deb822 paragraphs as read-only field lists: values, the text as written,
+//! and the line each field starts on.
+//!
+//! Parsing never fails: [`parse`] returns the paragraphs it found together
+//! with the parser's errors, and each caller decides what an error means (a
+//! missing Debian control, a runtime failure, or a tolerated file). PGP
+//! clearsign armor is not handled here; strip it first.
+
+use std::sync::LazyLock;
+
+use deb822_lossless::{Deb822, Entry, ParseError};
+use regex::Regex;
+
+static FOLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n\s*").expect("valid regex"));
+
+/// The value on one line: surrounding space trimmed, each line break and
+/// the indentation after it a single space (lintian's `unfolded_value`).
+pub fn unfold(value: &str) -> String {
+    FOLD.replace_all(value.trim(), " ").into_owned()
+}
+
+/// One Deb822 paragraph. Field names match case-insensitively; a repeated
+/// name answers with its first occurrence.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Paragraph {
+    fields: Vec<Field>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Field {
+    name: String,
+    /// The value as `deb822-lossless` reads it: continuation lines joined
+    /// with `\n`, their indentation removed.
+    value: String,
+    /// The value as written; see [`Paragraph::untrimmed_value`]. `None` for
+    /// paragraphs built from plain values.
+    untrimmed: Option<String>,
+    /// 1-based line of the field name. `None` for plain values.
+    line: Option<u32>,
+}
+
+impl Paragraph {
+    /// A paragraph from plain `(name, value)` pairs, without text as written
+    /// or line numbers.
+    pub fn from_values(
+        fields: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> Self {
+        Self {
+            fields: fields
+                .into_iter()
+                .map(|(name, value)| Field {
+                    name: name.into(),
+                    value: value.into(),
+                    untrimmed: None,
+                    line: None,
+                })
+                .collect(),
+        }
+    }
+
+    /// The fields of a lossless paragraph, in file order. Entries without a
+    /// field name are skipped.
+    pub fn from_lossless(paragraph: &deb822_lossless::Paragraph) -> Self {
+        Self {
+            fields: paragraph.entries().filter_map(located_field).collect(),
+        }
+    }
+
+    pub fn get(&self, name: &str) -> Option<&str> {
+        self.field(name).map(|field| field.value.as_str())
+    }
+
+    pub fn declares(&self, name: &str) -> bool {
+        self.field(name).is_some()
+    }
+
+    /// Field names in file order, as written.
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.fields.iter().map(|field| field.name.as_str())
+    }
+
+    /// See [`unfold`].
+    pub fn unfolded_value(&self, name: &str) -> Option<String> {
+        self.get(name).map(unfold)
+    }
+
+    /// The value with continuation lines as written (a leading space and
+    /// all), comment lines dropped: lintian's `untrimmed_value`. Falls back
+    /// to [`Self::get`] for a paragraph built from plain values.
+    pub fn untrimmed_value(&self, name: &str) -> Option<&str> {
+        let field = self.field(name)?;
+        Some(field.untrimmed.as_deref().unwrap_or(&field.value))
+    }
+
+    /// The 1-based line where the field's name is written. `None` when it is
+    /// not declared or the paragraph was built from plain values.
+    pub fn position(&self, name: &str) -> Option<u32> {
+        self.field(name)?.line
+    }
+
+    fn field(&self, name: &str) -> Option<&Field> {
+        self.fields
+            .iter()
+            .find(|field| field.name.eq_ignore_ascii_case(name))
+    }
+}
+
+/// What [`parse`] found: the paragraphs and the parser's errors. The
+/// paragraphs of a text with errors are the parser's best effort.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Parsed {
+    pub paragraphs: Vec<Paragraph>,
+    pub errors: Vec<String>,
+}
+
+impl Parsed {
+    /// The paragraphs, or the errors when there are any.
+    pub fn into_result(self) -> Result<Vec<Paragraph>, ParseError> {
+        if self.errors.is_empty() {
+            Ok(self.paragraphs)
+        } else {
+            Err(ParseError(self.errors))
+        }
+    }
+}
+
+/// Every paragraph of a Deb822 text, with the parser's errors.
+///
+/// dpkg and lintian read only a `#` in column 0 as a comment; an indented `#`
+/// is continuation text (a Description line such as `  # is now:`).
+/// `deb822-lossless` lexes it as a comment, so a text with one fails to
+/// parse. When the plain parse has errors, this retries with those lines
+/// marked (see [`mark_indented_hashes`]) and keeps that result only when it
+/// parses cleanly. Otherwise the plain parse's errors are returned.
+///
+/// `deb822-lossless` 0.5.21 fixed the lexer; the retry stays until Debian
+/// testing ships it (testing has 0.5.20, whose lexer is that of 0.5.19), as
+/// the Debian package builds against `librust-deb822-lossless-dev`.
+pub fn parse(text: &str) -> Parsed {
+    let plain = parse_lossless(text);
+    if plain.errors.is_empty() || text.contains(HASH_MARK) {
+        return plain;
+    }
+    let Some(marked) = mark_indented_hashes(text) else {
+        return plain;
+    };
+    let retry = parse_lossless(&marked);
+    if !retry.errors.is_empty() {
+        return plain;
+    }
+    Parsed {
+        paragraphs: restore_hashes(retry.paragraphs),
+        errors: Vec::new(),
+    }
+}
+
+/// `text` with its indented `#` lines marked as continuation text (see
+/// [`mark_indented_hashes`]), when the marked text parses cleanly; `None`
+/// otherwise, or when it has no such line. For callers that keep a
+/// `deb822-lossless` tree: the marked text keeps every field intact, where the
+/// original's tree loses the fields after such a line. Text written from that
+/// tree goes through [`restore_indented_hashes`].
+pub fn with_indented_hashes_marked(text: &str) -> Option<String> {
+    if text.contains(HASH_MARK) {
+        return None;
+    }
+    mark_indented_hashes(text).filter(|marked| Deb822::parse(marked).errors().is_empty())
+}
+
+/// `text` with the marks of [`with_indented_hashes_marked`] turned back into `#`.
+pub fn restore_indented_hashes(text: &str) -> String {
+    text.replace(HASH_MARK, "#")
+}
+
+/// A private-use character standing in for the `#` of an indented
+/// continuation line while `deb822-lossless` parses the text. Never a `#`
+/// in the text itself: a text that already has it is not marked.
+const HASH_MARK: char = '\u{E000}';
+
+fn parse_lossless(text: &str) -> Parsed {
+    let parse = Deb822::parse(text);
+    let errors = parse.errors().to_vec();
+    let paragraphs = parse
+        .tree()
+        .paragraphs()
+        .map(|paragraph| Paragraph::from_lossless(&paragraph))
+        .collect();
+    Parsed { paragraphs, errors }
+}
+
+/// `text` with the `#` of every indented line that starts with one replaced
+/// by [`HASH_MARK`]. Line count and columns are unchanged. `None` when no line
+/// is such a line.
+fn mark_indented_hashes(text: &str) -> Option<String> {
+    let mut marked = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_start_matches([' ', '\t']);
+        let indent = line.len() - body.len();
+        if indent > 0 && body.starts_with('#') {
+            out.push_str(&line[..indent]);
+            out.push(HASH_MARK);
+            out.push_str(&body[1..]);
+            marked = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    marked.then_some(out)
+}
+
+/// Turns [`HASH_MARK`] back into `#` in every field value and in the text as
+/// written.
+fn restore_hashes(paragraphs: Vec<Paragraph>) -> Vec<Paragraph> {
+    let restore = |text: String| text.replace(HASH_MARK, "#");
+    paragraphs
+        .into_iter()
+        .map(|mut paragraph| {
+            for field in &mut paragraph.fields {
+                field.value = restore(std::mem::take(&mut field.value));
+                field.untrimmed = field.untrimmed.take().map(restore);
+            }
+            paragraph
+        })
+        .collect()
+}
+
+fn located_field(entry: Entry) -> Option<Field> {
+    let line = u32::try_from(entry.line()).ok()?.checked_add(1);
+    let name = entry.key()?;
+    let untrimmed = untrimmed_from_text(&entry.to_string());
+    Some(Field {
+        name,
+        value: entry.value(),
+        untrimmed: Some(untrimmed),
+        line,
+    })
+}
+
+/// What follows `Name:` in a field's text: leading blanks of the first line
+/// and the final line break dropped, comment lines removed. The first line
+/// is the field's own line, so a value starting with `#` (a synopsis such as
+/// `#[derive(Encode)] ...`) is kept; only continuation lines are comments.
+fn untrimmed_from_text(text: &str) -> String {
+    let after_colon = text.split_once(':').map_or(text, |(_, rest)| rest);
+    let value = after_colon.trim_start_matches([' ', '\t']);
+    let value = value.strip_suffix('\n').unwrap_or(value);
+    let mut lines = value.split('\n');
+    let first = lines.next().unwrap_or_default();
+    std::iter::once(first)
+        .chain(lines.filter(|line| !line.starts_with('#')))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEXT: &str = "Source: example\n\
+Maintainer: Example <ex@example.com>\n\
+Build-Depends: debhelper-compat (= 13),\n  libfoo-dev,\n# a comment\n  libbar-dev\n\
+\n\
+# comment before the stanza\n\
+Package: example\n\
+Description: example\n extra\n";
+
+    #[test]
+    fn parses_paragraphs_with_values_and_lines() {
+        let parsed = parse(TEXT);
+        assert!(parsed.errors.is_empty());
+        let [source, binary] = parsed.paragraphs.as_slice() else {
+            panic!("two paragraphs expected");
+        };
+        assert_eq!(source.get("source"), Some("example"));
+        assert_eq!(source.position("Maintainer"), Some(2));
+        assert_eq!(binary.position("Package"), Some(9));
+        assert_eq!(binary.position("Description"), Some(10));
+        assert_eq!(
+            source.names().collect::<Vec<_>>(),
+            ["Source", "Maintainer", "Build-Depends"]
+        );
+        assert!(!source.declares("Package"));
+    }
+
+    #[test]
+    fn untrimmed_keeps_indentation_and_drops_comments() {
+        let source = &parse(TEXT).paragraphs[0];
+        assert_eq!(
+            source.untrimmed_value("Build-Depends"),
+            Some("debhelper-compat (= 13),\n  libfoo-dev,\n  libbar-dev")
+        );
+        assert_eq!(
+            source.unfolded_value("Build-Depends").as_deref(),
+            Some("debhelper-compat (= 13), libfoo-dev, libbar-dev")
+        );
+    }
+
+    #[test]
+    fn untrimmed_keeps_a_hash_on_the_field_line() {
+        let paragraph = &parse(
+            "Package: example\nDescription: #[derive(Encode)] for example\n extended\n# comment\n",
+        )
+        .paragraphs[0];
+        assert_eq!(
+            paragraph.untrimmed_value("Description"),
+            Some("#[derive(Encode)] for example\n extended")
+        );
+        assert_eq!(paragraph.untrimmed_value("Package"), Some("example"));
+    }
+
+    #[test]
+    fn indented_hash_is_continuation_text_like_lintian() {
+        // Description continuation lines: `  # is now:` is text, not a comment.
+        let text = "Source: example\n\
+Build-Depends: debhelper-compat (= 13)\n\
+\n\
+Package: example\n\
+Description: set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayref($foo)\n";
+        let parsed = parse(text);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let [source, binary] = parsed.paragraphs.as_slice() else {
+            panic!("two paragraphs expected");
+        };
+        assert_eq!(source.get("Build-Depends"), Some("debhelper-compat (= 13)"));
+        assert_eq!(binary.position("Description"), Some(5));
+        assert_eq!(
+            binary.get("Description"),
+            Some("set of functions\nIntro.\n.\nref $foo\n# is now:\nis_arrayref($foo)")
+        );
+        assert_eq!(
+            binary.untrimmed_value("Description"),
+            Some("set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayref($foo)")
+        );
+    }
+
+    #[test]
+    fn marking_is_offered_only_for_that_difference() {
+        let text = "Package: a\nDescription: s\n  # is now:\n  more\n";
+        let marked = with_indented_hashes_marked(text).expect("marked");
+        assert_eq!(restore_indented_hashes(&marked), text);
+        assert_eq!(
+            with_indented_hashes_marked("Package: a\nDescription: s\n more\n"),
+            None
+        );
+        assert_eq!(
+            with_indented_hashes_marked("Source: x\n  # ok\nnot a field\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn indented_hash_does_not_hide_other_errors() {
+        // A continuation line with no field before it stays an error.
+        assert!(!parse("  # orphan\nSource: x\n").errors.is_empty());
+        // A text that is malformed without the hash line still errors.
+        assert!(!parse("Source: x\n  # ok\nnot a field\n").errors.is_empty());
+        // Column-0 hash lines were always comments and still are.
+        let parsed = parse("Source: x\n# comment\nBuild-Depends: a\n");
+        assert!(parsed.errors.is_empty());
+    }
+
+    #[test]
+    fn errors_are_data() {
+        let parsed = parse("not a deb822 file\n: \n");
+        assert!(!parsed.errors.is_empty());
+        assert!(parsed.into_result().is_err());
+        assert_eq!(parse("").into_result(), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn plain_values_have_no_lines_and_untrimmed_falls_back() {
+        let paragraph = Paragraph::from_values([("Source", "example")]);
+        assert_eq!(paragraph.position("Source"), None);
+        assert_eq!(paragraph.untrimmed_value("source"), Some("example"));
+    }
+}

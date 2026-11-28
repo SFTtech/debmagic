@@ -1,0 +1,9 @@
+---
+source: packages/debmagic/src/lint/tester.rs
+---
+E: example (binary): file-in-usr-marked-as-conffile (LN0433) usr/share/foo [conffiles:1]
+E: example (binary): file-in-usr-marked-as-conffile (LN0433) usr/gone [conffiles:3]
+E: example (binary): file-in-usr-marked-as-conffile (LN0433) usr/bin/foo [conffiles:1]
+E: example (binary): file-in-usr-marked-as-conffile (LN0433) usr/bin/foo [conffiles:1]
+E: example (binary): file-in-usr-marked-as-conffile (LN0433) usr/bin/foo [conffiles:3]
+E: example (binary): file-in-usr-marked-as-conffile (LN0433) usr/lib/foo [conffiles:1]

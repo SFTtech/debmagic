@@ -1,0 +1,8 @@
+---
+source: packages/debmagic/src/lint/tester.rs
+---
+W: example (binary): uses-implicit-await-trigger (LN0355) interest [triggers:2]
+W: example (binary): uses-implicit-await-trigger (LN0355) activate [triggers:1]
+W: example (binary): uses-implicit-await-trigger (LN0355) interest [triggers:3]
+W: example (udeb): uses-implicit-await-trigger (LN0355) interest [triggers:1]
+W: example (binary): uses-implicit-await-trigger (LN0355) interest [triggers:4]

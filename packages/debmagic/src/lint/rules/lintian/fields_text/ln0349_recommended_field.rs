@@ -1,6 +1,8 @@
+use std::path::PathBuf;
+
 use crate::declare_rule;
 use crate::lint::context::SourceContext;
-use crate::lint::diagnostic::Diagnostic;
+use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::group_context::ChangesContext;
 use crate::lint::rule::{ChangesRule, SourceRule};
 
@@ -10,7 +12,8 @@ declare_rule! {
     /// A recommended field is absent from the source package's primary control.
     ///
     /// The source paragraph of `debian/control` should declare `Section`.
-    /// Extra is `(in section for source)` then the field. A Source package's
+    /// Extra is `(in section for source)` then the field; the Location is
+    /// `debian/control` at the source paragraph's first line. A Source package's
     /// Dsc should declare `Package-List`; extra is the `.dsc` basename then
     /// the field. Installable paragraphs are not checked (lintian's list for
     /// them is empty). A `.changes` should declare `Urgency`; extra is the
@@ -24,7 +27,7 @@ declare_rule! {
 
 impl SourceRule for RecommendedField {
     fn run(&self, ctx: &mut SourceContext<'_>) {
-        let mut messages = Vec::new();
+        let mut diagnostics = Vec::new();
         if let Some(dsc) = ctx.dsc()
             && !dsc.fields().declares("Package-List")
         {
@@ -33,15 +36,24 @@ impl SourceRule for RecommendedField {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or_default();
-            messages.push(format!("{basename} Package-List"));
+            diagnostics.push(Diagnostic::warn(format!("{basename} Package-List")));
         }
         if let Some(control) = ctx.debian_control()
             && !control.source().declares("Section")
         {
-            messages.push("(in section for source) Section".to_string());
+            // lintian points at the source paragraph's first line.
+            let source = control.source();
+            let line = source.names().next().and_then(|name| source.position(name));
+            diagnostics.push(
+                Diagnostic::warn("(in section for source) Section").with_location(Location {
+                    path: PathBuf::from("debian/control"),
+                    line,
+                    column: None,
+                }),
+            );
         }
-        for message in messages {
-            ctx.diagnostic(Diagnostic::warn(message));
+        for diagnostic in diagnostics {
+            ctx.diagnostic(diagnostic);
         }
     }
 }

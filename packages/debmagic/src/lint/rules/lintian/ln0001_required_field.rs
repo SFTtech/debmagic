@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use crate::declare_rule;
 use crate::lint::context::{BinaryPackageContext, SourceContext};
-use crate::lint::debian_control::{DebianControl, InstallablePackageType};
+use crate::lint::debian_control::{ControlParagraph, DebianControl, InstallablePackageType};
 use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::group_context::ChangesContext;
 use crate::lint::rule::{BinaryPackageRule, ChangesRule, SourceRule};
@@ -48,7 +48,8 @@ declare_rule! {
     /// Source-tree and Source-package `debian/control` requires Source, Maintainer,
     /// and Standards-Version on the source paragraph (Standards-Version is omitted
     /// when every installable is a udeb), and Package, Architecture, and Description
-    /// on each installable paragraph. Source-package Dsc also requires Format,
+    /// on each installable paragraph. The Location is the paragraph's first line
+    /// (lintian's paragraph position), not the missing field's. Source-package Dsc also requires Format,
     /// Source, Version, Maintainer, Standards-Version, Checksums-Sha1,
     /// Checksums-Sha256, and Files (Policy 5.4); extra is the `.dsc` basename then
     /// the field. Dsc is absent on a Source tree.
@@ -99,28 +100,36 @@ impl SourceRule for RequiredField {
             source_fields.retain(|field| *field != "Standards-Version");
         }
 
+        // lintian points at the paragraph's start, not at the missing field.
         let mut reports = Vec::new();
+        let source = control.source();
         for field in source_fields {
-            if !control.source().declares(field) {
-                reports.push((field.to_string(), "(in section for source)".to_string()));
+            if !source.declares(field) {
+                reports.push((
+                    field.to_string(),
+                    "(in section for source)".to_string(),
+                    paragraph_start(source),
+                ));
             }
         }
         for installable in control.installables() {
+            let fields = installable.fields();
             for field in INSTALLABLE_FIELDS {
-                if !installable.fields().declares(field) {
+                if !fields.declares(field) {
                     reports.push((
                         (*field).to_string(),
                         format!("(in section for {})", installable.name()),
+                        paragraph_start(fields),
                     ));
                 }
             }
         }
 
-        for (field, section) in reports {
+        for (field, section, line) in reports {
             ctx.diagnostic(
                 Diagnostic::error(format!("{section} {field}")).with_location(Location {
                     path: PathBuf::from("debian/control"),
-                    line: None,
+                    line,
                     column: None,
                 }),
             );
@@ -147,6 +156,15 @@ impl ChangesRule for RequiredField {
             ctx.diagnostic(Diagnostic::error(message));
         }
     }
+}
+
+/// The line a paragraph starts on, which is lintian's paragraph position: the
+/// line of its first field. `None` for a paragraph without fields.
+fn paragraph_start(paragraph: &ControlParagraph) -> Option<u32> {
+    paragraph
+        .names()
+        .next()
+        .and_then(|name| paragraph.position(name))
 }
 
 fn all_udeb_installables(control: &DebianControl) -> bool {

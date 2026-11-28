@@ -17,7 +17,8 @@ declare_rule! {
     /// source, the source paragraph is reported as well. Extra is
     /// `(in section for <package>) <area> vs <source area>` or
     /// `(in source paragraph) <source area> -> <area>`. The Location is
-    /// `debian/control`.
+    /// `debian/control` at the line of the Section field it is about: the
+    /// installable's, or the source paragraph's.
     ArchiveLibertyMismatch,
     code = "LN0389",
     tag = "archive-liberty-mismatch",
@@ -39,8 +40,10 @@ impl SourceRule for ArchiveLibertyMismatch {
             return;
         }
         let source_liberty = liberty(source_section);
+        // Each report keeps the line lintian points at: the installable's Section,
+        // or the source paragraph's Section for the source paragraph report.
         let mut areas = Vec::new();
-        let mut hits = Vec::new();
+        let mut hits: Vec<(String, Option<u32>)> = Vec::new();
         for installable in control.installables() {
             let fields = installable.fields();
             let section = fields
@@ -51,9 +54,12 @@ impl SourceRule for ArchiveLibertyMismatch {
             let skipped = (source_liberty == "main" && area == "contrib")
                 || (source_liberty == "non-free" && area == "non-free-firmware");
             if !skipped && area != source_liberty {
-                hits.push(format!(
-                    "(in section for {}) {area} vs {source_liberty}",
-                    installable.name()
+                hits.push((
+                    format!(
+                        "(in section for {}) {area} vs {source_liberty}",
+                        installable.name()
+                    ),
+                    fields.position("Section"),
                 ));
             }
             areas.push(area);
@@ -66,15 +72,16 @@ impl SourceRule for ArchiveLibertyMismatch {
                 && areas.iter().all(|area| area == inferior)
                 && areas.iter().all(|area| area != &source_liberty)
             {
-                hits.push(format!(
-                    "(in source paragraph) {source_liberty} -> {inferior}"
+                hits.push((
+                    format!("(in source paragraph) {source_liberty} -> {inferior}"),
+                    control.source().position("Section"),
                 ));
             }
         }
-        for extra in hits {
+        for (extra, line) in hits {
             ctx.diagnostic(Diagnostic::error(extra).with_location(Location {
                 path: Path::new("debian/control").to_path_buf(),
-                line: None,
+                line,
                 column: None,
             }));
         }

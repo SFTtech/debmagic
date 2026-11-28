@@ -20,7 +20,7 @@ declare_rule! {
     /// only checked when it is a single mailbox with an address, where a
     /// trailing comma is allowed by the parser. Extra is the Maintainer value
     /// of the Subject. The `debian/control` report has Location `debian/control`
-    /// without a line number.
+    /// at the line of the source paragraph's Maintainer field.
     TrailingCommaInMaintainerField,
     code = "LN1235",
     tag = "trailing-comma-in-maintainer-field",
@@ -74,7 +74,7 @@ impl SourceRule for TrailingCommaInMaintainerField {
         if ends_with_comma(control_maintainer) {
             ctx.diagnostic(Diagnostic::error(maintainer).with_location(Location {
                 path: PathBuf::from("debian/control"),
-                line: None,
+                line: source.position("Maintainer"),
                 column: None,
             }));
         }

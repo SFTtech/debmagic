@@ -16,7 +16,8 @@ declare_rule! {
     /// A field name in the source paragraph that matches `Rules?-Requires?-Roots?`
     /// case-insensitively, other than the exact spelling `Rules-Requires-Root`,
     /// is reported. The extra is the field name as written. The Location is
-    /// `debian/control` with no line. Installable paragraphs are not checked.
+    /// `debian/control` at the misspelled field's line. Installable paragraphs
+    /// are not checked.
     /// Applies to the Source tree and Source package.
     SpellingErrorInRulesRequiresRoot,
     code = "LN1258",
@@ -33,16 +34,16 @@ impl SourceRule for SpellingErrorInRulesRequiresRoot {
         let Some(control) = ctx.debian_control() else {
             return;
         };
-        let misspelled: Vec<String> = control
-            .source()
+        let source = control.source();
+        let misspelled: Vec<(String, Option<u32>)> = source
             .names()
             .filter(|name| *name != "Rules-Requires-Root" && MISSPELLED.is_match(name))
-            .map(str::to_string)
+            .map(|name| (name.to_string(), source.position(name)))
             .collect();
-        for name in misspelled {
+        for (name, line) in misspelled {
             ctx.diagnostic(Diagnostic::warn(name).with_location(Location {
                 path: PathBuf::from("debian/control"),
-                line: None,
+                line,
                 column: None,
             }));
         }

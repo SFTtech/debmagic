@@ -473,7 +473,7 @@ impl SourceTreeTester {
     }
 
     fn run(&mut self, case: &TestCase) -> TestResult {
-        let diagnostics = self.diagnostics(case.clone());
+        let diagnostics = unmasked(self.diagnostics(case.clone()));
         if diagnostics.is_empty() {
             return TestResult::Passed;
         }
@@ -709,7 +709,7 @@ impl BinaryPackageTester {
     }
 
     fn run(&mut self, case: &BinaryPackageCase) -> TestResult {
-        let diagnostics = self.diagnostics(case.clone());
+        let diagnostics = unmasked(self.diagnostics(case.clone()));
         if diagnostics.is_empty() {
             return TestResult::Passed;
         }
@@ -915,7 +915,7 @@ impl SourcePackageTester {
     }
 
     fn run(&mut self, case: &SourcePackageCase) -> TestResult {
-        let diagnostics = self.diagnostics(case.clone());
+        let diagnostics = unmasked(self.diagnostics(case.clone()));
         if diagnostics.is_empty() {
             return TestResult::Passed;
         }
@@ -980,6 +980,15 @@ fn relativize_location(diagnostic: &mut Diagnostic, root: &Path) {
     if let Ok(relative) = diagnostic.location.path.strip_prefix(root) {
         diagnostic.location.path = PathBuf::from(relative);
     }
+}
+
+/// The Diagnostics a run prints: a Diagnostic a Lintian screen masks is not
+/// printed, so a test expecting a pass or a fail does not see it.
+fn unmasked(diagnostics: Vec<Diagnostic>) -> Vec<Diagnostic> {
+    diagnostics
+        .into_iter()
+        .filter(|diagnostic| !diagnostic.is_masked())
+        .collect()
 }
 
 pub(super) fn format_test_failures(reason: &str, failures: &[TestFailure]) -> String {

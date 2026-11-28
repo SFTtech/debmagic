@@ -640,7 +640,14 @@ fn finish_run(
         .first()
         .map_or_else(|| started.elapsed(), |stage| stage.bringup);
     for stage in stages {
-        diagnostics.extend(stage.diagnostics);
+        // Lintian's screens hide a masked hint from output and from the counts; the
+        // override pass has already seen it, so an override of it was used.
+        diagnostics.extend(
+            stage
+                .diagnostics
+                .into_iter()
+                .filter(|diagnostic| !diagnostic.is_masked()),
+        );
         shared += stage.shared;
         for timing in stage.rules {
             match rule_timings

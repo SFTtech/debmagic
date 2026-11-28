@@ -39,7 +39,7 @@ impl OverrideRule for UnusedOverride {
 
 #[cfg(test)]
 mod tests {
-    use crate::lint::diagnostic::Diagnostic;
+    use crate::lint::diagnostic::{Diagnostic, Location};
     use crate::lint::rule::Tag;
     use crate::lint::tester::{OverrideCase, OverrideTester};
 
@@ -49,9 +49,30 @@ mod tests {
         Diagnostic::warn(message).with_tag(Tag("cute-field"))
     }
 
+    /// A Diagnostic a lintian screen masks, found at `path`.
+    fn masked_documentation(path: &str) -> Diagnostic {
+        Diagnostic::warn("")
+            .with_tag(Tag("package-contains-documentation-outside-usr-share-doc"))
+            .with_location(Location {
+                path: path.into(),
+                line: None,
+                column: None,
+            })
+            .with_mask()
+    }
+
     #[test]
     fn test() {
         let pass = vec![
+            // lintian's screens mask a hint after it is issued, so its override is
+            // still used: the python3-requests-futures case, a file beside METADATA.
+            OverrideCase::new(
+                "package-contains-documentation-outside-usr-share-doc [usr/lib/python3/dist-packages/requests_futures-1.1.0.dist-info/top_level.txt]\n",
+            )
+            .ran(&["package-contains-documentation-outside-usr-share-doc"])
+            .diagnostic(masked_documentation(
+                "usr/lib/python3/dist-packages/requests_futures-1.1.0.dist-info/top_level.txt",
+            )),
             // Matched: the Tag produced a Diagnostic the override silenced.
             OverrideCase::new("cute-field HOMEPAGE*\n")
                 .ran(&["cute-field"])

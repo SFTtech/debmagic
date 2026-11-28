@@ -21,13 +21,13 @@ declare_rule! {
     /// applies: R site-library, SNMP MIBs, `template(s)` directories, a README
     /// whose text reads `thisdirectory` (lintian's `x` flag drops the space in
     /// "this directory", so the spaced text does not exempt it), ocaml and
-    /// gtk-doc and GNUstep files, GNUstep Gorm `data.info`, and the Python
-    /// Screen: a file in a `*.dist-info/` folder beside METADATA, or in a
-    /// `*.egg-info/` folder beside PKG-INFO. Requirements files and
-    /// `CMakeLists.txt` are
-    /// not documentation. Udebs skip what they would report as
-    /// `udeb-contains-documentation-file` (under `usr/share/doc` or
-    /// `usr/share/info`). The entry's path is the Location; no extra. Reported
+    /// gtk-doc and GNUstep files and GNUstep Gorm `data.info` are not reported.
+    /// A file in a `*.dist-info/` folder beside METADATA, or in a `*.egg-info/`
+    /// folder beside PKG-INFO, is found but masked by lintian's Python screen:
+    /// an override of it still counts as used, yet it is not printed. Requirements
+    /// files and `CMakeLists.txt` are not documentation. Udebs skip what they
+    /// would report as `udeb-contains-documentation-file` (under `usr/share/doc`
+    /// or `usr/share/info`). The entry's path is the Location; no extra. Reported
     /// at info severity.
     PackageContainsDocumentationOutsideUsrShareDoc,
     code = "LN1350",
@@ -96,7 +96,7 @@ impl BinaryPackageRule for PackageContainsDocumentationOutsideUsrShareDoc {
         let Some(files) = ctx.data_files() else {
             return;
         };
-        let mut reported: Vec<PathBuf> = Vec::new();
+        let mut reported: Vec<(PathBuf, bool)> = Vec::new();
         for entry in files.entries() {
             if !entry.is_file() {
                 continue;
@@ -140,22 +140,26 @@ impl BinaryPackageRule for PackageContainsDocumentationOutsideUsrShareDoc {
                     && (name.ends_with(".html") || name.ends_with(".htm"))
                 || name.starts_with("usr/share/GNUstep/Documentation/")
                     && (name.ends_with(".html") || name.ends_with(".pdf"))
-                || (dirname.contains(".gorm") && basename == "data.info")
-                || masked_by_python_egg_screen(files, &dirname);
+                || (dirname.contains(".gorm") && basename == "data.info");
             if !exempt {
-                reported.push(path.to_path_buf());
+                // lintian's Python egg screen masks the hint after it is issued, so
+                // an override of it is still used. The mask keeps it out of output.
+                let masked = masked_by_python_egg_screen(files, &dirname);
+                reported.push((path.to_path_buf(), masked));
             }
         }
-        for path in reported {
-            ctx.diagnostic(
-                Diagnostic::warn("")
-                    .with_severity(Severity::Info)
-                    .with_location(Location {
-                        path,
-                        line: None,
-                        column: None,
-                    }),
-            );
+        for (path, masked) in reported {
+            let mut diagnostic = Diagnostic::warn("")
+                .with_severity(Severity::Info)
+                .with_location(Location {
+                    path,
+                    line: None,
+                    column: None,
+                });
+            if masked {
+                diagnostic = diagnostic.with_mask();
+            }
+            ctx.diagnostic(diagnostic);
         }
     }
 }
@@ -289,6 +293,36 @@ mod tests {
             ]),
         ];
         BinaryPackageTester::new(PackageContainsDocumentationOutsideUsrShareDoc, pass, fail).test();
+    }
+
+    /// lintian's Python screen masks the hint for a file beside METADATA, after
+    /// the hint is issued, so an override of it is still used. The Rule finds
+    /// the file and marks the Diagnostic as masked; the run leaves it out of output.
+    #[test]
+    fn masked_python_documentation_is_found_and_marked() {
+        let tester = BinaryPackageTester::new(
+            PackageContainsDocumentationOutsideUsrShareDoc,
+            Vec::<BinaryPackageCase>::new(),
+            Vec::<BinaryPackageCase>::new(),
+        );
+        let diagnostics = tester.diagnostics(folder(&[
+            (
+                "usr/lib/python3/dist-packages/requests_futures-1.1.0.dist-info/METADATA",
+                "m",
+            ),
+            (
+                "usr/lib/python3/dist-packages/requests_futures-1.1.0.dist-info/top_level.txt",
+                "t",
+            ),
+        ]));
+        assert_eq!(diagnostics.len(), 1);
+        assert!(diagnostics[0].is_masked());
+        assert_eq!(
+            diagnostics[0].location.path,
+            PathBuf::from(
+                "usr/lib/python3/dist-packages/requests_futures-1.1.0.dist-info/top_level.txt"
+            )
+        );
     }
 
     /// lintian `Check/Documentation.pm` exempts a README whose text contains

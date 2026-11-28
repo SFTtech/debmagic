@@ -72,6 +72,10 @@ pub struct DiagnosticInner {
     /// Set by the override pass when a line of a Lintian override file matched.
     /// The Diagnostic stays in its Rule's order; it is not a Severity.
     pub overridden: Option<Overridden>,
+    /// Set when a Lintian screen masks the Diagnostic (lintian's `masks`). A
+    /// masked Diagnostic is still matched by the override pass, so an override
+    /// of it counts as used, but it is never printed or counted.
+    pub masked: bool,
 }
 
 impl Deref for Diagnostic {
@@ -114,6 +118,7 @@ impl Diagnostic {
                 processable_type: None,
                 help: None,
                 overridden: None,
+                masked: false,
             }),
         }
     }
@@ -151,6 +156,18 @@ impl Diagnostic {
     pub fn with_processable_type(mut self, processable_type: ProcessableType) -> Self {
         self.inner.processable_type = Some(processable_type);
         self
+    }
+
+    /// Marks the Diagnostic as masked by a Lintian screen: the Rule found it, but
+    /// lintian's screen hides it from output. See [`DiagnosticInner::masked`].
+    pub fn with_mask(mut self) -> Self {
+        self.inner.masked = true;
+        self
+    }
+
+    /// Whether a Lintian screen masks this Diagnostic.
+    pub fn is_masked(&self) -> bool {
+        self.inner.masked
     }
 
     /// Whether a line of a Lintian override file suppressed this Diagnostic.

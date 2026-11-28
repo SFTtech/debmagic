@@ -1,6 +1,8 @@
+use std::path::PathBuf;
+
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
-use crate::lint::diagnostic::Diagnostic;
+use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::rule::BinaryPackageRule;
 
 pub struct UsesImplicitAwaitTrigger;
@@ -12,7 +14,10 @@ declare_rule! {
     /// skipped. A directive needs a type and a name. `interest` and `activate`
     /// are the implicit-await types in lintian's `triggers/trigger-types`;
     /// `-await` and `-noawait` are not. Unknown types are not this Tag. Extra
-    /// is the trigger type. Udebs are checked too.
+    /// is the trigger type; the line is the Location (the control file is
+    /// `triggers`). Udebs are checked too.
+    ///
+    /// Line numbers count every line of the file.
     UsesImplicitAwaitTrigger,
     code = "LN0355",
     tag = "uses-implicit-await-trigger",
@@ -27,8 +32,12 @@ impl BinaryPackageRule for UsesImplicitAwaitTrigger {
         let Some(text) = control_text(ctx, "triggers") else {
             return;
         };
-        for trigger_type in implicit_await_types(&text) {
-            ctx.diagnostic(Diagnostic::warn(trigger_type));
+        for (trigger_type, line) in implicit_await_types(&text) {
+            ctx.diagnostic(Diagnostic::warn(trigger_type).with_location(Location {
+                path: PathBuf::from("triggers"),
+                line: Some(line),
+                column: None,
+            }));
         }
     }
 }
@@ -40,9 +49,11 @@ fn control_text(ctx: &mut BinaryPackageContext<'_>, name: &str) -> Option<String
     String::from_utf8(bytes).ok()
 }
 
-fn implicit_await_types(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|line| {
+/// The implicit-await trigger type and the 1-based line of each directive.
+fn implicit_await_types(text: &str) -> Vec<(String, u32)> {
+    text.split('\n')
+        .enumerate()
+        .filter_map(|(index, line)| {
             let line = line.trim();
             if line.is_empty() || line.starts_with('#') {
                 return None;
@@ -52,7 +63,7 @@ fn implicit_await_types(text: &str) -> Vec<String> {
             parts.next()?;
             IMPLICIT_AWAIT
                 .contains(&trigger_type)
-                .then(|| trigger_type.to_string())
+                .then(|| (trigger_type.to_string(), (index + 1) as u32))
         })
         .collect()
 }
@@ -86,6 +97,8 @@ mod tests {
             ),
             triggers("activate foo\n\ninterest bar\n"),
             triggers("interest /usr/share/foo\n").udeb(),
+            // Line numbers count every line of the file.
+            triggers("# c\n\nactivate-noawait /x\ninterest /y\n"),
         ];
         BinaryPackageTester::new(UsesImplicitAwaitTrigger, pass, fail).test_and_snapshot();
     }

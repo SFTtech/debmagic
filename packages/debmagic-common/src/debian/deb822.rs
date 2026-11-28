@@ -125,7 +125,37 @@ impl Parsed {
 }
 
 /// Every paragraph of a Deb822 text, with the parser's errors.
+///
+/// dpkg and lintian read only a `#` in column 0 as a comment; an indented `#`
+/// is continuation text (a Description line such as `  # is now:`).
+/// `deb822-lossless` lexes it as a comment, so a text with one fails to
+/// parse. When the plain parse has errors, this retries with those lines
+/// marked (see [`mark_indented_hashes`]) and keeps that result only when it
+/// parses cleanly. Otherwise the plain parse's errors are returned.
 pub fn parse(text: &str) -> Parsed {
+    let plain = parse_lossless(text);
+    if plain.errors.is_empty() || text.contains(HASH_MARK) {
+        return plain;
+    }
+    let Some(marked) = mark_indented_hashes(text) else {
+        return plain;
+    };
+    let retry = parse_lossless(&marked);
+    if !retry.errors.is_empty() {
+        return plain;
+    }
+    Parsed {
+        paragraphs: restore_hashes(retry.paragraphs),
+        errors: Vec::new(),
+    }
+}
+
+/// A private-use character standing in for the `#` of an indented
+/// continuation line while `deb822-lossless` parses the text. Never a `#`
+/// in the text itself: a text that already has it is not marked.
+const HASH_MARK: char = '\u{E000}';
+
+fn parse_lossless(text: &str) -> Parsed {
     let parse = Deb822::parse(text);
     let errors = parse.errors().to_vec();
     let paragraphs = parse
@@ -134,6 +164,43 @@ pub fn parse(text: &str) -> Parsed {
         .map(|paragraph| Paragraph::from_lossless(&paragraph))
         .collect();
     Parsed { paragraphs, errors }
+}
+
+/// `text` with the `#` of every indented line that starts with one replaced
+/// by [`HASH_MARK`]. Line count and columns are unchanged. `None` when no line
+/// is such a line.
+fn mark_indented_hashes(text: &str) -> Option<String> {
+    let mut marked = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_start_matches([' ', '\t']);
+        let indent = line.len() - body.len();
+        if indent > 0 && body.starts_with('#') {
+            out.push_str(&line[..indent]);
+            out.push(HASH_MARK);
+            out.push_str(&body[1..]);
+            marked = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    marked.then_some(out)
+}
+
+/// Turns [`HASH_MARK`] back into `#` in every field value and in the text as
+/// written.
+fn restore_hashes(paragraphs: Vec<Paragraph>) -> Vec<Paragraph> {
+    let restore = |text: String| text.replace(HASH_MARK, "#");
+    paragraphs
+        .into_iter()
+        .map(|mut paragraph| {
+            for field in &mut paragraph.fields {
+                field.value = restore(std::mem::take(&mut field.value));
+                field.untrimmed = field.untrimmed.take().map(restore);
+            }
+            paragraph
+        })
+        .collect()
 }
 
 fn located_field(entry: Entry) -> Option<Field> {
@@ -218,6 +285,42 @@ Description: example\n extra\n";
             Some("#[derive(Encode)] for example\n extended")
         );
         assert_eq!(paragraph.untrimmed_value("Package"), Some("example"));
+    }
+
+    #[test]
+    fn indented_hash_is_continuation_text_like_lintian() {
+        // Description continuation lines: `  # is now:` is text, not a comment.
+        let text = "Source: example\n\
+Build-Depends: debhelper-compat (= 13)\n\
+\n\
+Package: example\n\
+Description: set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayref($foo)\n";
+        let parsed = parse(text);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let [source, binary] = parsed.paragraphs.as_slice() else {
+            panic!("two paragraphs expected");
+        };
+        assert_eq!(source.get("Build-Depends"), Some("debhelper-compat (= 13)"));
+        assert_eq!(binary.position("Description"), Some(5));
+        assert_eq!(
+            binary.get("Description"),
+            Some("set of functions\nIntro.\n.\nref $foo\n# is now:\nis_arrayref($foo)")
+        );
+        assert_eq!(
+            binary.untrimmed_value("Description"),
+            Some("set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayref($foo)")
+        );
+    }
+
+    #[test]
+    fn indented_hash_does_not_hide_other_errors() {
+        // A continuation line with no field before it stays an error.
+        assert!(!parse("  # orphan\nSource: x\n").errors.is_empty());
+        // A text that is malformed without the hash line still errors.
+        assert!(!parse("Source: x\n  # ok\nnot a field\n").errors.is_empty());
+        // Column-0 hash lines were always comments and still are.
+        let parsed = parse("Source: x\n# comment\nBuild-Depends: a\n");
+        assert!(parsed.errors.is_empty());
     }
 
     #[test]

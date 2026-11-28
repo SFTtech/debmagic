@@ -350,6 +350,33 @@ Description: runtime\n runtime.\n";
     }
 
     #[test]
+    fn indented_hash_continuation_line_parses_like_lintian() {
+        // libref-util-perl's Description has `  # is now:`: an indented `#`
+        // is text for dpkg and lintian, not a comment. Without it the whole
+        // file is unavailable and debhelper-compat is not seen.
+        let text = "Source: libref-util-perl\n\
+Priority: optional\n\
+Build-Depends: debhelper-compat (= 13)\n\
+\n\
+Package: libref-util-perl\n\
+Architecture: all\n\
+Description: set of utility functions\n Ref::Util introduces.\n .\n  ref $foo eq 'ARRAY'\n  # is now:\n  is_arrayref($foo)\n";
+        let parsed = DebianControl::parse(text).expect("indented # is continuation text");
+        assert_eq!(
+            parsed.source().get("Build-Depends"),
+            Some("debhelper-compat (= 13)")
+        );
+        assert_eq!(parsed.source().position("Priority"), Some(2));
+        assert_eq!(parsed.installables().len(), 1);
+        assert_eq!(
+            parsed.installables()[0].fields().get("Description"),
+            Some(
+                "set of utility functions\nRef::Util introduces.\n.\nref $foo eq 'ARRAY'\n# is now:\nis_arrayref($foo)"
+            )
+        );
+    }
+
+    #[test]
     fn parse_matches_load() {
         let text = "Source: example\n\
              Maintainer: Example <ex@example.com>\n\

@@ -473,6 +473,49 @@ mod tests {
         SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
     }
 
+    /// `file(1)` names UTF-32 with a byte order mark (`FF FE 00 00` or
+    /// `00 00 FE FF`) `Unicode text, UTF-32` whatever follows it, so lintian
+    /// checks its line length, measured in bytes since the bytes are not UTF-8.
+    /// The vectors of node-hash-test-vectors are such files with no newline:
+    /// one 769-byte line. Without the mark, NUL-led UTF-32 is `data`.
+    #[test]
+    fn utf32_with_a_byte_order_mark_is_unicode_text() {
+        let long = format!("{}\n", "x".repeat(600));
+        let with_mark = |mark: [u8; 4], big_endian: bool| {
+            let mut bytes = mark.to_vec();
+            bytes.extend(utf32_units(&long, big_endian));
+            raw("doc/notes", bytes)
+        };
+        let pass = vec![with_control(vec![raw(
+            "doc/notes",
+            [&[0x00, 0x00, 0x00, 0x00][..], &utf32_units(&long, false)].concat(),
+        )])];
+        let fail = vec![
+            with_control(vec![with_mark([0xff, 0xfe, 0x00, 0x00], false)]),
+            with_control(vec![with_mark([0x00, 0x00, 0xfe, 0xff], true)]),
+            // Non-text code points after the mark do not make it data.
+            with_control(vec![raw(
+                "doc/notes",
+                [&[0xff, 0xfe, 0x00, 0x00][..], &vec![0x00; 800]].concat(),
+            )]),
+        ];
+        SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
+    }
+
+    /// The UTF-32 code units of `text`, in little-endian or big-endian order.
+    fn utf32_units(text: &str, big_endian: bool) -> Vec<u8> {
+        text.chars()
+            .flat_map(|character| {
+                let unit = character as u32;
+                if big_endian {
+                    unit.to_be_bytes()
+                } else {
+                    unit.to_le_bytes()
+                }
+            })
+            .collect()
+    }
+
     /// The UTF-16 code units of `text`, in little-endian or big-endian order.
     fn utf16_units(text: &str, big_endian: bool) -> Vec<u8> {
         text.encode_utf16()

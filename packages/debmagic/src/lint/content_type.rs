@@ -103,8 +103,8 @@ pub(crate) enum TextKind {
     /// `Non-ISO extended-ASCII text`: bytes that are not UTF-8 and hold C1
     /// controls (0x80 to 0x9f). The substring `ASCII text` matches both regexes.
     ExtendedAscii,
-    /// `Unicode text`: UTF-8, with or without a byte order mark, or UTF-16 with
-    /// a little-endian one.
+    /// `Unicode text`: UTF-8, with or without a byte order mark, UTF-16 with
+    /// either byte order mark, or any file with a UTF-32 byte order mark.
     Unicode,
 }
 
@@ -125,6 +125,12 @@ pub(crate) fn text_kind(bytes: &[u8]) -> Option<TextKind> {
         return None;
     }
     let window = &bytes[..bytes.len().min(TEXT_WINDOW)];
+    // A UTF-32 byte order mark is `Unicode text, UTF-32` to file(1) whatever
+    // follows it: its NUL code units, surrogates and out-of-range code points
+    // do not make it data. It is checked before the UTF-16 mark, which it starts.
+    if window.starts_with(b"\xff\xfe\x00\x00") || window.starts_with(b"\x00\x00\xfe\xff") {
+        return Some(TextKind::Unicode);
+    }
     if let Some(body) = window.strip_prefix(b"\xff\xfe") {
         return utf16_is_text(body, u16::from_le_bytes).then_some(TextKind::Unicode);
     }
@@ -1064,6 +1070,20 @@ mod tests {
             ]
             .concat(),
         );
+        // UTF-32 with a byte order mark: text whatever follows, NULs included.
+        fixtures.push([&[0xff, 0xfe, 0x00, 0x00][..], b"hello\n\0\0\0"].concat());
+        fixtures.push([&[0xff, 0xfe, 0x00, 0x00][..], &[0x00, 0x00, 0x00, 0x07]].concat());
+        fixtures.push([&[0x00, 0x00, 0xfe, 0xff][..], b"\0\0\0h\0\0\0i\0\0\0\n"].concat());
+        fixtures.push(
+            [
+                &[0xff, 0xfe, 0x00, 0x00][..],
+                &[0xff, 0xff, 0xff, 0xff, 0x00],
+            ]
+            .concat(),
+        );
+        // Without the mark, NULs are `data`, and a UTF-32 mark is not a UTF-16 one.
+        fixtures.push([&[0x00, 0x00, 0x00, 0x00][..], b"hello\n"].concat());
+        fixtures.push([&[0xff, 0xfe, 0x00][..], b"hello\n"].concat());
         fixtures
     }
 

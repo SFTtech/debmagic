@@ -11,6 +11,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::lint::content_type::{UNIFIED_DIFF_WINDOW, unified_diff_quoted_lines};
 use crate::lint::context::follow_symlinks;
 use crate::lint::file_tree::{Entry, EntryKind, FileTree};
 use crate::lint::file_type::FileType;
@@ -18,8 +19,8 @@ use crate::lint::file_type::FileType;
 /// `$VERY_LONG_LINE_LENGTH`: a longer line marks a script or page as generated.
 const VERY_LONG_LINE_LENGTH: usize = 512;
 
-/// Bytes read to sniff a magic number.
-const MAGIC_LEN: usize = 8;
+/// Bytes read to sniff a magic number: the pcapng byte-order magic ends at 12.
+const MAGIC_LEN: usize = 12;
 
 /// The regular files and hardlinks of `files` the Check visits: lintian's
 /// `visit_patched_files` drops quilt's `.pc/`, and the Check itself skips
@@ -67,11 +68,16 @@ fn base_name(entry: &Entry) -> String {
 /// lintian's `file_type =~ m{^python \s \d(\.\d+)? \s byte-compiled}x`: a
 /// CPython code object file, which starts with a 16-bit magic number and
 /// `\r\n`. The numbers are those of CPython 1.5 to 3.14 as `file(1)` knows
-/// them; a file of another release reads as data there.
+/// them; a file of another release reads as data there. A pcapng capture file
+/// is not Python: its Section Header Block starts `0A 0D 0D 0A`, which reads as
+/// the magic 3338 with `\r\n`, but `file(1)` names it by its own magic.
 pub(super) fn is_python_byte_code(prefix: &[u8]) -> bool {
     let [low, high, b'\r', b'\n', ..] = *prefix else {
         return false;
     };
+    if is_pcapng(prefix) {
+        return false;
+    }
     let magic = u16::from_le_bytes([low, high]);
     matches!(
         magic,
@@ -87,14 +93,49 @@ pub(super) fn is_python_byte_code(prefix: &[u8]) -> bool {
 /// magic with a 32 or 64 bit class and an LSB or MSB encoding. `file(1)` keeps
 /// the `ELF` description when the section headers are corrupt, where debmagic's
 /// File type (a full parse) is absent; patchelf's `tests/invalid-elf` files are
-/// such.
+/// such. lintian matches `ELF` anywhere in the description, which for a unified
+/// diff also quotes its first three lines (see [`describes_elf_as_diff`]).
 pub(super) fn is_elf(files: &FileTree, entry: &Entry) -> bool {
-    matches!(entry.file_type(), Some(FileType::Elf { .. })) || is_elf_magic(&prefix(files, entry))
+    matches!(entry.file_type(), Some(FileType::Elf { .. }))
+        || is_elf_magic(&prefix(files, entry))
+        || describes_elf_as_diff(files, entry)
 }
 
 /// The ELF magic, a class (1 or 2) and a data encoding (1 or 2).
 fn is_elf_magic(prefix: &[u8]) -> bool {
     matches!(prefix, [0x7f, b'E', b'L', b'F', 1 | 2, 1 | 2, ..])
+}
+
+/// Whether lintian's `\bELF\b`, matched against `file(1)`'s description, finds
+/// ELF in the quoted leading lines of a unified diff. A patch whose comment says
+/// "on atleast ELF systems" is described with those lines, so it reads as ELF.
+fn describes_elf_as_diff(files: &FileTree, entry: &Entry) -> bool {
+    let window = files
+        .read_prefix(entry, UNIFIED_DIFF_WINDOW)
+        .unwrap_or_default();
+    unified_diff_quoted_lines(&window)
+        .is_some_and(|lines| lines.iter().any(|line| has_elf_word(line)))
+}
+
+/// Whether `line` holds `ELF` as a word, as the regex `\bELF\b` reads it.
+fn has_elf_word(line: &[u8]) -> bool {
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
+    line.windows(3).enumerate().any(|(at, word)| {
+        word == b"ELF"
+            && (at == 0 || !is_word(line[at - 1]))
+            && line.get(at + 3).is_none_or(|&byte| !is_word(byte))
+    })
+}
+
+/// Whether `file(1)` names the prefix a pcapng capture file: a Section Header
+/// Block (`0A 0D 0D 0A`) with the byte-order magic `1A 2B 3C 4D`, in either byte
+/// order, at offset 8.
+fn is_pcapng(prefix: &[u8]) -> bool {
+    prefix.starts_with(b"\x0a\x0d\x0d\x0a")
+        && matches!(
+            prefix.get(8..12),
+            Some(b"\x4d\x3c\x2b\x1a" | b"\x1a\x2b\x3c\x4d")
+        )
 }
 
 /// lintian's `file_type =~ m{^Macromedia \s Flash}x`: a Flash movie (`FWS`,

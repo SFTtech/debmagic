@@ -24,7 +24,9 @@ declare_rule! {
     /// The file kinds are sniffed from the bytes, standing in for `file(1)`:
     /// the magic number of CPython code, `FWS`/`CWS`/`ZWS`/`FLV` for Flash, an
     /// OLE2 container named `*.fla` for a Flash project, and ELF (the File type,
-    /// or else the ELF magic, as `file(1)` says `ELF` for corrupt headers). Like lintian's `find_source`, a hardlink always has a missing
+    /// or else the ELF magic, as `file(1)` says `ELF` for corrupt headers, or a
+    /// unified diff whose quoted leading lines say ELF). A pcapng file is not
+    /// Python byte code. Like lintian's `find_source`, a hardlink always has a missing
     /// source, and so does every file of a non-free package (`Section` starting
     /// with `non-free/`, `non-free-firmware/`, `restricted/` or `multiverse/`):
     /// `find_source` returns nothing for both. Symlinks in the middle of a
@@ -90,6 +92,19 @@ mod tests {
         executable: true,
     };
     const PYTHON38: &[u8] = b"U\x0d\r\n\0\0\0\0rest";
+    /// A pcapng Section Header Block, which is not Python byte code.
+    const PCAPNG: &[u8] = b"\x0a\x0d\x0d\x0a\x1c\0\0\0\x4d\x3c\x2b\x1a\x01\0\0\0rest";
+    /// A patch whose leading comment says ELF: `file(1)` quotes its first three
+    /// lines in the description, so lintian reads it as an ELF file.
+    const ELF_COMMENT_PATCH: &str = "## Do not link against deplibs.\n\
+         ## on atleast ELF systems since those already know which libs they\n\
+         ## need themself.\n\
+         \n\
+         --- a/build-aux/ltmain.in\n\
+         +++ b/build-aux/ltmain.in\n\
+         @@ -1 +1 @@\n\
+         -x\n\
+         +y\n";
 
     fn tree(extra: Vec<(&'static str, TestFile)>) -> Vec<(&'static str, TestFile)> {
         let mut files = vec![("debian/control", TestFile::from(CONTROL))];
@@ -105,6 +120,26 @@ mod tests {
     fn test() {
         let pass = vec![
             tree(vec![]),
+            // pcapng is not Python byte code.
+            tree(vec![(
+                "tests/empty.pcapng",
+                TestFile::from_bytes(PCAPNG.to_vec()),
+            )]),
+            // A diff whose quoted lines say no ELF word: the word is only a
+            // prefix of `ELFish`, or it is past the third line, or the file
+            // starts with `--- `, which `file(1)` describes without quoting.
+            tree(vec![(
+                "debian/patches/elfish.patch",
+                TestFile::new(ELF_COMMENT_PATCH.replace("ELF systems", "ELFish systems")),
+            )]),
+            tree(vec![(
+                "debian/patches/late.patch",
+                TestFile::new("a\nb\nc\nELF here\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-x\n+y\n"),
+            )]),
+            tree(vec![(
+                "debian/patches/minus.patch",
+                TestFile::new("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-ELF\n+y\n"),
+            )]),
             // ELF with a source next to it, or one of the swapped suffixes.
             tree(vec![
                 ("tool", TestFile::new("elf").file_type(ELF)),
@@ -274,6 +309,12 @@ mod tests {
                 ("tool", TestFile::new("elf").file_type(ELF).hardlink()),
                 ("tool.c", TestFile::new("code")),
             ]),
+            // A patch that `file(1)` describes with an ELF word in its quoted
+            // leading lines (libtool's `link_all_deplibs.patch`) has no source.
+            tree(vec![(
+                "debian/patches/link_all_deplibs.patch",
+                TestFile::new(ELF_COMMENT_PATCH),
+            )]),
             // Nor does a file of a non-free package.
             vec![
                 ("debian/control", TestFile::from(NON_FREE_CONTROL)),

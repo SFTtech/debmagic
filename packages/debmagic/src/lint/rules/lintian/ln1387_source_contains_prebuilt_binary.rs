@@ -17,8 +17,9 @@ declare_rule! {
     ///
     /// Walks the packaging File tree (Source tree, or Source package Patched
     /// files). Quilt `.pc/` is filtered out, and `debian/missing-sources/` is
-    /// skipped. The ELF test is `file(1)`'s `ELF`: debmagic's File type, or,
-    /// where its headers do not parse, the ELF magic (see `source_missing`).
+    /// skipped. The ELF test is lintian's `\bELF\b` on `file(1)`'s description:
+    /// debmagic's File type, or, where its headers do not parse, the ELF magic,
+    /// or a unified diff whose quoted first lines say ELF (see `source_missing`).
     ///
     /// The sibling `source-is-missing` (LN1390) reports the same files when no
     /// source for them is in the tree.
@@ -83,6 +84,17 @@ mod tests {
         has_static_symbol_table: false,
         executable: true,
     };
+    /// A patch whose leading comment says ELF: `file(1)` quotes its first three
+    /// lines in the description, so lintian reads it as an ELF file.
+    const ELF_COMMENT_PATCH: &str = "## Do not link against deplibs.\n\
+         ## on atleast ELF systems since those already know which libs they\n\
+         ## need themself.\n\
+         \n\
+         --- a/build-aux/ltmain.in\n\
+         +++ b/build-aux/ltmain.in\n\
+         @@ -1 +1 @@\n\
+         -x\n\
+         +y\n";
 
     #[test]
     fn test() {
@@ -107,6 +119,29 @@ mod tests {
                 ("debian/control", TestFile::from(CONTROL)),
                 ("bin/tool", TestFile::symlink("tool.real")),
             ],
+            // A diff quoting `ELFish`, an ELF word past the third line, or one
+            // that starts with `--- ` (described without its lines) is not ELF.
+            vec![
+                ("debian/control", TestFile::from(CONTROL)),
+                (
+                    "debian/patches/elfish.patch",
+                    TestFile::new(ELF_COMMENT_PATCH.replace("ELF systems", "ELFish systems")),
+                ),
+            ],
+            vec![
+                ("debian/control", TestFile::from(CONTROL)),
+                (
+                    "debian/patches/late.patch",
+                    TestFile::new("a\nb\nc\nELF here\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-x\n+y\n"),
+                ),
+            ],
+            vec![
+                ("debian/control", TestFile::from(CONTROL)),
+                (
+                    "debian/patches/minus.patch",
+                    TestFile::new("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-ELF\n+y\n"),
+                ),
+            ],
         ];
         let fail = vec![
             vec![
@@ -128,6 +163,14 @@ mod tests {
                 (
                     "tests/invalid-elf/bad",
                     TestFile::from_bytes(b"\x7fELF\x02\x01\x01 corrupt headers".to_vec()),
+                ),
+            ],
+            // The libtool patch: `file(1)` quotes its comment, which says ELF.
+            vec![
+                ("debian/control", TestFile::from(CONTROL)),
+                (
+                    "debian/patches/link_all_deplibs.patch",
+                    TestFile::new(ELF_COMMENT_PATCH),
                 ),
             ],
         ];

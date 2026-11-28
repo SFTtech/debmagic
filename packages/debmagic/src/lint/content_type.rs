@@ -178,6 +178,60 @@ pub(crate) fn is_ascii_text(bytes: &[u8]) -> bool {
 /// The first 64 KiB of a file: the window `file(1)` runs its text test on.
 pub(crate) const TEXT_WINDOW: usize = 64 * 1024;
 
+/// The leading bytes in which `file(1)` 5.47 finds a unified diff's `+++` line
+/// and its `@@` hunk header. A header that ends past about 11 KiB is missed
+/// (measured: found when it ends at byte 11060, missed at 11080).
+pub(crate) const UNIFIED_DIFF_WINDOW: usize = 11_070;
+
+/// The first three lines `file(1)` 5.47 quotes in its description of text that
+/// is a unified diff but does not begin with `--- `: `unified diff output text,
+/// 1st line "...", 2nd line "...", 3rd line "...", ASCII text`. lintian's
+/// `\bELF\b` reads the whole description, so an ELF word in one of these lines
+/// matches it. Within [`UNIFIED_DIFF_WINDOW`], the text holds a `--- ` line
+/// anywhere (leading spaces allowed), and a line that starts `+++ ` directly
+/// followed by a line whose text after leading spaces starts `@@ `. A carriage
+/// return or line feed ends a line, and a CRLF pair leaves an empty line, as
+/// `file(1)` reports it. `None` for other bytes.
+pub(crate) fn unified_diff_quoted_lines(bytes: &[u8]) -> Option<Vec<&[u8]>> {
+    if bytes.starts_with(b"--- ") {
+        return None;
+    }
+    let window = &bytes[..bytes.len().min(UNIFIED_DIFF_WINDOW)];
+    text_kind(window)?;
+
+    // The hunk check reads lines ended by line feeds, without a trailing CR.
+    let lines: Vec<&[u8]> = window
+        .split(|&byte| byte == b'\n')
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect();
+    let has_minus_header = lines
+        .iter()
+        .any(|line| after_spaces(line).starts_with(b"--- "));
+    let has_hunk = lines
+        .windows(2)
+        .any(|pair| pair[0].starts_with(b"+++ ") && after_spaces(pair[1]).starts_with(b"@@ "));
+    if !(has_minus_header && has_hunk) {
+        return None;
+    }
+
+    // The quoted lines use the carriage return and line feed both as line ends.
+    Some(
+        window
+            .split(|&byte| byte == b'\r' || byte == b'\n')
+            .take(3)
+            .collect(),
+    )
+}
+
+/// The bytes of `line` after its leading spaces.
+fn after_spaces(line: &[u8]) -> &[u8] {
+    let start = line
+        .iter()
+        .position(|&byte| byte != b' ')
+        .unwrap_or(line.len());
+    &line[start..]
+}
+
 /// The bytes of ASCII text in `file(1)`: printable ASCII, BEL, backspace, tab,
 /// line feed, vertical tab, form feed, carriage return, SUB, ESC and NEL.
 pub(crate) fn is_ascii_text_byte(byte: u8) -> bool {

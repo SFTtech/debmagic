@@ -68,11 +68,23 @@ mod tests {
     /// Python 3.8 (magic 3413) and 2.7 (62211) code objects.
     const PYTHON38: &[u8] = b"U\x0d\r\n\0\0\0\0rest";
     const PYTHON27: &[u8] = b"\x03\xf3\r\n\0\0\0\0rest";
+    /// A pcapng Section Header Block: its first four bytes read as the magic 3338
+    /// with `\r\n`, and `file(1)` names it pcapng, not byte code.
+    const PCAPNG: &[u8] = b"\x0a\x0d\x0d\x0a\x1c\0\0\0\x4d\x3c\x2b\x1a\x01\0\0\0rest";
 
     #[test]
     fn test() {
         let pass = vec![
             vec![("debian/control", TestFile::from(CONTROL))],
+            // The pcapng files of libpcap and tcpdump, in both byte orders.
+            vec![
+                ("debian/control", TestFile::from(CONTROL)),
+                ("tests/empty.pcapng", TestFile::from_bytes(PCAPNG.to_vec())),
+                (
+                    "tests/big-endian.pcapng",
+                    TestFile::from_bytes(b"\x0a\x0d\x0d\x0a\0\0\0\x1c\x1a\x2b\x3c\x4d".to_vec()),
+                ),
+            ],
             vec![
                 ("debian/control", TestFile::from(CONTROL)),
                 ("fake.py", TestFile::new("import fake\n")),

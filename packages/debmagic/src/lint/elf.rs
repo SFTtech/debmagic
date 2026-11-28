@@ -17,6 +17,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use goblin::container::{Container, Ctx};
+use goblin::elf::section_header::{
+    SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERNEED, SHT_STRTAB, SHT_SYMTAB,
+};
 use goblin::elf::{Dynamic, Elf, ProgramHeader, dynamic, header, program_header};
 use goblin::options::ParseOptions;
 
@@ -102,6 +105,7 @@ pub struct ElfFacts {
     section_names: Vec<String>,
     section_sizes: Vec<u64>,
     errors: Vec<String>,
+    warnings: Vec<String>,
 }
 
 /// `EI_CLASS` of an ELF file.
@@ -199,6 +203,7 @@ impl ElfFacts {
             section_names,
             section_sizes,
             errors,
+            warnings: link_warnings(whole.as_ref()),
         };
 
         let mut is_pie = false;
@@ -399,11 +404,19 @@ impl ElfFacts {
     /// (`In ELF header: `, `In program headers: `), in the order `readelf`
     /// prints them. Only the conditions this module can see are reported:
     /// a Section header table that runs past the end of the file, and a
-    /// `PT_INTERP` segment that is empty or not in the file. `readelf` warnings
-    /// (lintian's `WARNINGS`) are not modelled.
+    /// `PT_INTERP` segment that is empty or not in the file.
     #[allow(dead_code)] // seam API; no Rule reads it yet
     pub fn errors(&self) -> &[String] {
         &self.errors
+    }
+
+    /// The warning lines lintian's ELF parser keeps from `readelf` (its
+    /// `WARNINGS`), each prefixed with the `readelf` paragraph it came from
+    /// (`In section headers: `), in the order `readelf` prints them. Only the
+    /// `Link field` warning is modelled, see [`link_warnings`]; other
+    /// `readelf` warnings are not.
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 }
 
@@ -465,6 +478,42 @@ fn sections(elf: Option<&Elf>) -> (Vec<String>, Vec<u64>) {
             (name, section.sh_size)
         })
         .unzip()
+}
+
+/// `readelf`'s `Link field` warnings, in table order: a Section header of a
+/// type that names a string table in `sh_link` (`SHT_SYMTAB`, `SHT_DYNSYM`,
+/// `SHT_DYNAMIC`, `SHT_GNU_verdef`, `SHT_GNU_verneed`) whose link does not
+/// index a `SHT_STRTAB` section. A link of 0 is such a link (section 0 is the
+/// null section). The text is `readelf`'s, with the index in a two-column
+/// field, as `[ 5]`. The warning for a link past the end of the table, which
+/// `readelf` also prints, and the other checks of `sh_link` are not modelled.
+fn link_warnings(elf: Option<&Elf>) -> Vec<String> {
+    let Some(elf) = elf else {
+        return Vec::new();
+    };
+    let headers = &elf.section_headers;
+    headers
+        .iter()
+        .enumerate()
+        .filter(|(_, section)| {
+            matches!(
+                section.sh_type,
+                SHT_SYMTAB | SHT_DYNSYM | SHT_DYNAMIC | SHT_GNU_VERDEF | SHT_GNU_VERNEED
+            )
+        })
+        .filter(|(_, section)| {
+            !usize::try_from(section.sh_link)
+                .ok()
+                .and_then(|link| headers.get(link))
+                .is_some_and(|link| link.sh_type == SHT_STRTAB)
+        })
+        .map(|(index, section)| {
+            format!(
+                "In section headers: [{index:>2}]: Link field ({}) should index a string section.",
+                section.sh_link
+            )
+        })
+        .collect()
 }
 
 /// Dynamic symbols with their versions, from a permissive whole-file parse.
@@ -1196,6 +1245,19 @@ impl TestElf {
     }
 }
 
+/// Sets `sh_link` of the Section header at `index` of a 64-bit ELF object
+/// built by [`TestElf::build`], which lays its headers out in a table.
+#[cfg(test)]
+pub(crate) fn set_section_link(elf: &mut [u8], index: usize, link: u32) {
+    let shoff = usize::try_from(u64::from_le_bytes(
+        elf[0x28..0x30].try_into().expect("e_shoff"),
+    ))
+    .expect("e_shoff fits");
+    // Elf64_Shdr is 64 bytes; sh_link is at offset 40.
+    let at = shoff + index * 64 + 40;
+    elf[at..at + 4].copy_from_slice(&link.to_le_bytes());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1318,6 +1380,50 @@ mod tests {
         assert_eq!(
             facts.errors(),
             ["In program headers: Unable to find program interpreter name".to_string()]
+        );
+    }
+
+    #[test]
+    fn link_field_warning_names_the_section_and_its_link() {
+        // Section 1 is the `.dynsym` of an object with imports; its link to
+        // the string table (section 2) is what readelf checks.
+        let mut bytes = TestElf::executable().import("puts", None).build();
+        assert!(
+            ElfFacts::from_bytes(&bytes)
+                .expect("ELF")
+                .warnings()
+                .is_empty()
+        );
+        set_section_link(&mut bytes, 1, 0);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(
+            facts.warnings(),
+            ["In section headers: [ 1]: Link field (0) should index a string section."]
+        );
+        assert!(facts.errors().is_empty());
+    }
+
+    #[test]
+    fn link_field_is_checked_only_for_string_and_symbol_table_types() {
+        // A string table (the last section, `.shstrtab`) is a valid link
+        // target, and a PROGBITS section (type 1) is not checked at all.
+        let mut bytes = TestElf::executable().import("puts", None).build();
+        let shstrtab = usize::from(u16::from_le_bytes([bytes[0x3c], bytes[0x3d]])) - 1;
+        set_section_link(&mut bytes, 1, u32::try_from(shstrtab).expect("index"));
+        assert!(
+            ElfFacts::from_bytes(&bytes)
+                .expect("ELF")
+                .warnings()
+                .is_empty()
+        );
+
+        let mut bytes = TestElf::executable().section("note").build();
+        set_section_link(&mut bytes, 1, 0);
+        assert!(
+            ElfFacts::from_bytes(&bytes)
+                .expect("ELF")
+                .warnings()
+                .is_empty()
         );
     }
 

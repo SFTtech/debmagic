@@ -1,21 +1,31 @@
+use std::path::PathBuf;
+
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
-use crate::lint::rule::BinaryPackageRule;
+use crate::lint::diagnostic::{Diagnostic, Location};
+use crate::lint::elf::ElfFiles;
+use crate::lint::rule::{BinaryPackageRule, Severity};
 
 pub struct ElfWarning;
 
 declare_rule! {
-    /// An ELF file makes `readelf` print a warning. Experimental, so it is not
-    /// selected by default. Lintian 2.144.0 reports this, but debmagic does
-    /// not, so this Rule reports nothing.
+    /// `readelf` printed a warning about an ELF object. Lintian quotes the
+    /// warning line, prefixed with the `readelf` paragraph it came from, as the
+    /// extra: `In section headers: [ 5]: Link field (0) should index a string
+    /// section.`, for a `DYNAMIC` section whose `sh_link` is 0.
     ///
-    /// The lintian Check `binaries/corrupted` reports every `WARNINGS` entry
-    /// that `Index::Elf` collects from `readelf: Warning:` output lines, for
-    /// the file and for each static-library member. debmagic's ELF reader
-    /// parses the headers itself and never produces such lines, so there is
-    /// nothing to port yet. The Rule would need readelf's warnings, or a reader
-    /// that reproduces them, to fire. Extra would be readelf's message as
-    /// `In <section>: <text>` and the Location the file.
+    /// Walks the ELF facts of Data files (regular files and hardlinks) and
+    /// reports each distinct warning of [`ElfFacts::warnings`] once, in the
+    /// order `readelf` prints it. Extra is the warning line; the Data files
+    /// path is the Location. Not skipped for udebs or `usr/lib/debug/`, like
+    /// lintian.
+    ///
+    /// Only the `Link field` warning is modelled: a section of a type that
+    /// names a string table in `sh_link` (`SYMTAB`, `DYNSYM`, `DYNAMIC`,
+    /// `GNU_verdef`, `GNU_verneed`) whose link does not index a `STRTAB`
+    /// section. Other `readelf` warnings, the warning for a link past the end
+    /// of the section table, and the static library members (lintian's
+    /// `elf_by_member`) are not reported.
     ElfWarning,
     code = "LN1460",
     tag = "elf-warning",
@@ -24,12 +34,44 @@ declare_rule! {
 }
 
 impl BinaryPackageRule for ElfWarning {
-    fn run(&self, _ctx: &mut BinaryPackageContext<'_>) {}
+    fn run(&self, ctx: &mut BinaryPackageContext<'_>) {
+        let Some(elf_files) = ctx.data_elf_files() else {
+            return;
+        };
+        for (path, warning) in warnings(&elf_files) {
+            ctx.diagnostic(
+                Diagnostic::warn(warning)
+                    .with_severity(Severity::Pedantic)
+                    .with_location(Location {
+                        path,
+                        line: None,
+                        column: None,
+                    }),
+            );
+        }
+    }
+}
+
+/// The `(path, warning)` hits, in path order, then in `readelf` order. A
+/// warning repeated in one file is reported once, like lintian's `uniq`.
+fn warnings(elf_files: &ElfFiles) -> Vec<(PathBuf, String)> {
+    let mut hits = Vec::new();
+    for (path, facts) in elf_files.iter() {
+        let mut seen: Vec<&str> = Vec::new();
+        for warning in facts.warnings() {
+            if seen.contains(&warning.as_str()) {
+                continue;
+            }
+            seen.push(warning);
+            hits.push((path.to_path_buf(), warning.clone()));
+        }
+    }
+    hits
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::lint::elf::TestElf;
+    use crate::lint::elf::{TestElf, set_section_link};
     use crate::lint::tester::{BinaryPackageCase, BinaryPackageTester, TestFile};
 
     use super::*;
@@ -38,10 +80,18 @@ mod tests {
         TestFile::from_bytes(elf.build())
     }
 
+    /// An ELF object whose section `index` has `sh_link` set to `link`.
+    fn linked(elf: TestElf, index: usize, link: u32) -> TestFile {
+        let mut bytes = elf.build();
+        set_section_link(&mut bytes, index, link);
+        TestFile::from_bytes(bytes)
+    }
+
     #[test]
     fn binary() {
         // Well-formed ELF objects, a hardlink, a non-ELF file and a udeb all
-        // pass: no readelf warning is produced for any of them.
+        // pass: no readelf warning is produced for any of them. The `.dynsym`
+        // of an object with imports links to its string table.
         let pass = vec![
             BinaryPackageCase::from(Vec::<(&str, TestFile)>::new()),
             BinaryPackageCase::from(vec![("usr/bin/hello", elf(TestElf::executable()))]),
@@ -60,7 +110,29 @@ mod tests {
             )]),
             BinaryPackageCase::from(vec![("usr/bin/hello", elf(TestElf::executable()))]).udeb(),
         ];
-        let fail = Vec::<BinaryPackageCase>::new();
-        BinaryPackageTester::new(ElfWarning, pass, fail).test();
+        // The `.dynsym` (section 1) links to the string table (section 2).
+        // Linked to 0, to itself, or to a section that is not a string table,
+        // readelf warns about it: the index is shown in the `[ 1]` column.
+        let fail = vec![
+            BinaryPackageCase::from(vec![(
+                "usr/bin/hello",
+                linked(TestElf::executable().import("puts", None), 1, 0),
+            )]),
+            BinaryPackageCase::from(vec![(
+                "usr/lib/libhello.so",
+                linked(TestElf::shared_object().import("puts", None), 1, 1),
+            )]),
+            BinaryPackageCase::from(vec![(
+                "usr/bin/hello-link",
+                linked(TestElf::executable().import("puts", None), 1, 0).hardlink(),
+            )]),
+            // udebs are not skipped.
+            BinaryPackageCase::from(vec![(
+                "usr/bin/hello",
+                linked(TestElf::executable().import("puts", None), 1, 0),
+            )])
+            .udeb(),
+        ];
+        BinaryPackageTester::new(ElfWarning, pass, fail).test_and_snapshot();
     }
 }

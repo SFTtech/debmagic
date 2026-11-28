@@ -729,7 +729,11 @@ mod tests {
 
         let dir = TempDir::new()?;
         let path = dir.path().join("example.deb");
-        let elf = std::fs::read(std::env::current_exe()?)?;
+        // Synthetic, not the test binary: gzipping hundreds of MiB of debug
+        // build took most of a minute.
+        let elf = crate::lint::elf::TestElf::executable()
+            .static_symbol_table()
+            .build();
         write_test_deb_with_files(
             &path,
             &[("control", b"Package: example\n")],

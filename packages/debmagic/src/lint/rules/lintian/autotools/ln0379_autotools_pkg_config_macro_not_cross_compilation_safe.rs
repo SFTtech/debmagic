@@ -14,8 +14,9 @@ pub struct AutotoolsPkgConfigMacroNotCrossCompilationSafe;
 declare_rule! {
     /// `configure.ac` or `configure.in` looks up `pkg-config` with `AC_PATH_PROG`.
     ///
-    /// A `dnl` comment line is skipped. Extra is the macro name. The Location
-    /// is that line of the patched file.
+    /// A `dnl` comment line is skipped, and quilt's `.pc/` is not visited (as
+    /// in lintian's `visit_patched_files`). Extra is the macro name. The
+    /// Location is that line of the patched file.
     AutotoolsPkgConfigMacroNotCrossCompilationSafe,
     code = "LN0379",
     tag = "autotools-pkg-config-macro-not-cross-compilation-safe",
@@ -40,10 +41,9 @@ impl SourceRule for AutotoolsPkgConfigMacroNotCrossCompilationSafe {
             .kinds([EntryKind::RegularFile, EntryKind::Hardlink])
             .into_iter()
             .filter(|entry| {
-                entry
-                    .path()
-                    .to_str()
-                    .is_some_and(|path| CONFIGURE.is_match(path))
+                let path = entry.path();
+                !path.starts_with(".pc")
+                    && path.to_str().is_some_and(|path| CONFIGURE.is_match(path))
             })
             .map(|entry| entry.path().to_path_buf())
             .collect();
@@ -114,6 +114,12 @@ mod tests {
                 "dnl AC_PATH_PROG([PKG_CONFIG], pkg-config, no)\n",
             )]),
             tree(&[("configure", "AC_PATH_PROG([PKG_CONFIG], pkg-config, no)\n")]),
+            // Quilt's `.pc/` holds backups of pre-patch files; lintian's
+            // `visit_patched_files` never sees them.
+            tree(&[(
+                ".pc/pkg-prog-pkg-config.patch/configure.ac",
+                "AC_PATH_PROG([PKG_CONFIG], pkg-config, no)\n",
+            )]),
         ];
         let fail = vec![
             tree(&[(

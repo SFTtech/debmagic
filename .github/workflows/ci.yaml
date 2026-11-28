@@ -124,6 +124,9 @@ jobs:
   cargo-test-linux:
     name: "cargo test (linux)"
     runs-on: ubuntu-latest
+    env:
+      # Outside target/: rust-cache prunes everything there but build outputs.
+      DEBMAGIC_PARITY_CACHE_DIR: ${{ github.workspace }}/.parity-cache
     steps:
       - uses: actions/checkout@v5
       - uses: Swatinem/rust-cache@v2
@@ -140,8 +143,30 @@ jobs:
       #   Sequoia backend, as on the dev host.
       - name: "Install build tools for the Parity tests"
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends debhelper fakeroot lzip lzop t1utils sqv
+      # The Parity tests' package builds. Entries are content-addressed and
+      # checked on read (the key covers the host toolchain), so restoring the
+      # newest cache is always safe: a stale entry is just rebuilt. A unique
+      # key saves a fresh cache on every run, branches included.
+      - name: "Restore the Parity build cache"
+        uses: actions/cache@v4
+        with:
+          path: .parity-cache
+          key: parity-builds-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: parity-builds-${{ runner.os }}-
+      - name: "Mark the start of the test run"
+        run: touch "$RUNNER_TEMP/parity-run-start"
       - name: "Run tests"
         run: cargo test
+      # A hit refreshes an entry's manifest; drop what this run did not use so
+      # the cache does not grow with every changed recipe.
+      - name: "Prune unused Parity build cache entries"
+        if: success()
+        run: |
+          find .parity-cache -mindepth 1 -maxdepth 1 -type d | while read -r entry; do
+            if [ ! "$entry/manifest" -nt "$RUNNER_TEMP/parity-run-start" ]; then
+              rm -rf "$entry"
+            fi
+          done
 
   # integration / self packaging tests
   package_ourself:

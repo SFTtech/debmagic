@@ -1,6 +1,3 @@
-use super::rule::{BinaryPackageRule, RuleAccess, SourceRule};
-use super::rules::AddComponentCopyright;
-use super::rules::AcuteAccentInManualPage;
 use super::rule::{
     BinaryPackageRule, BuildinfoRule, ChangesRule, GroupRule, OverrideRule, RuleAccess, SourceRule,
 };
@@ -33,7 +30,6 @@ use super::rules::BackportsChangesMissing;
 use super::rules::BackportsUploadHasIncorrectVersionNumber;
 use super::rules::BadDistributionInChangesFile;
 use super::rules::BadIntendedDistribution;
-use super::rules::ArchitectureEscape;
 use super::rules::BadJarName;
 use super::rules::BadOwnerForDocFile;
 use super::rules::BadPackageName;
@@ -47,8 +43,8 @@ use super::rules::BadVersionInRelation;
 use super::rules::BadVersionNumber;
 use super::rules::BashCompletionWithHashbang;
 use super::rules::BashTermInPosixShell;
-use super::rules::BinariesHaveFileConflict;
 use super::rules::BinSbinMismatch;
+use super::rules::BinariesHaveFileConflict;
 use super::rules::BinaryCompiledWithProfilingEnabled;
 use super::rules::BinaryContainsInsecureDefaultgodebugSettings;
 use super::rules::BinaryFromOtherArchitecture;
@@ -133,13 +129,11 @@ use super::rules::DebianControlFileIsASymlink;
 use super::rules::DebianControlHasEmptyField;
 use super::rules::DebianControlHasObsoleteDbgPackage;
 use super::rules::DebianControlHasUnusualFieldSpacing;
-use super::rules::DebianControlHasObsoleteDbgPackage;
 use super::rules::DebianFilesListInSource;
 use super::rules::DebianNewsEntryUsesAsterisk;
 use super::rules::DebianPycompatIsObsolete;
 use super::rules::DebianPyversionsIsObsolete;
 use super::rules::DebianRulesContainsUnnecessaryGetOrigSourceTarget;
-use super::rules::DebianNewsEntryUsesAsterisk;
 use super::rules::DebianRulesDefinesDpkgBuildApi;
 use super::rules::DebianRulesIsDhMakeTemplate;
 use super::rules::DebianRulesIsSymlink;
@@ -173,21 +167,19 @@ use super::rules::DebianWatchUsesInsecureUri;
 use super::rules::DebugFileWithNoDebugSymbols;
 use super::rules::DebugPackageForMultiArchSamePkgNotCoinstallable;
 use super::rules::DebugSymbolMigrationPossiblyComplete;
-use super::rules::DebianWatchUsesInsecureUri;
 use super::rules::DebugSymbolsDirectlyInUsrLibDebug;
 use super::rules::DebugSymbolsNotDetached;
 use super::rules::DeclaresPossiblyConflictingDebhelperCompatVersions;
 use super::rules::DefaultMtaDependencyDoesNotSpecifyMailTransportAgent;
 use super::rules::DefaultMtaDependencyNotListedFirst;
-use super::rules::DependencyIsNotMultiArchified;
 use super::rules::Dep3FormatPatchAuthorOrFromIsBetter;
+use super::rules::DependencyIsNotMultiArchified;
 use super::rules::DependsOnLibdb1Compat;
 use super::rules::DependsOnMiscPreDepends;
 use super::rules::DependsOnSpecificJavaDocPackage;
 use super::rules::DeprecatedConfigureFilename;
 use super::rules::DeprecatedDebianControlField;
 use super::rules::DescriptionIsDhMakeTemplate;
-use super::rules::DevelopmentPackageShipsElfBinaryInPath;
 use super::rules::DescriptionMentionsPlannedFeatures;
 use super::rules::DescriptionPossiblyContainsHomepage;
 use super::rules::DesktopEntryContainsEncodingKey;
@@ -201,9 +193,9 @@ use super::rules::DhCleanKIsDeprecated;
 use super::rules::DhExecInstallNotAllowedHere;
 use super::rules::DhExecPrivateHelper;
 use super::rules::DhExecScriptWithoutDhExecFeatures;
-use super::rules::DhInstallInsteadOfDhInstallmodules;
 use super::rules::DhExecSubstUnknownVariable;
 use super::rules::DhExecUselessUsage;
+use super::rules::DhInstallInsteadOfDhInstallmodules;
 use super::rules::DhInstallmanpagesIsObsolete;
 use super::rules::DhMakeTemplateInSource;
 use super::rules::DhQuiltAddonButQuiltSourceFormat;
@@ -228,7 +220,6 @@ use super::rules::ElevatedPrivileges;
 use super::rules::ElfError;
 use super::rules::ElfWarning;
 use super::rules::EmbeddedLibrary;
-use super::rules::ElfError;
 use super::rules::EmbeddedPearModule;
 use super::rules::EmbeddedScriptIncludesCopyrightStatement;
 use super::rules::EmptyField;
@@ -260,7 +251,6 @@ use super::rules::ExperimentalToUnstableWithoutComment;
 use super::rules::ExplicitlyArmoredUpstreamSignature;
 use super::rules::ExtendedDescriptionIsProbablyTooShort;
 use super::rules::ExtraLicenseFile;
-use super::rules::ExtendedDescriptionIsProbablyTooShort;
 use super::rules::ExtraWhitespaceAroundNameInChangelogTrailer;
 use super::rules::FSSTNDDirInManualPage;
 use super::rules::FileContainsFixmePlaceholder;
@@ -316,10 +306,10 @@ use super::rules::InstallableFieldMirrorsSource;
 use super::rules::InterpreterInUsrLocal;
 use super::rules::InterpreterNotAbsolute;
 use super::rules::IntraSourcePackageCircularDependency;
-use super::rules::InvalidDep3FormatPatchWrongBugDebianUrl;
-use super::rules::InvalidDep3FormatPatchWrongLastUpdate;
 use super::rules::InvalidDep3FormatPatchNoDescriptionAndSubject;
 use super::rules::InvalidDep3FormatPatchNoOrigin;
+use super::rules::InvalidDep3FormatPatchWrongBugDebianUrl;
+use super::rules::InvalidDep3FormatPatchWrongLastUpdate;
 use super::rules::InvalidEscapeSequenceInDep5Copyright;
 use super::rules::InvalidFieldForDerivative;
 use super::rules::InvalidOverrideRestriction;
@@ -498,8 +488,8 @@ use super::rules::PackageBuildsDbgAndDbgsymVariants;
 use super::rules::PackageContainsAncientFile;
 use super::rules::PackageContainsBrokenSymlinkWildcard;
 use super::rules::PackageContainsCmakePrivateFile;
-use super::rules::PackageContainsEmptyDirectory;
 use super::rules::PackageContainsDocumentationOutsideUsrShareDoc;
+use super::rules::PackageContainsEmptyDirectory;
 use super::rules::PackageContainsInfoDirFile;
 use super::rules::PackageContainsMimeCacheFile;
 use super::rules::PackageContainsMimeinfoCacheFile;
@@ -695,7 +685,6 @@ use super::rules::SphinxdocButNoSphinxdocDepends;
 use super::rules::SpuriousFieldsInUpstreamSignature;
 use super::rules::StaticLibraryHasUnneededSections;
 use super::rules::StaticLinkTimeOptimization;
-use super::rules::SpuriousFieldsInUpstreamSignature;
 use super::rules::StrayFolderInManual;
 use super::rules::StrippedLibrary;
 use super::rules::SubstvarSourceVersionIsDeprecated;
@@ -813,8 +802,8 @@ use super::rules::UsrShareDocSymlinkWithoutDependency;
 use super::rules::VariesContentWithNocheck;
 use super::rules::VcsBrowserLinksToEmptyView;
 use super::rules::VcsFieldHasUnexpectedSpaces;
-use super::rules::VcsFieldUsesInsecureUri;
 use super::rules::VcsFieldNotCanonical;
+use super::rules::VcsFieldUsesInsecureUri;
 use super::rules::VcsFieldUsesUnknownUriFormat;
 use super::rules::VcsFieldsUseMoreThanOneVcs;
 use super::rules::VcsGitUsesInvalidUserUri;
@@ -2459,6 +2448,17 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &ElfError,
         &DebugFileWithNoDebugSymbols,
         &NoCodeSections,
+        &DfsgVersionWithTilde,
+        &CompressedDuplicate,
+        &BinSbinMismatch,
+        &EmptyUdebPackage,
+        &ArchitectureEscape,
+        &ArchDepPackageHasBigUsrShare,
+        &InitDScriptDoesNotProvideItself,
+        &InitDScriptMissingLsbShortDescription,
+        &MissingXsGoImportPathForGolangPackage,
+        &ComposerPackageWithoutPkgPhpToolsBuilddep,
+        &PearPackageNotUsingSubstvar,
         &SourceContainsPrebuiltJavascriptObject,
         &SourceContainsPrebuiltPythonObject,
         &SourceIsMissing,
@@ -2505,8 +2505,22 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &ExampleWrongPathForInterpreter,
         &InvalidSystemdDocumentation,
         &SystemdServiceFileMissingInstallKey,
+        &ChecksumCountMismatchInChangesFile,
+        &SourceOnlyUploadToNonFreeWithoutAutobuild,
         &LicenseProblemMd5sumNonDistributableFile,
         &LicenseProblemNonFreeImgLenna,
+        &DeprecatedConfigureFilename,
+        &LicenseProblemGfdlInvariantsEmpty,
+        &DhExecSubstUnknownVariable,
+        &DhExecUselessUsage,
+        &BadIntendedDistribution,
+        &DebianNewsEntryUsesAsterisk,
+        &DeprecatedDebianControlField,
+        &DuplicateLongDescription,
+        &DuplicateShortDescription,
+        &Dep3FormatPatchAuthorOrFromIsBetter,
+        &InvalidDep3FormatPatchNoDescriptionAndSubject,
+        &InvalidDep3FormatPatchNoOrigin,
         &GirMissingTypelibDependency,
         &PackageUsesDhRunitButLacksBreaksSubstvar,
         &DependencyIsNotMultiArchified,
@@ -2532,31 +2546,8 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &OredBuildDependsOnObsoletePackage,
         &TypoInManualPage,
         &CapitalizationErrorInDescriptionSynopsis,
-        &DeprecatedConfigureFilename,
-        &LicenseProblemGfdlInvariantsEmpty,
-        &DhExecSubstUnknownVariable,
-        &DhExecUselessUsage,
-        &BadIntendedDistribution,
-        &DebianNewsEntryUsesAsterisk,
-        &DeprecatedDebianControlField,
-        &DuplicateLongDescription,
-        &DuplicateShortDescription,
-        &Dep3FormatPatchAuthorOrFromIsBetter,
-        &InvalidDep3FormatPatchNoDescriptionAndSubject,
-        &InvalidDep3FormatPatchNoOrigin,
         &IncorrectLocaleCode,
         &LocaleUsesLanguageGroupCode,
-        &DfsgVersionWithTilde,
-        &CompressedDuplicate,
-        &BinSbinMismatch,
-        &EmptyUdebPackage,
-        &ArchitectureEscape,
-        &ArchDepPackageHasBigUsrShare,
-        &InitDScriptDoesNotProvideItself,
-        &InitDScriptMissingLsbShortDescription,
-        &MissingXsGoImportPathForGolangPackage,
-        &ComposerPackageWithoutPkgPhpToolsBuilddep,
-        &PearPackageNotUsingSubstvar,
         &DebianPycompatIsObsolete,
         &DebianPyversionsIsObsolete,
         &LicenseProblemFontAdobeCopyrightedFragment,
@@ -2570,8 +2561,6 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
         &BrokenBz2,
         &BrokenLz,
         &BrokenLzo,
-        &ChecksumCountMismatchInChangesFile,
-        &SourceOnlyUploadToNonFreeWithoutAutobuild,
         &ChangelogDistributionDoesNotMatchChangesFile,
         &InconsistentMaintainer,
         &RuntimeTestFileIsNotARegularFile,
@@ -3137,6 +3126,10 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &RedundantPriorityOptionalField,
         &InstallableFieldMirrorsSource,
         &InconsistentAppstreamMetadataLicense,
+        &DfsgVersionWithTilde,
+        &MissingXsGoImportPathForGolangPackage,
+        &ComposerPackageWithoutPkgPhpToolsBuilddep,
+        &PearPackageNotUsingSubstvar,
         &SourceContainsPrebuiltJavascriptObject,
         &SourceContainsPrebuiltPythonObject,
         &SourceIsMissing,
@@ -3182,10 +3175,6 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
         &Dep3FormatPatchAuthorOrFromIsBetter,
         &InvalidDep3FormatPatchNoDescriptionAndSubject,
         &InvalidDep3FormatPatchNoOrigin,
-        &DfsgVersionWithTilde,
-        &MissingXsGoImportPathForGolangPackage,
-        &ComposerPackageWithoutPkgPhpToolsBuilddep,
-        &PearPackageNotUsingSubstvar,
         &DebianPycompatIsObsolete,
         &DebianPyversionsIsObsolete,
         &InvalidPotfilesIn,
@@ -4136,6 +4125,13 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &ElfError,
         &DebugFileWithNoDebugSymbols,
         &NoCodeSections,
+        &CompressedDuplicate,
+        &BinSbinMismatch,
+        &EmptyUdebPackage,
+        &ArchitectureEscape,
+        &ArchDepPackageHasBigUsrShare,
+        &InitDScriptDoesNotProvideItself,
+        &InitDScriptMissingLsbShortDescription,
         &DbusSessionServiceWrongName,
         &DesktopEntryLacksIconEntry,
         &DesktopEntryLimitedToEnvironments,
@@ -4160,13 +4156,6 @@ pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule
         &DebianNewsEntryUsesAsterisk,
         &IncorrectLocaleCode,
         &LocaleUsesLanguageGroupCode,
-        &CompressedDuplicate,
-        &BinSbinMismatch,
-        &EmptyUdebPackage,
-        &ArchitectureEscape,
-        &ArchDepPackageHasBigUsrShare,
-        &InitDScriptDoesNotProvideItself,
-        &InitDScriptMissingLsbShortDescription,
         &LicenseProblemFontAdobeCopyrightedFragment,
         &LicenseProblemFontAdobeCopyrightedFragmentNoCredit,
         &MaintainerShellScriptFailsSyntaxCheck,
@@ -4274,6 +4263,7 @@ pub(crate) fn override_rules() -> &'static [&'static dyn OverrideRule] {
 pub(crate) fn group_rules() -> &'static [&'static dyn GroupRule] {
     &[
         &IntraSourcePackageCircularDependency,
+        &SourceOnlyUploadToNonFreeWithoutAutobuild,
         &GirMissingTypelibDependency,
         &PackageUsesDhRunitButLacksBreaksSubstvar,
         &DependencyIsNotMultiArchified,
@@ -4284,7 +4274,6 @@ pub(crate) fn group_rules() -> &'static [&'static dyn GroupRule] {
         &UsrShareDocSymlinkToForeignPackage,
         &DocBaseFileReferencesMissingFile,
         &BinariesHaveFileConflict,
-        &SourceOnlyUploadToNonFreeWithoutAutobuild,
         &ChangelogDistributionDoesNotMatchChangesFile,
         &InconsistentMaintainer,
         &SpareManualPage,

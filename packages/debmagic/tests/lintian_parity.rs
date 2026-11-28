@@ -320,7 +320,6 @@ const SOURCE_TREE_RECIPES: &[&str] = &[
     "checks/debian/watch/watch-file-should-mangle-unrel",
     "checks/debian/watch/watch-file-template",
     "checks/debian/watch/watch-file-uses-cran-template",
-    "checks/debian/watch/watch-file-template",
     "checks/debug/automatic/changes-files-package-builds-dbg-and-dbgsym-variants",
     "checks/debug/automatic/control-file-general",
     "checks/debug/obsolete/changes-files-package-builds-dbg-and-dbgsym-variants",
@@ -1553,7 +1552,6 @@ const SOURCE_PACKAGE_RECIPES: &[&str] = &[
     "checks/debian/watch/watch-file-should-mangle-unrel",
     "checks/debian/watch/watch-file-template",
     "checks/debian/watch/watch-file-uses-cran-template",
-    "checks/debian/watch/watch-file-template",
     "checks/debug/automatic/changes-files-package-builds-dbg-and-dbgsym-variants",
     "checks/debug/automatic/control-file-general",
     "checks/debug/obsolete/changes-files-package-builds-dbg-and-dbgsym-variants",
@@ -1817,13 +1815,13 @@ const GROUP_RECIPES: &[&str] = &[
     "checks/changes-file/changes-file-bad-section",
     "checks/changes-file/changes-file-size-checksum-mismatch",
     "checks/changes-file/changes-files-package-builds-dbg-and-dbgsym-variants",
+    "checks/changes-file/checksum-count-mismatch",
     "checks/debhelper/debhelper-dh-runit-but-lacks-breaks-substvar",
     "checks/debian/changelog/changelog-distribution-does-not-match-changes-file",
     "checks/debian/changelog/changelog-file-unreleased-signed-changes",
     "checks/debian/copyright/apache-notice/source-copyright-missing-notice-file-for-apache-license",
     "checks/debian/copyright/copyright-file-symlink",
     "checks/desktop/gnome/gir/gir",
-    "checks/changes-file/checksum-count-mismatch",
     "checks/documentation/manual/surplus-manpage",
     "checks/examples/cruft-package-does-not-install-examples",
     "checks/fields/distribution/changelog-file-backport",
@@ -2210,7 +2208,6 @@ fn listed_group_recipes_match_vendored_catalogued() {
 #[test_case("checks/debian/watch/watch-file-should-mangle-unrel"; "checks_debian_watch_watch_file_should_mangle_unrel")]
 #[test_case("checks/debian/watch/watch-file-template"; "checks_debian_watch_watch_file_template")]
 #[test_case("checks/debian/watch/watch-file-uses-cran-template"; "checks_debian_watch_watch_file_uses_cran_template")]
-#[test_case("checks/debian/watch/watch-file-template"; "checks_debian_watch_watch_file_template")]
 #[test_case("checks/debug/automatic/changes-files-package-builds-dbg-and-dbgsym-variants"; "checks_debug_automatic_changes_files_package_builds_dbg_and_dbgsym_variants")]
 #[test_case("checks/debug/automatic/control-file-general"; "checks_debug_automatic_control_file_general")]
 #[test_case("checks/debug/obsolete/changes-files-package-builds-dbg-and-dbgsym-variants"; "checks_debug_obsolete_changes_files_package_builds_dbg_and_dbgsym_variants")]
@@ -3445,7 +3442,6 @@ fn lintian_parity_binary_package(recipe: &str) {
 #[test_case("checks/debian/watch/watch-file-should-mangle-unrel"; "checks_debian_watch_watch_file_should_mangle_unrel")]
 #[test_case("checks/debian/watch/watch-file-template"; "checks_debian_watch_watch_file_template")]
 #[test_case("checks/debian/watch/watch-file-uses-cran-template"; "checks_debian_watch_watch_file_uses_cran_template")]
-#[test_case("checks/debian/watch/watch-file-template"; "checks_debian_watch_watch_file_template")]
 #[test_case("checks/debug/automatic/changes-files-package-builds-dbg-and-dbgsym-variants"; "checks_debug_automatic_changes_files_package_builds_dbg_and_dbgsym_variants")]
 #[test_case("checks/debug/automatic/control-file-general"; "checks_debug_automatic_control_file_general")]
 #[test_case("checks/debug/obsolete/changes-files-package-builds-dbg-and-dbgsym-variants"; "checks_debug_obsolete_changes_files_package_builds_dbg_and_dbgsym_variants")]
@@ -3710,13 +3706,13 @@ fn lintian_parity_source_package(recipe: &str) {
 #[test_case("checks/changes-file/changes-file-bad-section"; "checks_changes_file_changes_file_bad_section")]
 #[test_case("checks/changes-file/changes-file-size-checksum-mismatch"; "checks_changes_file_changes_file_size_checksum_mismatch")]
 #[test_case("checks/changes-file/changes-files-package-builds-dbg-and-dbgsym-variants"; "checks_changes_file_changes_files_package_builds_dbg_and_dbgsym_variants")]
+#[test_case("checks/changes-file/checksum-count-mismatch"; "checks_changes_file_checksum_count_mismatch")]
 #[test_case("checks/debhelper/debhelper-dh-runit-but-lacks-breaks-substvar"; "checks_debhelper_debhelper_dh_runit_but_lacks_breaks_substvar")]
 #[test_case("checks/debian/changelog/changelog-distribution-does-not-match-changes-file"; "checks_debian_changelog_changelog_distribution_does_not_match_changes_file")]
 #[test_case("checks/debian/changelog/changelog-file-unreleased-signed-changes"; "checks_debian_changelog_changelog_file_unreleased_signed_changes")]
 #[test_case("checks/debian/copyright/apache-notice/source-copyright-missing-notice-file-for-apache-license"; "checks_debian_copyright_apache_notice_source_copyright_missing_notice_file_for_apache_license")]
 #[test_case("checks/debian/copyright/copyright-file-symlink"; "checks_debian_copyright_copyright_file_symlink")]
 #[test_case("checks/desktop/gnome/gir/gir"; "checks_desktop_gnome_gir_gir")]
-#[test_case("checks/changes-file/checksum-count-mismatch"; "checks_changes_file_checksum_count_mismatch")]
 #[test_case("checks/documentation/manual/surplus-manpage"; "checks_documentation_manual_surplus_manpage")]
 #[test_case("checks/examples/cruft-package-does-not-install-examples"; "checks_examples_cruft_package_does_not_install_examples")]
 #[test_case("checks/fields/distribution/changelog-file-backport"; "checks_fields_distribution_changelog_file_backport")]

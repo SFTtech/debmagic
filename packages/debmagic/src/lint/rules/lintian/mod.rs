@@ -497,7 +497,6 @@ pub(crate) use fields_style::CuteField;
 pub(crate) use fields_terminal_control::AnsiEscape;
 pub(crate) use fields_urgency::BadUrgencyInChangesFile;
 pub(crate) use files_architecture::PackageContainsNoArchDependentFiles;
-pub(crate) use fields_style::CuteField;
 pub(crate) use files_architecture::TripletDirAndArchitectureMismatch;
 pub(crate) use files_banned::LicenseProblemMd5sumNonDistributableFile;
 pub(crate) use files_banned::LicenseProblemNonFreeImgLenna;
@@ -693,10 +692,6 @@ pub(crate) use debian_copyright::{
 pub(crate) use fields_version::{
     AnticipatedRepackCount, BadVersionNumber, BinaryNmuDebianRevisionInSource,
     DebianRevisionIsZero, DebianRevisionNotWellFormed, DfsgVersionInNativePackage,
-    DfsgVersionMisspelled, DfsgVersionWithPeriod, DotBeforeRepackCount,
-    BadVersionNumber, BinaryNmuDebianRevisionInSource, DebianRevisionIsZero,
-    DebianRevisionNotWellFormed, DfsgVersionInNativePackage, DfsgVersionMisspelled,
-    DfsgVersionWithTilde,
     DfsgVersionMisspelled, DfsgVersionWithPeriod, DfsgVersionWithTilde, DotBeforeRepackCount,
     InvalidVersionNumberForDerivative,
 };
@@ -759,24 +754,6 @@ pub(crate) use debian_version_substvars::{
     SubstvarSourceVersionIsDeprecated, VersionSubstvarForExternalPackage,
 };
 pub(crate) use debian_watch::{
-    DebianWatchCouldVerifyDownload, DebianWatchDoesNotCheckOpenpgpSignature,
-    DebianWatchFilePubkeyFileIsMissing, DebianWatchFileSpecifiesOldUpstreamVersion,
-    DebianWatchFileSpecifiesWrongUpstreamVersion, DebianWatchFileUsesDeprecatedGithubredir,
-    DebianWatchFileUsesDeprecatedSfRedirectorMethod, DebianWatchLacksSourceforgeRedirector,
-    DebianWatchLineInvalid, DebianWatchNotManglingVersion, MissingDebianWatchFileStandard,
-    MultipleDebianWatchFileStandards, ObsoleteDebianWatchFileStandard,
-    UnknownDebianWatchFileStandard,
-    DebianWatchCouldVerifyDownload, DebianWatchFilePubkeyFileIsMissing,
-    DebianWatchFileIsMissing, DebianWatchFilePubkeyFileIsMissing,
-    DebianWatchContainsDhMakeTemplate, DebianWatchCouldVerifyDownload,
-    DebianWatchDoesNotCheckOpenpgpSignature, DebianWatchFilePubkeyFileIsMissing,
-    DebianWatchFileSpecifiesOldUpstreamVersion, DebianWatchFileSpecifiesWrongUpstreamVersion,
-    DebianWatchFileUsesDeprecatedGithubredir, DebianWatchFileUsesDeprecatedSfRedirectorMethod,
-    DebianWatchLacksSourceforgeRedirector, DebianWatchLineInvalid,
-    DebianWatchManglesDebianVersionImproperly, DebianWatchManglesUpstreamVersionImproperly,
-    DebianWatchNotManglingVersion, DebianWatchUsesInsecureUri, MissingDebianWatchFileStandard,
-    MultipleDebianWatchFileStandards, ObsoleteDebianWatchFileStandard,
-    UnknownDebianWatchFileStandard,
     DebianWatchContainsDhMakeTemplate, DebianWatchCouldVerifyDownload,
     DebianWatchDoesNotCheckOpenpgpSignature, DebianWatchFileIsMissing,
     DebianWatchFilePubkeyFileIsMissing, DebianWatchFileSpecifiesOldUpstreamVersion,
@@ -844,14 +821,7 @@ pub(crate) use fields_relations_more::{
 pub(crate) use fields_text::{
     BadHomepage, DescriptionContainsHomepage, DescriptionSynopsisIsDuplicated,
     EssentialInSourcePackage, EssentialNoNotNeeded, ExcessivePriorityForLibraryPackage,
-    ExplicitDefaultInPackageType, FieldTooLong, HomepageForCpanPackageContainsVersion,
-    HomepageRefersToObsoleteDebianInfrastructure, MissingSeparatorBetweenItems,
-    NewEssentialPackage, PriorityExtraIsReplacedByPriorityOptional, RecommendedField,
-    RedundantBugsField, RedundantControlRelation, RedundantOriginField, SectionIsDhMakeTemplate,
     ExplicitDefaultInPackageType, FieldTooLong, HomepageFieldUsesInsecureUri,
-    HomepageForCpanPackageContainsVersion, HomepageRefersToObsoleteDebianInfrastructure,
-    MissingSeparatorBetweenItems, NewEssentialPackage, PriorityExtraIsReplacedByPriorityOptional,
-    RecommendedField, RedundantBugsField, RedundantOriginField, SectionIsDhMakeTemplate,
     HomepageForBioconductorPackageNotCanonical, HomepageForCpanPackageContainsVersion,
     HomepageForCranPackageNotCanonical, HomepageGithubUrlEndsWithDotGit,
     HomepageGitlabUrlEndsWithDotGit, HomepageInBinaryPackage, HomepageRefersToFilesystemListing,
@@ -865,16 +835,6 @@ pub(crate) use fields_text::{
 pub(crate) use fields_uploaders::MaintainerAlsoInUploaders;
 pub(crate) use fields_uploaders::UploaderNameMissing;
 pub(crate) use fields_vcs::{
-    OrphanedPackageMaintainedInPrivateSpace, OrphanedPackageNotMaintainedInDebianInfrastructure,
-    VcsBrowserLinksToEmptyView, VcsFieldBitrotted, VcsFieldHasUnexpectedSpaces, VcsFieldMismatch,
-    VcsFieldUsesInsecureUri, VcsFieldUsesUnknownUriFormat, VcsFieldsUseMoreThanOneVcs,
-    VcsGitUsesInvalidUserUri,
-    VcsFieldNotCanonical, VcsFieldUsesUnknownUriFormat, VcsGitUsesInvalidUserUri,
-    CoMaintainedPackageWithNoVcsFields, OrphanedPackageMaintainedInPrivateSpace,
-    OrphanedPackageNotMaintainedInDebianInfrastructure, VcsBrowserLinksToEmptyView,
-    VcsFieldBitrotted, VcsFieldHasUnexpectedSpaces, VcsFieldMismatch, VcsFieldNotCanonical,
-    VcsFieldUsesInsecureUri, VcsFieldUsesUnknownUriFormat, VcsFieldsUseMoreThanOneVcs,
-    VcsGitUsesInvalidUserUri,
     CoMaintainedPackageWithNoVcsFields, MissingVcsBrowserField,
     OrphanedPackageMaintainedInPrivateSpace, OrphanedPackageNotMaintainedInDebianInfrastructure,
     VcsBrowserLinksToEmptyView, VcsFieldBitrotted, VcsFieldHasUnexpectedSpaces, VcsFieldMismatch,
@@ -1046,24 +1006,12 @@ pub(crate) use md5sums::{
 
 pub(crate) use debian_maintscript::MaintscriptIncludesMaintScriptParameters;
 pub(crate) use debian_patches::{
-    Format30ButDebianChangesPatch, InvalidDep3FormatPatchBugFieldDefaultValue,
-    InvalidDep3FormatPatchBugNotContainUrl, InvalidDep3FormatPatchMaybeBugDebian,
-    InvalidDep3FormatPatchOriginFieldDefaultValue, InvalidDep3FormatPatchWrongBugDebianUrl,
-    InvalidDep3FormatPatchWrongLastUpdate, PackageUsesVendorSpecificPatchSeries,
-    PatchFilePresentButNotMentionedInSeries, PatchNotForwardedUpstream,
-    PatchSystemButNoSourceReadme, QuiltBuildDepButNoSeriesFile, QuiltPatchMissingDescription,
-    QuiltPatchUsesDpatchPlaceholder, QuiltPatchUsingTemplateDescription,
     Dep3FormatPatchAuthorOrFromIsBetter, Format30ButDebianChangesPatch,
     InvalidDep3FormatPatchBugFieldDefaultValue, InvalidDep3FormatPatchBugNotContainUrl,
     InvalidDep3FormatPatchMaybeBugDebian, InvalidDep3FormatPatchNoDescriptionAndSubject,
     InvalidDep3FormatPatchNoOrigin, InvalidDep3FormatPatchOriginFieldDefaultValue,
+    InvalidDep3FormatPatchWrongBugDebianUrl, InvalidDep3FormatPatchWrongLastUpdate,
     PackageUsesVendorSpecificPatchSeries, PatchFilePresentButNotMentionedInSeries,
-    PatchSystemButNoSourceReadme, QuiltBuildDepButNoSeriesFile, QuiltPatchMissingDescription,
-    QuiltPatchWithNonStandardOptions, QuiltSeriesButNoBuildDep, QuiltSeriesWithoutTrailingNewline,
-    PatchNotForwardedUpstream, PatchSystemButNoSourceReadme, QuiltBuildDepButNoSeriesFile,
-    QuiltPatchMissingDescription, QuiltPatchUsesDpatchExtension, QuiltPatchUsesDpatchPlaceholder,
-    QuiltPatchUsingTemplateDescription, QuiltPatchWithNonStandardOptions, QuiltSeriesButNoBuildDep,
-    QuiltSeriesWithoutTrailingNewline, SpellingErrorInPatchDescription,
     PatchModifyingDebianFiles, PatchNotForwardedUpstream, PatchSystemButNoSourceReadme,
     QuiltBuildDepButNoSeriesFile, QuiltPatchMissingDescription, QuiltPatchUsesDpatchExtension,
     QuiltPatchUsesDpatchPlaceholder, QuiltPatchUsingTemplateDescription,
@@ -1248,20 +1196,8 @@ pub(crate) use rules_and_control::{
     DebianRulesUsesDeprecatedSystemdOverride, DebianRulesUsesUnnecessaryDhArgument,
     DeclaresPossiblyConflictingDebhelperCompatVersions, DhCleanKIsDeprecated,
     DhExecInstallNotAllowedHere, DhExecPrivateHelper, DhExecScriptWithoutDhExecFeatures,
-    DhInstallmanpagesIsObsolete, DhQuiltAddonButQuiltSourceFormat, ExcessiveDebhelperOverrides,
-    ExecutableDebhelperFileWithoutBeingExecutable, PackageFileIsExecutable,
-    PackageUsesDebhelperButLacksBuildDepends, PackageUsesDhExecButLacksBuildDepends,
-    PackageUsesDhRunitButLacksBreaksSubstvar, PackageUsesOldDebhelperCompatVersion,
-    DhExecSubstUnknownVariable, DhInstallmanpagesIsObsolete, DhQuiltAddonButQuiltSourceFormat,
-    ExcessiveDebhelperOverrides, ExecutableDebhelperFileWithoutBeingExecutable,
-    PackageFileIsExecutable, PackageUsesDebhelperButLacksBuildDepends,
-    PackageUsesDhExecButLacksBuildDepends, PackageUsesOldDebhelperCompatVersion,
-    Python3DependsButNoPython3Helper, TemporaryDebhelperFile, UselessAutoreconfBuildDepends,
-    WeakDependencyOnMiscDepends,
     DhExecSubstUnknownVariable, DhExecUselessUsage, DhInstallmanpagesIsObsolete,
     DhQuiltAddonButQuiltSourceFormat, ExcessiveDebhelperOverrides,
-    ExecutableDebhelperFileWithoutBeingExecutable, PackageFileIsExecutable,
-    PackageUsesDebhelperButLacksBuildDepends, PackageUsesDhExecButLacksBuildDepends,
     ExecutableDebhelperFileWithoutBeingExecutable, PackageDoesNotUseDebhelper,
     PackageFileIsExecutable, PackageUsesDebhelperButLacksBuildDepends,
     PackageUsesDhExecButLacksBuildDepends, PackageUsesDhRunitButLacksBreaksSubstvar,

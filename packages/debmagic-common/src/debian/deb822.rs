@@ -126,10 +126,58 @@ impl Parsed {
 
 /// Every paragraph of a Deb822 text, with the parser's errors.
 ///
-/// As in dpkg and lintian, only a `#` in column 0 is a comment; an indented
-/// `#` is continuation text (a Description line such as `  # is now:`). That
-/// needs `deb822-lossless` 0.5.21 or newer.
+/// dpkg and lintian read only a `#` in column 0 as a comment; an indented `#`
+/// is continuation text (a Description line such as `  # is now:`).
+/// `deb822-lossless` lexes it as a comment, so a text with one fails to
+/// parse. When the plain parse has errors, this retries with those lines
+/// marked (see [`mark_indented_hashes`]) and keeps that result only when it
+/// parses cleanly. Otherwise the plain parse's errors are returned.
+///
+/// `deb822-lossless` 0.5.21 fixed the lexer; the retry stays until Debian
+/// testing ships it (testing has 0.5.20, whose lexer is that of 0.5.19), as
+/// the Debian package builds against `librust-deb822-lossless-dev`.
 pub fn parse(text: &str) -> Parsed {
+    let plain = parse_lossless(text);
+    if plain.errors.is_empty() || text.contains(HASH_MARK) {
+        return plain;
+    }
+    let Some(marked) = mark_indented_hashes(text) else {
+        return plain;
+    };
+    let retry = parse_lossless(&marked);
+    if !retry.errors.is_empty() {
+        return plain;
+    }
+    Parsed {
+        paragraphs: restore_hashes(retry.paragraphs),
+        errors: Vec::new(),
+    }
+}
+
+/// `text` with its indented `#` lines marked as continuation text (see
+/// [`mark_indented_hashes`]), when the marked text parses cleanly; `None`
+/// otherwise, or when it has no such line. For callers that keep a
+/// `deb822-lossless` tree: the marked text keeps every field intact, where the
+/// original's tree loses the fields after such a line. Text written from that
+/// tree goes through [`restore_indented_hashes`].
+pub fn with_indented_hashes_marked(text: &str) -> Option<String> {
+    if text.contains(HASH_MARK) {
+        return None;
+    }
+    mark_indented_hashes(text).filter(|marked| Deb822::parse(marked).errors().is_empty())
+}
+
+/// `text` with the marks of [`with_indented_hashes_marked`] turned back into `#`.
+pub fn restore_indented_hashes(text: &str) -> String {
+    text.replace(HASH_MARK, "#")
+}
+
+/// A private-use character standing in for the `#` of an indented
+/// continuation line while `deb822-lossless` parses the text. Never a `#`
+/// in the text itself: a text that already has it is not marked.
+const HASH_MARK: char = '\u{E000}';
+
+fn parse_lossless(text: &str) -> Parsed {
     let parse = Deb822::parse(text);
     let errors = parse.errors().to_vec();
     let paragraphs = parse
@@ -138,6 +186,43 @@ pub fn parse(text: &str) -> Parsed {
         .map(|paragraph| Paragraph::from_lossless(&paragraph))
         .collect();
     Parsed { paragraphs, errors }
+}
+
+/// `text` with the `#` of every indented line that starts with one replaced
+/// by [`HASH_MARK`]. Line count and columns are unchanged. `None` when no line
+/// is such a line.
+fn mark_indented_hashes(text: &str) -> Option<String> {
+    let mut marked = false;
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_start_matches([' ', '\t']);
+        let indent = line.len() - body.len();
+        if indent > 0 && body.starts_with('#') {
+            out.push_str(&line[..indent]);
+            out.push(HASH_MARK);
+            out.push_str(&body[1..]);
+            marked = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    marked.then_some(out)
+}
+
+/// Turns [`HASH_MARK`] back into `#` in every field value and in the text as
+/// written.
+fn restore_hashes(paragraphs: Vec<Paragraph>) -> Vec<Paragraph> {
+    let restore = |text: String| text.replace(HASH_MARK, "#");
+    paragraphs
+        .into_iter()
+        .map(|mut paragraph| {
+            for field in &mut paragraph.fields {
+                field.value = restore(std::mem::take(&mut field.value));
+                field.untrimmed = field.untrimmed.take().map(restore);
+            }
+            paragraph
+        })
+        .collect()
 }
 
 fn located_field(entry: Entry) -> Option<Field> {
@@ -246,6 +331,21 @@ Description: set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayr
         assert_eq!(
             binary.untrimmed_value("Description"),
             Some("set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayref($foo)")
+        );
+    }
+
+    #[test]
+    fn marking_is_offered_only_for_that_difference() {
+        let text = "Package: a\nDescription: s\n  # is now:\n  more\n";
+        let marked = with_indented_hashes_marked(text).expect("marked");
+        assert_eq!(restore_indented_hashes(&marked), text);
+        assert_eq!(
+            with_indented_hashes_marked("Package: a\nDescription: s\n more\n"),
+            None
+        );
+        assert_eq!(
+            with_indented_hashes_marked("Source: x\n  # ok\nnot a field\n"),
+            None
         );
     }
 

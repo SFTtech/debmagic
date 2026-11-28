@@ -18,7 +18,8 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-LINT = Path("packages/debmagic/src/lint")
+from lintlib.paths import LINT_SRC
+
 # Plumbing a Rule never calls.
 SKIP_MODULES = {
     "mod.rs",
@@ -89,6 +90,7 @@ def production_lines(lines: list[str]) -> Iterator[tuple[int, str | None]]:
 
 
 def index_module(path: Path) -> list[str]:
+    """The public items of one module: free items, and the pub methods of its non-trait impls, one per line."""
     lines = path.read_text(encoding="utf-8").splitlines()
     out: list[str] = []
     doc: list[str] = []
@@ -164,9 +166,8 @@ def helper_modules(rules: Path) -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("filter", nargs="?", default="", help="only modules whose path contains this text")
-    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parent.parent)
     args = parser.parse_args(argv)
-    lint = args.root / LINT
+    lint = LINT_SRC
 
     modules = sorted(
         path

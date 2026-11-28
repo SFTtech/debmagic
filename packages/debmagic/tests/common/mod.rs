@@ -309,7 +309,7 @@ fn parse_hint_line(line: &str, prefixes: &[&str]) -> Option<(String, ParityHint)
 /// Parity must not expect them. Source-package Parity packs with `dpkg-source`
 /// and still expects them. Hints that need an orig a Source tree lacks are
 /// dropped the same way. Kept in step with
-/// `source_tree_hint_matches_filled_tree` in `scripts/import_lintian_parity.py`.
+/// `source_tree_hint_matches_filled_tree` in `scripts/lintlib/parity_tests.py`.
 fn source_tree_hint_matches_filled_tree(recipe: &Path, hint: &ParityHint) -> bool {
     // `no-debian-changes` compares Patched files with Orig files. A Source tree
     // has no orig, so only the Source package can report it.
@@ -2948,8 +2948,8 @@ pub fn catalogued_group_tags() -> GroupTags {
 /// hints come from the Changes-file and Buildinfo-file Rules; a Group Rule's
 /// Diagnostics attach to the Source package (`source`) or to an installable
 /// (`binary`, `udeb`) or to the `.changes` (`changes`, next to a Changes-file
-/// Rule's). Kept in step with `applies_to_group` in
-/// `scripts/import_lintian_parity.py`.
+/// Rule's). Kept in step with `_group_compares` in
+/// `scripts/lintlib/parity_tests.py`.
 fn applies_to_group(processable_type: &str, tag: &str, tags: &GroupTags) -> bool {
     match processable_type {
         "changes" => tags.changes.contains(tag) || tags.group.contains(tag),

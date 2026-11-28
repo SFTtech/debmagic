@@ -32,9 +32,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parent.parent
+from lintlib.paths import LINT_DATA
+
 DEFAULT_JSON_DIR = Path("/usr/share/iso-codes/json")
-DEFAULT_OUT_DIR = REPO / "packages" / "debmagic" / "src" / "lint" / "data" / "files"
+DEFAULT_OUT_DIR = LINT_DATA / "files"
 
 # lintian's `$RESERVED` and `$SPECIAL` types, skipped when computing LOCALE_CODES.
 RESERVED = ""
@@ -132,7 +133,7 @@ def write_tables(json_dir: Path, out_dir: Path, version: str) -> list[Path]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     parser.add_argument(
         "--json-dir",
         type=Path,

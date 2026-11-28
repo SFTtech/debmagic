@@ -26,88 +26,44 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-
-import lint_parity_report as report
-import lintian_tag as tagtool
-
-ROOT = tagtool.ROOT
-LINT = ROOT / "packages/debmagic/src/lint"
-REGISTRY = LINT / "registry.rs"
-RULES_MOD = LINT / "rules/lintian/mod.rs"
-
-KIND_TRAIT = {
-    "source": "SourceRule",
-    "binary": "BinaryPackageRule",
-    "changes": "ChangesRule",
-    "buildinfo": "BuildinfoRule",
-    "group": "GroupRule",
-    "override": "OverrideRule",
-}
-KIND_CONTEXT = {
-    "source": "SourceContext",
-    "binary": "BinaryPackageContext",
-    "changes": "ChangesContext",
-    "buildinfo": "BuildinfoContext",
-    "group": "GroupContext",
-    "override": "OverrideContext",
-}
-# The Context types of Group artifacts live in `group_context`, the others in `context`.
-KIND_CONTEXT_MODULE = {
-    "source": "context",
-    "binary": "context",
-    "changes": "group_context",
-    "buildinfo": "group_context",
-    "group": "group_context",
-    "override": "override_pass",
-}
-KIND_REGISTRY_LIST = {
-    "source": "source_rules",
-    "binary": "binary_package_rules",
-    "changes": "changes_rules",
-    "buildinfo": "buildinfo_rules",
-    "group": "group_rules",
-    "override": "override_rules",
-}
-KIND_TESTER = {
-    "source": ("SourceTreeTester", "TestCase"),
-    "binary": ("BinaryPackageTester", "BinaryPackageCase"),
-    "changes": ("ChangesTester", "ChangesCase"),
-    "buildinfo": ("BuildinfoTester", "BuildinfoCase"),
-    "group": ("GroupTester", "GroupCase"),
-    "override": ("OverrideTester", "OverrideCase"),
-}
+from lintian_tag import check_siblings, module_dir
+from lintlib import catalogue, lintian, suite
+from lintlib.catalogue import KINDS, OVERRIDE_PASS_TAGS, PTYPE_TO_KIND, rule_file_stem, rule_struct_name
+from lintlib.lintian import LintianTag
+from lintlib.paths import LN_RULES_MOD, REGISTRY, ROOT
 
 
 def kinds_from_recipes(tag: str) -> list[str]:
-    if tag in report.OVERRIDE_PASS_TAGS:
+    """The Rule kinds the vendored recipes' hints for `tag` imply (`binary` when there are none)."""
+    if tag in OVERRIDE_PASS_TAGS:
         return ["override"]
-    kinds: set[str] = set()
-    for recipe in report.load_recipes(tagtool.SUITE):
-        for hint in recipe.hints:
-            if hint.tag == tag:
-                kinds.add(report.PTYPE_TO_KIND.get(hint.ptype, ""))
-    kinds.discard("")
+    kinds = {
+        PTYPE_TO_KIND[hint.ptype]
+        for recipe in suite.load_recipes()
+        for hint in recipe.hints
+        if hint.tag == tag and hint.ptype in PTYPE_TO_KIND
+    }
     return sorted(kinds) or ["binary"]
 
 
-def mentions_group(lintian: Path, check: str) -> bool:
+def mentions_group(lintian_dir: Path, check: str) -> bool:
     """The Check reads the Group (`$self->group`): its Tags may need `--kind group`."""
-    module = tagtool.check_module(lintian, check)
+    module = lintian.check_module(lintian_dir, check)
     return module is not None and "$self->group" in module.read_text(encoding="utf-8", errors="replace")
 
 
-def render_rule(tag: report.LintianTag, struct: str, code: str, kinds: list[str]) -> str:
+def render_rule(tag: LintianTag, struct: str, code: str, kinds: list[str]) -> str:
+    """The Rule file: `declare_rule!`, a stub impl per kind, and an empty test per kind."""
     imports = ["use crate::declare_rule;"]
     for kind in kinds:
-        imports.append(f"use crate::lint::{KIND_CONTEXT_MODULE[kind]}::{KIND_CONTEXT[kind]};")
+        imports.append(f"use crate::lint::{KINDS[kind].context_module}::{KINDS[kind].context};")
     imports.append("use crate::lint::diagnostic::{Diagnostic, Location};")
-    traits = ", ".join(sorted(KIND_TRAIT[kind] for kind in kinds))
+    traits = ", ".join(sorted(KINDS[kind].trait for kind in kinds))
     imports.append(f"use crate::lint::rule::{{{traits}}};" if len(kinds) > 1 else f"use crate::lint::rule::{traits};")
     constructor = "error" if tag.severity == "error" else "warn"
     impls = "\n".join(
-        f"""impl {KIND_TRAIT[kind]} for {struct} {{
-    fn run(&self, _ctx: &mut {KIND_CONTEXT[kind]}<'_>) {{
+        f"""impl {KINDS[kind].trait} for {struct} {{
+    fn run(&self, _ctx: &mut {KINDS[kind].context}<'_>) {{
         // TODO: port lintian's `{tag.check}` Check (just lintian-tag {tag.tag}).
         // Report with `ctx.diagnostic(Diagnostic::{constructor}(extra).with_location(Location {{ .. }}))`.
         let _ = (Diagnostic::{constructor}(""), None::<Location>);
@@ -118,7 +74,7 @@ def render_rule(tag: report.LintianTag, struct: str, code: str, kinds: list[str]
     )
     tests = []
     for kind in kinds:
-        tester, case = KIND_TESTER[kind]
+        tester, case = KINDS[kind].tester, KINDS[kind].case
         tests.append(
             f"""    #[test]
     fn {kind if kind != "override" else "override_pass"}() {{
@@ -129,7 +85,7 @@ def render_rule(tag: report.LintianTag, struct: str, code: str, kinds: list[str]
     }}
 """
         )
-    tester_imports = ", ".join(sorted(name for kind in kinds for name in (KIND_TESTER[kind][1], KIND_TESTER[kind][0])))
+    tester_imports = ", ".join(sorted(name for kind in kinds for name in (KINDS[kind].case, KINDS[kind].tester)))
     return f"""{chr(10).join(imports)}
 
 pub struct {struct};
@@ -164,9 +120,10 @@ def insert_before(text: str, anchor: str, line: str, occurrence: int = 0) -> str
 
 
 def register_in_registry(struct: str, kinds: list[str]) -> None:
+    """Add the Rule to `registry.rs`: a `use`, `all_rules`, and the list of each of its kinds."""
     text = REGISTRY.read_text(encoding="utf-8")
     text = text.replace("\nuse super::rules::", f"\nuse super::rules::{struct};\nuse super::rules::", 1)
-    for function in ["all_rules", *[KIND_REGISTRY_LIST[k] for k in kinds]]:
+    for function in ["all_rules", *[KINDS[k].registry_list for k in kinds]]:
         # The list is the first `&[ ... ]` of the function (`cargo fmt` keeps a short one on a single line,
         # and the lists of the Group kinds start empty: `&[]`). A Rule line is `&Name,`: no `]` inside.
         function_at = re.search(rf"pub\(crate\) fn {function}\(\)[^{{]*\{{\n", text)
@@ -180,6 +137,7 @@ def register_in_registry(struct: str, kinds: list[str]) -> None:
 
 
 def register_in_module(directory: Path, stem: str, struct: str, new_module: bool, check: str) -> None:
+    """Declare the Rule in its module's `mod.rs` (creating the module if new) and re-export it."""
     mod_rs = directory / "mod.rs"
     allow = "#[allow(non_snake_case)]\n" if "__" in stem else ""
     if new_module:
@@ -189,7 +147,7 @@ def register_in_module(directory: Path, stem: str, struct: str, new_module: bool
             encoding="utf-8",
         )
         module = directory.name
-        text = RULES_MOD.read_text(encoding="utf-8")
+        text = LN_RULES_MOD.read_text(encoding="utf-8")
         lines = text.splitlines(keepends=True)
         mods = [i for i, line in enumerate(lines) if re.match(r"mod \w+;", line)]
         later = next((i for i in mods if lines[i].strip() > f"mod {module};"), mods[-1] + 1)
@@ -199,7 +157,7 @@ def register_in_module(directory: Path, stem: str, struct: str, new_module: bool
         while later < len(lines) and lines[later - 1].rstrip().endswith(","):
             later += 1  # do not split a multi-line `use`
         lines.insert(later, f"pub(crate) use {module}::{struct};\n")
-        RULES_MOD.write_text("".join(lines), encoding="utf-8")
+        LN_RULES_MOD.write_text("".join(lines), encoding="utf-8")
         return
     text = mod_rs.read_text(encoding="utf-8")
     mods = list(re.finditer(r"^mod \w+;\n", text, re.MULTILINE))
@@ -211,7 +169,7 @@ def register_in_module(directory: Path, stem: str, struct: str, new_module: bool
     mod_rs.write_text(text, encoding="utf-8")
     # `rules/lintian/mod.rs` re-exports the module's Rules; add the new one next to its siblings.
     module = directory.name
-    text = RULES_MOD.read_text(encoding="utf-8")
+    text = LN_RULES_MOD.read_text(encoding="utf-8")
     single = re.search(rf"^pub\(crate\) use {re.escape(module)}::(\w+);\n", text, re.MULTILINE)
     braced = re.search(rf"^pub\(crate\) use {re.escape(module)}::\{{(.*?)\}};\n", text, re.MULTILINE | re.DOTALL)
     if braced:
@@ -221,7 +179,7 @@ def register_in_module(directory: Path, stem: str, struct: str, new_module: bool
         text = text[: single.end()] + f"pub(crate) use {module}::{struct};\n" + text[single.end() :]
     else:
         text = text.rstrip("\n") + f"\npub(crate) use {module}::{struct};\n"
-    RULES_MOD.write_text(text, encoding="utf-8")
+    LN_RULES_MOD.write_text(text, encoding="utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -238,35 +196,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="print the plan, change nothing")
     args = parser.parse_args(argv)
 
-    tags = report.load_lintian_tags(tagtool.lintian_source(args.lintian_src))
+    lintian_dir = lintian.checkout(args.lintian_src)
+    tags = lintian.load_tags(lintian_dir)
     tag = tags.get(args.tag)
     if tag is None:
         raise SystemExit(f"no Tag {args.tag!r} in the pinned lintian (check `just lintian-tag {args.tag}`)")
     if not tag.rule_eligible:
         raise SystemExit(f"{args.tag} is a classification tag, not a Rule")
-    rules = report.parse_rust_rules(ROOT, "LN")
+    rules = catalogue.load_rules()
     if any(rule.tag == tag.tag for rule in rules):
         raise SystemExit(f"{tag.tag} is already catalogued")
-    code = args.code or tagtool.next_code(rules)
+    code = args.code or catalogue.next_free_code(rules)
     if not re.fullmatch(r"LN\d{4}", code) or any(rule.code == code for rule in rules):
         raise SystemExit(f"{code!r} is not a free LN Code")
     if args.kind:
         kinds = sorted(
             {k for part in args.kind.split(",") for k in (["source", "binary"] if part == "both" else [part])}
         )
-        unknown = [k for k in kinds if k not in KIND_TRAIT]
+        unknown = [k for k in kinds if k not in KINDS]
         if unknown:
-            raise SystemExit(f"unknown --kind {unknown[0]!r}; expected one of {', '.join(KIND_TRAIT)}, both")
+            raise SystemExit(f"unknown --kind {unknown[0]!r}; expected one of {', '.join(KINDS)}, both")
     else:
         kinds = kinds_from_recipes(tag.tag)
-        if mentions_group(tagtool.lintian_source(args.lintian_src), tag.check):
+        if mentions_group(lintian_dir, tag.check):
             print(f"note: the {tag.check} Check reads `$self->group`; pass --kind group if {tag.tag} is a Group Rule")
 
-    struct = tagtool.camel(tag.tag)
-    stem = f"{code.lower()}_{tagtool.snake(tag.tag)}"
-    by_tag = {rule.tag: rule for rule in rules}
-    siblings = [by_tag[t.tag] for t in tags.values() if t.check == tag.check and t.tag in by_tag]
-    directory = ROOT / tagtool.module_dir(tag.check, siblings)
+    struct = rule_struct_name(tag.tag)
+    stem = rule_file_stem(code, tag.tag)
+    directory = module_dir(tag.check, check_siblings(tag, tags, rules))
     new_module = not (directory / "mod.rs").is_file()
     rule_file = directory / f"{stem}.rs"
     suffix = " (new module)" if new_module else ""

@@ -8,6 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 
 import vendor_lintian_tags as vendor
+from lintlib import lintian
 
 REPO = Path(__file__).resolve().parent.parent
 TAG_DATA = REPO / "packages" / "debmagic" / "src" / "lint" / "data" / "tags"
@@ -80,16 +81,17 @@ def test_rendered_format_matches_vendored_headers(source):
     assert durable.endswith("\n") and not durable.endswith("\n\n")
 
 
-def test_pinned_version_is_read_from_the_pin_file(tmp_path):
+def test_pin_is_read_from_the_pin_file(tmp_path):
     pin = tmp_path / "PIN"
     pin.write_text("lintian 2.144.0\ncommit abc\n", encoding="utf-8")
-    assert vendor.pinned_version(pin) == "2.144.0"
+    assert lintian.read_pin(pin) == lintian.Pin("2.144.0", "abc")
+    assert lintian.read_pin(tmp_path / "missing") == lintian.Pin("unknown", "unknown")
 
 
 def test_vendored_tables_are_the_pinned_clone_output():
     """The committed tables are what the script writes for the pinned clone."""
     version = vendor.pinned_version()
-    clone = vendor.default_source(version)
+    clone = lintian.cache_dir(version)
     if not (clone / "tags").is_dir():
         pytest.skip(f"lintian {version} is not cloned at {clone}")
     tables = vendor.compute_tables(clone)

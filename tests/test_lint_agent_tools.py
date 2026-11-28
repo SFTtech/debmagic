@@ -15,6 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import lint_api
 import lintian_tag
 import new_lint_rule
+from lintlib.catalogue import rule_struct_name
+from lintlib.lintian import LintianTag
 
 ROOT = Path(__file__).resolve().parent.parent
 LINT_SRC = ROOT / "packages/debmagic/src/lint"
@@ -107,11 +109,11 @@ def test_api_rows_pick_only_the_apis_a_check_uses() -> None:
     ],
 )
 def test_struct_names_follow_the_existing_convention(tag: str, expected: str) -> None:
-    assert lintian_tag.camel(tag) == expected
+    assert rule_struct_name(tag) == expected
 
 
 def test_scaffolded_rule_uses_the_tags_default_selection_and_the_requested_kinds() -> None:
-    tag = lintian_tag.report.LintianTag("a-tag", "warning", "files/example", False, [])
+    tag = LintianTag("a-tag", "warning", "files/example", False, [])
     text = new_lint_rule.render_rule(tag, "ATag", "LN9999", ["source", "binary"])
     assert 'code = "LN9999"' in text
     assert "default_selected = true" in text

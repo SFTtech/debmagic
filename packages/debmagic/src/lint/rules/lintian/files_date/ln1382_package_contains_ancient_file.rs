@@ -57,15 +57,21 @@ impl BinaryPackageRule for PackageContainsAncientFile {
 }
 
 /// The Entries dated in the cut-off year or earlier, with their date, in the
-/// order given.
+/// order given. A directory's path ends with `/`, as lintian's pointer does.
 fn ancient_entries(entries: &[Entry]) -> Vec<(PathBuf, String)> {
     entries
         .iter()
         .filter_map(|entry| {
             let date = entry.mtime_date()?;
             let year: i32 = date.get(..4)?.parse().ok()?;
-            (year <= DINSTALL_CUTOFF_YEAR && !is_allowed(entry))
-                .then(|| (entry.path().to_path_buf(), date))
+            (year <= DINSTALL_CUTOFF_YEAR && !is_allowed(entry)).then(|| {
+                let path = if entry.kind() == EntryKind::Directory {
+                    entry.path().join("")
+                } else {
+                    entry.path().to_path_buf()
+                };
+                (path, date)
+            })
         })
         .collect()
 }
@@ -114,6 +120,15 @@ mod tests {
                 (PathBuf::from("usr/a"), "1975-12-31".to_string()),
                 (PathBuf::from("usr/c"), "1970-01-01".to_string()),
             ]
+        );
+    }
+
+    #[test]
+    fn directory_path_ends_with_a_slash() {
+        let entries = vec![Entry::directory("usr/share/old").with_mtime(Some(0))];
+        assert_eq!(
+            ancient_entries(&entries),
+            [(PathBuf::from("usr/share/old/"), "1970-01-01".to_string())]
         );
     }
 

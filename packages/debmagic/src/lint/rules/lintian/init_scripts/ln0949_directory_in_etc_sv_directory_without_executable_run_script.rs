@@ -17,8 +17,8 @@ declare_rule! {
     /// with an execute bit. Otherwise the Rule reports the service directory.
     /// The extra is the path the `run` link resolves to, or empty when there
     /// is no `run` at all. Subdirectories such as `etc/sv/<service>/log` are
-    /// not services. The directory is the Location, without lintian's trailing
-    /// slash.
+    /// not services. The directory is the Location with lintian's trailing
+    /// slash, as its item pointer is the directory's index name.
     DirectoryInEtcSvDirectoryWithoutExecutableRunScript,
     code = "LN0949",
     tag = "directory-in-etc-sv-directory-without-executable-run-script",
@@ -95,9 +95,11 @@ fn resolve<'a>(data: &'a FileTree, path: &Path) -> Option<&'a Entry> {
     None
 }
 
+/// The pointer of a directory, lintian's index name with its trailing `/`.
+/// `join("")` adds the slash only when the path does not have one yet.
 fn at(path: &Path) -> Location {
     Location {
-        path: path.to_path_buf(),
+        path: path.join(""),
         line: None,
         column: None,
     }

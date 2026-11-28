@@ -17,7 +17,8 @@ declare_rule! {
     /// A directory `lib/<triplet>/` or `usr/lib/<triplet>/` whose triplet is the
     /// `DEB_HOST_MULTIARCH` of another release architecture than the Binary
     /// package's Architecture. Reported as `is for <arch> instead of <Architecture>`
-    /// at the directory. Only directory entries directly under `lib` or
+    /// at the directory, with lintian's trailing slash in the pointer. Only
+    /// directory entries directly under `lib` or
     /// `usr/lib` count; deeper directories and files do not. An `all` package
     /// with a multiarch directory is a hit too, as in lintian.
     TripletDirAndArchitectureMismatch,
@@ -48,7 +49,9 @@ impl BinaryPackageRule for TripletDirAndArchitectureMismatch {
                 let from = TRIPLETS.get(triplet)?;
                 (*from != port).then(|| {
                     (
-                        entry.path().to_path_buf(),
+                        // The item pointer of a directory is its name with
+                        // the trailing slash; `join("")` adds it if missing.
+                        entry.path().join(""),
                         format!("is for {from} instead of {port}"),
                     )
                 })
@@ -116,9 +119,9 @@ mod tests {
         let pass = vec![
             BinaryPackageCase::from(Vec::<(&str, TestFile)>::new()),
             // Matching triplet.
-            BinaryPackageCase::from(vec![("usr/lib/x86_64-linux-gnu/", dir())])
+            BinaryPackageCase::from(vec![("usr/lib/x86_64-linux-gnu", dir())])
                 .field("Architecture", "amd64"),
-            BinaryPackageCase::from(vec![("lib/i386-linux-gnu/", dir())])
+            BinaryPackageCase::from(vec![("lib/i386-linux-gnu", dir())])
                 .field("Architecture", "i386"),
             // Not a triplet directory.
             BinaryPackageCase::from(vec![("usr/lib/foo/", dir())]).field("Architecture", "amd64"),
@@ -133,20 +136,23 @@ mod tests {
                 .field("Architecture", "amd64"),
         ];
         let fail = vec![
-            BinaryPackageCase::from(vec![("usr/lib/i386-linux-gnu/", dir())])
+            BinaryPackageCase::from(vec![("usr/lib/i386-linux-gnu", dir())])
                 .field("Architecture", "amd64"),
-            BinaryPackageCase::from(vec![("usr/lib/x86_64-linux-gnu/", dir())])
+            BinaryPackageCase::from(vec![("usr/lib/x86_64-linux-gnu", dir())])
                 .field("Architecture", "i386"),
             // Without the usr/ prefix.
-            BinaryPackageCase::from(vec![("lib/i386-linux-gnu/", dir())])
+            BinaryPackageCase::from(vec![("lib/i386-linux-gnu", dir())])
                 .field("Architecture", "amd64"),
             // An all package is not a match for any triplet.
-            BinaryPackageCase::from(vec![("usr/lib/x86_64-linux-gnu/", dir())])
+            BinaryPackageCase::from(vec![("usr/lib/x86_64-linux-gnu", dir())])
                 .field("Architecture", "all"),
             // A udeb is still a Binary package.
-            BinaryPackageCase::from(vec![("usr/lib/i386-linux-gnu/", dir())])
+            BinaryPackageCase::from(vec![("usr/lib/i386-linux-gnu", dir())])
                 .field("Architecture", "amd64")
                 .udeb(),
+            // A name that already carries the trailing slash gets one slash.
+            BinaryPackageCase::from(vec![("usr/lib/i386-linux-gnu/", dir())])
+                .field("Architecture", "amd64"),
         ];
         BinaryPackageTester::new(TripletDirAndArchitectureMismatch, pass, fail).test_and_snapshot();
     }

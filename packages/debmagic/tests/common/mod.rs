@@ -1279,15 +1279,20 @@ fn build_cache_bypassed() -> bool {
     })
 }
 
-/// `<target dir>/lint-parity-cache`, next to the `debmagic` binary the tests
-/// run (`target/debug/debmagic`), so `cargo clean` clears it.
+/// `$DEBMAGIC_PARITY_CACHE_DIR` when set, else `<target dir>/lint-parity-cache`,
+/// next to the `debmagic` binary the tests run (`target/debug/debmagic`), so
+/// `cargo clean` clears it. CI sets the variable to keep the cache out of
+/// `target/`, which its Rust cache prunes.
 fn build_cache_dir() -> Option<&'static Path> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| {
-        let target = Path::new(env!("CARGO_BIN_EXE_debmagic"))
-            .ancestors()
-            .nth(2)?;
-        let dir = target.join("lint-parity-cache");
+        let dir = match std::env::var_os("DEBMAGIC_PARITY_CACHE_DIR") {
+            Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+            _ => Path::new(env!("CARGO_BIN_EXE_debmagic"))
+                .ancestors()
+                .nth(2)?
+                .join("lint-parity-cache"),
+        };
         fs::create_dir_all(&dir).ok()?;
         // A killed run can leave its half-written entry behind under a
         // `.tmp-` name; it is never read, only removed once it is old.
@@ -1340,7 +1345,14 @@ fn read_cache_entry(cache: &Path, key: &str) -> Option<BuiltFiles> {
         Some(files)
     };
     let files = read();
-    if files.is_none() {
+    if files.is_some() {
+        // Mark the entry used: CI drops entries a run did not touch before it
+        // saves the cache (see `.github/workflows/ci.yaml`).
+        let _ = fs::File::options()
+            .write(true)
+            .open(entry.join(BUILD_CACHE_MANIFEST))
+            .and_then(|manifest| manifest.set_modified(std::time::SystemTime::now()));
+    } else {
         // Move it away first: a rename is atomic, so a process that is
         // reading the same entry sees it whole or not at all.
         let trash = cache.join(format!(
@@ -3195,51 +3207,85 @@ fn assemble_group(recipe: &Path, work: &Path) -> PathBuf {
         let build = work.join("build");
         copy_tree(recipe, &source);
         fs::create_dir_all(&build).expect("creating build dir");
-        let output = Command::new("make")
-            .arg("-C")
-            .arg(&build)
-            .arg("-f")
-            .arg(source.join("Makefile"))
-            .output()
-            .expect("spawning make");
-        assert!(
-            output.status.success(),
-            "{}: make failed\nstdout:\n{}\nstderr:\n{}",
-            recipe.display(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        // The whole copy is hashed: the Makefile runs in it and may read any
+        // of it.
+        let mut key = BuildKey::new("group-changes-skeleton");
+        key.tree(&source);
+        build_once(key.finish(), &build, || {
+            let output = Command::new("make")
+                .arg("-C")
+                .arg(&build)
+                .arg("-f")
+                .arg(source.join("Makefile"))
+                .output()
+                .expect("spawning make");
+            assert!(
+                output.status.success(),
+                "{}: make failed\nstdout:\n{}\nstderr:\n{}",
+                recipe.display(),
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            files_in(&build)
+        });
         return find_changes(&build);
     }
 
     let source = work.join("src");
     copy_package_tree(recipe, &source);
+    ensure_rules_executable(&source);
     let source_only = recipe_is_source_only_upload(recipe);
     let build_options = recipe_build_options(recipe).map_or_else(
         || "nocheck".to_string(),
         |options| format!("nocheck {options}"),
     );
-    let (ok, text) = dpkg_build_upload(&source, source_only, &build_options);
-    if !ok {
-        let Some(name) = missing_upstream_tarball(&text) else {
-            panic!("{recipe:?}: dpkg-buildpackage failed\n{text}");
-        };
-        assert!(
-            !is_component_orig(&name),
-            "{recipe:?}: component orig {name} is not synthesized"
-        );
-        pack_main_orig(&source, &work.join(&name));
+    let post_build = vendored_post_build(recipe);
+    let mut key = BuildKey::new("group-upload");
+    key.tree(&source);
+    key.field("source-only", &[u8::from(source_only)]);
+    key.field("build-options", build_options.as_bytes());
+    key.field("dpkg-deb-wrapper", DPKG_DEB_NOCHECK_WRAPPER.as_bytes());
+    key.nodejs_stub(&source);
+    // The `post-build` hook rewrites the `.changes` and reads files next to
+    // it in `build-spec/` (a signing key), so that whole directory counts.
+    key.field("has-post-build", &[u8::from(post_build.is_some())]);
+    if let Some(hook) = &post_build {
+        key.tree(hook.parent().expect("hook lives in build-spec"));
+    }
+    build_once(key.finish(), work, || {
         let (ok, text) = dpkg_build_upload(&source, source_only, &build_options);
-        assert!(
-            ok,
-            "{recipe:?}: dpkg-buildpackage failed after orig {name}\n{text}"
-        );
-    }
-    let changes = find_changes(work);
-    if let Some(post_build) = vendored_post_build(recipe) {
-        run_post_build(&post_build, &changes);
-    }
-    changes
+        if !ok {
+            let Some(name) = missing_upstream_tarball(&text) else {
+                panic!("{recipe:?}: dpkg-buildpackage failed\n{text}");
+            };
+            assert!(
+                !is_component_orig(&name),
+                "{recipe:?}: component orig {name} is not synthesized"
+            );
+            pack_main_orig(&source, &work.join(&name));
+            let (ok, text) = dpkg_build_upload(&source, source_only, &build_options);
+            assert!(
+                ok,
+                "{recipe:?}: dpkg-buildpackage failed after orig {name}\n{text}"
+            );
+        }
+        if let Some(post_build) = &post_build {
+            run_post_build(post_build, &find_changes(work));
+        }
+        files_in(work)
+    });
+    find_changes(work)
+}
+
+/// The regular files directly in `dir`, sorted: a build's products.
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", dir.display()))
+        .map(|entry| entry.expect("directory entry").path())
+        .filter(|path| path.is_file())
+        .collect();
+    files.sort();
+    files
 }
 
 /// Build the recipe's Group, lint its `.changes` as lintian's runner does, and

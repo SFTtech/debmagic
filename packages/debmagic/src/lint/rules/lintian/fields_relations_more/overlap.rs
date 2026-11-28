@@ -143,26 +143,6 @@ fn multiarch_allows(depend: &Alternative, conflict: &Alternative) -> bool {
     true
 }
 
-/// First physical line of `field` in the source paragraph of `debian/control`.
-pub(super) fn source_field_line(text: &str, field: &str) -> Option<u32> {
-    for (index, raw) in text.split('\n').enumerate() {
-        let line = raw.trim_end_matches('\r');
-        if line.trim().is_empty() {
-            break;
-        }
-        if line.starts_with([' ', '\t']) || line.trim_start().starts_with('#') {
-            continue;
-        }
-        let Some((name, _)) = line.split_once(':') else {
-            continue;
-        };
-        if name.eq_ignore_ascii_case(field) {
-            return u32::try_from(index + 1).ok();
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

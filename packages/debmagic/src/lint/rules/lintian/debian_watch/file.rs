@@ -208,7 +208,7 @@ pub(super) fn watch_file_findings(input: &WatchInput) -> Vec<WatchFileFinding> {
     let contents = strip_final_backslash(&input.text);
     let lines = perl_lines(&contents);
     let mut standard = None;
-    for (index, line) in lines.iter().enumerate() {
+    for line in &lines {
         let Some(caps) = VERSION_ANY.captures(line) else {
             continue;
         };
@@ -221,8 +221,10 @@ pub(super) fn watch_file_findings(input: &WatchInput) -> Vec<WatchFileFinding> {
                 version = caps[1].to_string();
             }
         } else {
+            // Lintian's version scan never advances its position, so this
+            // hint points at line 1 wherever the version line is.
             findings.push(WatchFileFinding {
-                line: Some((index + 1) as u32),
+                line: Some(1),
                 hit: WatchFileHit::LineInvalid(line.trim_end().to_string()),
             });
         }

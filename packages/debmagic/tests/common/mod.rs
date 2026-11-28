@@ -217,12 +217,114 @@ pub struct ParityHint {
     pub extra: String,
 }
 
-fn strip_location_pointer(extra: &str) -> String {
+/// `extra` split into the text before a trailing ` [pointer]` and that pointer
+/// (without brackets). A lone `[pointer]` is text, not a split pointer.
+fn split_location_pointer(extra: &str) -> (&str, Option<&str>) {
     extra
         .rsplit_once(" [")
-        .and_then(|(before, pointer)| pointer.ends_with(']').then_some(before))
-        .unwrap_or(extra)
-        .to_string()
+        .and_then(|(before, pointer)| {
+            pointer
+                .strip_suffix(']')
+                .map(|pointer| (before, Some(pointer)))
+        })
+        .unwrap_or((extra, None))
+}
+
+/// Lines up the pointers of `actual` with `expected` before they are compared.
+///
+/// Pointers are compared: a Rule that points at the wrong file or line fails.
+/// Two kinds of expected hint are matched loosely:
+///
+/// - an expected hint with no trailing pointer, from a lintian release older than
+///   2.144 whose hints printed none, matches an actual hint whose text before
+///   its pointer is the same;
+/// - an expected pointer holding a placeholder the recipe uses for a value of the
+///   test host (`MULTIARCH` and `TRIPLET` for one path component, `LINE` for a
+///   line number) matches any such value.
+///
+/// A matched actual hint is rewritten to the expected text, so a remaining
+/// difference is a real one.
+fn align_pointers(actual: &mut [ParityHint], expected: &[ParityHint]) {
+    let mut unmatched: Vec<&ParityHint> = expected.iter().collect();
+    let mut loose = Vec::new();
+    for (index, hint) in actual.iter().enumerate() {
+        if let Some(at) = unmatched.iter().position(|candidate| *candidate == hint) {
+            unmatched.swap_remove(at);
+        } else {
+            loose.push(index);
+        }
+    }
+    for index in loose {
+        let hint = &actual[index];
+        let Some(at) = unmatched.iter().position(|candidate| {
+            candidate.tag == hint.tag && loosely_matches(&candidate.extra, &hint.extra)
+        }) else {
+            continue;
+        };
+        actual[index].extra = unmatched.swap_remove(at).extra.clone();
+    }
+}
+
+/// [`align_pointers`] for Group output, one processable type at a time.
+fn align_group_pointers(actual: &mut [(String, ParityHint)], expected: &[(String, ParityHint)]) {
+    let types: BTreeSet<String> = actual.iter().map(|(kind, _)| kind.clone()).collect();
+    for kind in types {
+        let wanted: Vec<ParityHint> = expected
+            .iter()
+            .filter(|(expected_kind, _)| *expected_kind == kind)
+            .map(|(_, hint)| hint.clone())
+            .collect();
+        let mut hints: Vec<ParityHint> = actual
+            .iter()
+            .filter(|(actual_kind, _)| *actual_kind == kind)
+            .map(|(_, hint)| hint.clone())
+            .collect();
+        align_pointers(&mut hints, &wanted);
+        let mut aligned = hints.into_iter();
+        for (actual_kind, hint) in actual.iter_mut() {
+            if *actual_kind == kind {
+                *hint = aligned.next().expect("one aligned hint per actual hint");
+            }
+        }
+    }
+}
+
+fn loosely_matches(expected: &str, actual: &str) -> bool {
+    let (expected_text, expected_pointer) = split_location_pointer(expected);
+    let (actual_text, actual_pointer) = split_location_pointer(actual);
+    if expected_text != actual_text {
+        return false;
+    }
+    match (expected_pointer, actual_pointer) {
+        (None, _) => true,
+        (Some(expected), Some(actual)) => pointer_matches_placeholders(expected, actual),
+        (Some(_), None) => false,
+    }
+}
+
+/// Whether `actual` equals the `expected` pointer once its placeholders
+/// (`MULTIARCH`, `TRIPLET`: one path component; `LINE`: a line number) are filled.
+fn pointer_matches_placeholders(expected: &str, actual: &str) -> bool {
+    const PLACEHOLDERS: [&str; 3] = ["MULTIARCH", "TRIPLET", "LINE"];
+    let Some((at, placeholder)) = PLACEHOLDERS
+        .iter()
+        .filter_map(|placeholder| expected.find(placeholder).map(|at| (at, *placeholder)))
+        .min()
+    else {
+        return expected == actual;
+    };
+    let (prefix, rest) = (&expected[..at], &expected[at + placeholder.len()..]);
+    let Some(tail) = actual.strip_prefix(prefix) else {
+        return false;
+    };
+    let filled = if placeholder == "LINE" {
+        tail.bytes().take_while(u8::is_ascii_digit).count()
+    } else {
+        tail.bytes()
+            .take_while(|&byte| byte != b'/' && byte != b':')
+            .count()
+    };
+    filled > 0 && pointer_matches_placeholders(rest, &tail[filled..])
 }
 
 pub fn parse_universal_hint_line(line: &str) -> Option<(String, ParityHint)> {
@@ -235,7 +337,7 @@ pub fn parse_universal_hint_line(line: &str) -> Option<(String, ParityHint)> {
     let processable_type = type_part.strip_suffix(')')?;
     let mut fields = rest.splitn(2, char::is_whitespace);
     let tag = fields.next().filter(|tag| !tag.is_empty())?;
-    let extra = undo_double_encoding(&strip_location_pointer(fields.next().unwrap_or("").trim()));
+    let extra = undo_double_encoding(fields.next().unwrap_or("").trim());
     Some((
         processable_type.to_string(),
         ParityHint {
@@ -291,7 +393,7 @@ fn parse_hint_line(line: &str, prefixes: &[&str]) -> Option<(String, ParityHint)
     let (tag, after_tag) = after.split_once(' ')?;
     let after_code = after_tag.strip_prefix('(')?;
     let (_code, extra) = after_code.split_once(')')?;
-    let extra = strip_location_pointer(extra.trim());
+    let extra = extra.trim().to_string();
     Some((
         processable_type.to_string(),
         ParityHint {
@@ -714,6 +816,7 @@ pub fn assert_source_tree_parity(recipe_rel: &str) {
     rewrite_current_policy_release_date(recipe_rel, &mut actual);
     rewrite_current_policy_version(recipe_rel, &mut actual);
     drop_hints_for_unvendorable_files(recipe_rel, &mut actual);
+    align_pointers(&mut actual, &expected);
     actual.sort();
 
     assert_eq!(
@@ -1758,6 +1861,7 @@ pub fn assert_binary_package_parity(recipe_rel: &str) {
     rewrite_incompatibility_statement(recipe_rel, &mut actual);
     rewrite_control_file_group(recipe_rel, &mut actual);
     rewrite_perl_core_version(recipe_rel, &mut actual);
+    align_pointers(&mut actual, &expected);
     actual.sort();
 
     assert_eq!(
@@ -2556,6 +2660,7 @@ pub fn assert_source_package_parity(recipe_rel: &str) {
     rewrite_current_policy_release_date(recipe_rel, &mut actual);
     rewrite_current_policy_version(recipe_rel, &mut actual);
     drop_hints_for_unvendorable_files(recipe_rel, &mut actual);
+    align_pointers(&mut actual, &expected);
     actual.sort();
 
     assert_eq!(
@@ -2575,7 +2680,10 @@ fn rewrite_incompatibility_statement(recipe_rel: &str, hints: &mut [ParityHint])
     for hint in hints {
         if hint.tag == "triplet-dir-and-architecture-mismatch" && hint.extra.starts_with("is for ")
         {
-            hint.extra = "INCOMPATIBILITY STATEMENT".to_string();
+            hint.extra = match split_location_pointer(&hint.extra).1 {
+                Some(pointer) => format!("INCOMPATIBILITY STATEMENT [{pointer}]"),
+                None => "INCOMPATIBILITY STATEMENT".to_string(),
+            };
         }
     }
 }
@@ -2723,7 +2831,7 @@ fn drop_hints_for_unvendorable_files(recipe_rel: &str, hints: &mut Vec<ParityHin
     hints.retain(|hint| {
         !(hint.tag == "missing-runtime-test-file"
             && matches!(
-                hint.extra.as_str(),
+                split_location_pointer(&hint.extra).0,
                 "debian/tests/fifo" | "debian/tests/lfifo"
             ))
     });
@@ -2736,7 +2844,7 @@ fn drop_hints_for_unvendorable_files(recipe_rel: &str, hints: &mut Vec<ParityHin
 /// `checks/cruft/cruft-python` carry the bare `tag path`, expectations from an
 /// older lintian that 2.144.0's code can no longer produce. The pointer form is
 /// the truth, so a bare path extra of exactly these Tags is compared as
-/// an empty extra with the path as Location (`[path]`, as [`strip_location_pointer`]
+/// an empty extra with the path as Location (`[path]`, as [`split_location_pointer`]
 /// leaves a lone pointer). Other Tags, which may carry bare paths for real, are
 /// not touched; the vendored hint files stay as lintian shipped them.
 /// The two flash Tags are `files/source-missing` `pointed_hint`s too, and their
@@ -3181,6 +3289,7 @@ pub fn assert_group_parity(recipe_rel: &str) {
         .filter(|(processable_type, hint)| applies_to_group(processable_type, &hint.tag, &tags))
         .collect();
     rewrite_architecture_in_group_names(recipe_rel, &mut actual);
+    align_group_pointers(&mut actual, &expected);
     actual.sort();
 
     assert_eq!(actual, expected, "Parity mismatch for {recipe_rel} (group)");

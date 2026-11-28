@@ -176,11 +176,11 @@ pub(crate) fn is_ascii_text(bytes: &[u8]) -> bool {
 }
 
 /// The first 64 KiB of a file: the window `file(1)` runs its text test on.
-const TEXT_WINDOW: usize = 64 * 1024;
+pub(crate) const TEXT_WINDOW: usize = 64 * 1024;
 
 /// The bytes of ASCII text in `file(1)`: printable ASCII, BEL, backspace, tab,
 /// line feed, vertical tab, form feed, carriage return, SUB, ESC and NEL.
-fn is_ascii_text_byte(byte: u8) -> bool {
+pub(crate) fn is_ascii_text_byte(byte: u8) -> bool {
     matches!(byte, 0x07..=0x0d | 0x1a | 0x1b | 0x20..=0x7e | 0x85)
 }
 

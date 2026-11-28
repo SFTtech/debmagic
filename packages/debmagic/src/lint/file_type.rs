@@ -1,3 +1,5 @@
+use super::content_type::{TEXT_WINDOW, is_ascii_text_byte};
+
 /// Parsed binary classification of an Entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileType {
@@ -12,13 +14,17 @@ pub enum FileType {
 }
 
 impl FileType {
-    /// ELF magic or DOS/PE `MZ` prefix — worth a full parse.
+    /// ELF magic, DOS/PE `MZ` prefix, or the `LZ` prefix of a file libmagic may
+    /// call an MS-DOS executable: worth a full read.
     pub fn peek_classifiable(magic: &[u8]) -> bool {
-        magic.starts_with(b"\x7fELF") || magic.starts_with(b"MZ")
+        magic.starts_with(b"\x7fELF") || magic.starts_with(b"MZ") || is_lz_dos_candidate(magic)
     }
 
     /// Classify bytes. Unrecognized, truncated, or non-ELF/PE/MZ is `None`.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if is_lz_dos_candidate(bytes) {
+            return is_lz_dos(bytes).then_some(Self::DosMz);
+        }
         if bytes.starts_with(b"\x7fELF") {
             return match goblin::Object::parse(bytes) {
                 Ok(goblin::Object::Elf(elf)) => Some(Self::from_elf(&elf)),
@@ -127,6 +133,23 @@ impl FileType {
     }
 }
 
+/// Whether `magic` starts with `LZ` and not with the lzip magic `LZIP`, which
+/// `file(1)` names first. Such a file is `MS-DOS executable (built-in)` when
+/// [`is_lz_dos`] holds.
+fn is_lz_dos_candidate(magic: &[u8]) -> bool {
+    magic.starts_with(b"LZ") && !magic.starts_with(b"LZIP")
+}
+
+/// libmagic's `LZ` test as `file(1)` 5.47 applies it: an `LZ` file whose first
+/// 64 KiB hold a byte that is not text is an MS-DOS executable. The bytes of text
+/// are the ones [`is_ascii_text_byte`] names and every byte from 0x80 up (ISO-8859
+/// and UTF-8 text), so a NUL, another control byte or DEL makes the file non-text.
+fn is_lz_dos(bytes: &[u8]) -> bool {
+    bytes[..bytes.len().min(TEXT_WINDOW)]
+        .iter()
+        .any(|&byte| byte < 0x80 && !is_ascii_text_byte(byte))
+}
+
 /// Read up to `buf.len()` bytes at `offset`; fewer only at end of file.
 fn read_at_most(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
     use std::os::unix::fs::FileExt;
@@ -174,6 +197,22 @@ mod tests {
         assert!(FileType::peek_classifiable(b"MZ"));
         assert!(!FileType::peek_classifiable(b"hi"));
         assert!(!FileType::peek_classifiable(&[]));
+    }
+
+    /// libmagic (`file(1)` 5.47) names a file that starts with `LZ` and holds a
+    /// non-text byte `MS-DOS executable (built-in)`, as the xz-utils test file
+    /// `bad-1-v1-magic-2.lz` is. Text stays text, and lzip (`LZIP`) keeps its own name.
+    #[test]
+    fn lz_prefixed_non_text_is_msdos() {
+        let xz_test_file = b"LZI-\x01\x0c\x00\x24\x19\x49\x98\x6f\x05\x15\x27\x27";
+        assert_eq!(FileType::from_bytes(xz_test_file), Some(FileType::DosMz));
+        assert_eq!(FileType::from_bytes(b"LZ\x00"), Some(FileType::DosMz));
+        assert!(FileType::peek_classifiable(b"LZI-"));
+        assert_eq!(FileType::from_bytes(b"LZ"), None);
+        assert_eq!(FileType::from_bytes(b"LZI-text\n"), None);
+        assert_eq!(FileType::from_bytes(b"LZI-\x80 extended"), None);
+        assert_eq!(FileType::from_bytes(b"LZIP\x01\x0c\x00\x24\x00"), None);
+        assert!(!FileType::peek_classifiable(b"LZIP"));
     }
 
     #[test]

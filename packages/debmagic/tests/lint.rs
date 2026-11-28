@@ -463,7 +463,7 @@ fn parse_parity_hint_and_diagnostic_lines() {
             "source".to_string(),
             ParityHint {
                 tag: "required-field".to_string(),
-                extra: "(in section for source) Standards-Version".to_string(),
+                extra: "(in section for source) Standards-Version [debian/control:1]".to_string(),
             }
         ))
     );
@@ -477,7 +477,7 @@ fn parse_parity_hint_and_diagnostic_lines() {
             "source".to_string(),
             ParityHint {
                 tag: "required-field".to_string(),
-                extra: "(in section for source) Standards-Version".to_string(),
+                extra: "(in section for source) Standards-Version [debian/control]".to_string(),
             }
         ))
     );
@@ -490,7 +490,7 @@ fn parse_overridden_line_is_separate_from_diagnostic_lines() {
         "source".to_string(),
         ParityHint {
             tag: "required-field".to_string(),
-            extra: "(in section for source) Standards-Version".to_string(),
+            extra: "(in section for source) Standards-Version [debian/control]".to_string(),
         },
     ));
     assert_eq!(parse_overridden_line(line), expected);

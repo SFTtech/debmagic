@@ -126,36 +126,10 @@ impl Parsed {
 
 /// Every paragraph of a Deb822 text, with the parser's errors.
 ///
-/// dpkg and lintian read only a `#` in column 0 as a comment; an indented `#`
-/// is continuation text (a Description line such as `  # is now:`).
-/// `deb822-lossless` lexes it as a comment, so a text with one fails to
-/// parse. When the plain parse has errors, this retries with those lines
-/// marked (see [`mark_indented_hashes`]) and keeps that result only when it
-/// parses cleanly. Otherwise the plain parse's errors are returned.
+/// As in dpkg and lintian, only a `#` in column 0 is a comment; an indented
+/// `#` is continuation text (a Description line such as `  # is now:`). That
+/// needs `deb822-lossless` 0.5.21 or newer.
 pub fn parse(text: &str) -> Parsed {
-    let plain = parse_lossless(text);
-    if plain.errors.is_empty() || text.contains(HASH_MARK) {
-        return plain;
-    }
-    let Some(marked) = mark_indented_hashes(text) else {
-        return plain;
-    };
-    let retry = parse_lossless(&marked);
-    if !retry.errors.is_empty() {
-        return plain;
-    }
-    Parsed {
-        paragraphs: restore_hashes(retry.paragraphs),
-        errors: Vec::new(),
-    }
-}
-
-/// A private-use character standing in for the `#` of an indented
-/// continuation line while `deb822-lossless` parses the text. Never a `#`
-/// in the text itself: a text that already has it is not marked.
-const HASH_MARK: char = '\u{E000}';
-
-fn parse_lossless(text: &str) -> Parsed {
     let parse = Deb822::parse(text);
     let errors = parse.errors().to_vec();
     let paragraphs = parse
@@ -164,43 +138,6 @@ fn parse_lossless(text: &str) -> Parsed {
         .map(|paragraph| Paragraph::from_lossless(&paragraph))
         .collect();
     Parsed { paragraphs, errors }
-}
-
-/// `text` with the `#` of every indented line that starts with one replaced
-/// by [`HASH_MARK`]. Line count and columns are unchanged. `None` when no line
-/// is such a line.
-fn mark_indented_hashes(text: &str) -> Option<String> {
-    let mut marked = false;
-    let mut out = String::with_capacity(text.len());
-    for line in text.split_inclusive('\n') {
-        let body = line.trim_start_matches([' ', '\t']);
-        let indent = line.len() - body.len();
-        if indent > 0 && body.starts_with('#') {
-            out.push_str(&line[..indent]);
-            out.push(HASH_MARK);
-            out.push_str(&body[1..]);
-            marked = true;
-        } else {
-            out.push_str(line);
-        }
-    }
-    marked.then_some(out)
-}
-
-/// Turns [`HASH_MARK`] back into `#` in every field value and in the text as
-/// written.
-fn restore_hashes(paragraphs: Vec<Paragraph>) -> Vec<Paragraph> {
-    let restore = |text: String| text.replace(HASH_MARK, "#");
-    paragraphs
-        .into_iter()
-        .map(|mut paragraph| {
-            for field in &mut paragraph.fields {
-                field.value = restore(std::mem::take(&mut field.value));
-                field.untrimmed = field.untrimmed.take().map(restore);
-            }
-            paragraph
-        })
-        .collect()
 }
 
 fn located_field(entry: Entry) -> Option<Field> {

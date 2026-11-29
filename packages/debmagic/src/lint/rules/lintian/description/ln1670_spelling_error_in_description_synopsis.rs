@@ -13,10 +13,12 @@ declare_rule! {
     /// lintian's spelling lists.
     ///
     /// Lintian's `fields/description` Check runs `check_spelling` on the
-    /// synopsis with the group's spelling exceptions, without the duplicate
-    /// word check. Each misspelled word is reported once with extra
-    /// `<word> <correction>`, capitalization following the word. Location is
-    /// empty. Udebs are checked too. The capitalization of the synopsis is
+    /// synopsis with the group's spelling exceptions, and with its duplicate
+    /// word check, which is on by default there. Each misspelled word is
+    /// reported once with extra `<word> <correction>`, capitalization
+    /// following the word; a repeated word is reported as
+    /// `<word> <word> (duplicate word) <word>`. Location is empty. Udebs are
+    /// checked too. The capitalization of the synopsis is
     /// `capitalization-error-in-description-synopsis`, not this Tag.
     SpellingErrorInDescriptionSynopsis,
     code = "LN1670",
@@ -34,7 +36,7 @@ impl BinaryPackageRule for SpellingErrorInDescriptionSynopsis {
             return;
         }
         let exceptions = group_exceptions(ctx);
-        for (found, correction) in check_spelling(&description.synopsis, &exceptions, false) {
+        for (found, correction) in check_spelling(&description.synopsis, &exceptions, true) {
             ctx.diagnostic(
                 Diagnostic::warn(format!("{found} {correction}")).with_severity(Severity::Info),
             );
@@ -59,11 +61,11 @@ mod tests {
             synopsis("development tools\n Tools for the job."),
             // The extended description is not part of this Tag.
             synopsis("tools\n A developement tool."),
-            // A repeated word is not reported in the synopsis.
-            synopsis("tools tools\n A tool."),
         ];
         let fail = vec![
             synopsis("developement development\n A tool."),
+            // A repeated word is reported in the synopsis too.
+            synopsis("tools tools\n A tool."),
             synopsis("developement tools\n A tool.").udeb(),
         ];
         BinaryPackageTester::new(SpellingErrorInDescriptionSynopsis, pass, fail)

@@ -4,7 +4,7 @@ use crate::lint::diagnostic::Diagnostic;
 use crate::lint::rule::{BinaryPackageRule, Severity};
 
 use super::description_field::description;
-use crate::lint::spelling::{Exceptions, check_spelling};
+use crate::lint::spelling::{check_spelling, group_exceptions};
 
 pub struct SpellingErrorInDescription;
 
@@ -20,11 +20,11 @@ declare_rule! {
     /// word is reported once with extra `<word> <word> (duplicate word)
     /// <word>`, unless it is quoted, ends a sentence, or is written as
     /// `word (word` or `word) word`. Multi-word phrases are reported once
-    /// each, with extra `"<phrase>" "<correction>"`. Location is empty.
-    /// Udebs are checked too.
-    /// Difference from lintian: the spelling exceptions of the lintian group
-    /// are not applied, as a Description has no group. The synopsis is
-    /// `spelling-error-in-description-synopsis`, not checked here.
+    /// each, with extra `"<phrase>" "<correction>"`. The group's spelling
+    /// exceptions (package names and their dash-separated pieces, and the
+    /// maintainer names) are not reported. Location is empty. Udebs are
+    /// checked too. The synopsis is `spelling-error-in-description-synopsis`,
+    /// not checked here.
     SpellingErrorInDescription,
     code = "LN1362",
     tag = "spelling-error-in-description",
@@ -38,7 +38,8 @@ impl BinaryPackageRule for SpellingErrorInDescription {
             return;
         };
         let extended = description.lines.join("\n");
-        for (found, correction) in check_spelling(&extended, &Exceptions::new(), true) {
+        let exceptions = group_exceptions(ctx);
+        for (found, correction) in check_spelling(&extended, &exceptions, true) {
             ctx.diagnostic(
                 Diagnostic::warn(format!("{found} {correction}")).with_severity(Severity::Info),
             );

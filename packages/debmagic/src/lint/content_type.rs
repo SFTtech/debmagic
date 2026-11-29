@@ -115,6 +115,11 @@ pub(crate) enum TextKind {
 /// A single byte is `very short file (no magic)` and an empty file is
 /// `empty`, so neither is text.
 pub(crate) fn text_kind(bytes: &[u8]) -> Option<TextKind> {
+    // Before the trailing NUL bytes go: the MIFF search is for binary content,
+    // and a MIFF header followed only by its NUL padding is binary.
+    if is_miff(bytes) {
+        return None;
+    }
     // `file(1)` drops trailing NUL bytes before it looks at the text.
     let end = bytes
         .iter()
@@ -272,9 +277,100 @@ fn is_other_magic(bytes: &[u8]) -> bool {
         || bytes.starts_with(b"PMEMPOOLSET")
         || bytes.starts_with(b"[Flatpak Ref]")
         || bytes.starts_with(b"#\n# Automatically generated make config")
+        || is_fits(bytes)
+        || is_svg_by_magic(bytes)
         || is_key_or_armor(bytes)
         || is_ini_config(bytes)
         || is_json(bytes)
+}
+
+/// Whether `file(1)` 5.47 names `bytes` `FITS image`: `SIMPLE  =` at offset 0
+/// and two spaces at offset 89, where the second card's value indicator is
+/// (`0 string SIMPLE\ \ =`, then `>89 ubeshort =0x2020`).
+fn is_fits(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"SIMPLE  =") && bytes.get(89..91) == Some(b"  ")
+}
+
+/// Whether `file(1)` 5.47 names `bytes` `MIFF image data`: `id=imagemagick`
+/// (case-insensitive) within the first 256 bytes, followed by a byte whose
+/// `& 0xD5` is zero (white space). Its search has the `/b` flag, so it applies
+/// to binary content only: a text MIFF header is `ASCII text`.
+fn is_miff(bytes: &[u8]) -> bool {
+    const MAGIC: &[u8] = b"id=imagemagick";
+    if !is_binary_content(bytes) {
+        return false;
+    }
+    (0..bytes.len().min(256)).any(|start| {
+        bytes
+            .get(start..start + MAGIC.len())
+            .is_some_and(|word| word.eq_ignore_ascii_case(MAGIC))
+            && bytes
+                .get(start + MAGIC.len())
+                .is_some_and(|&byte| byte & 0xD5 == 0)
+    })
+}
+
+/// Whether the content is not text to `file(1)`: an ASCII control that is not
+/// text (NUL included), or bytes that are not UTF-8.
+fn is_binary_content(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .any(|&byte| byte < 0x80 && !is_ascii_text_byte(byte))
+        || std::str::from_utf8(bytes).is_err()
+}
+
+/// Whether `file(1)` 5.47 names `bytes` an SVG by its magic: `<svg` at the
+/// start; an XML declaration `<?xml version=` with a version number at offset
+/// 14, and `<svg` searched from offset 19 within 4096 bytes; or `<!doctype svg`
+/// (case-insensitive, any white space) within the first 4096 bytes.
+fn is_svg_by_magic(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"<svg") {
+        return true;
+    }
+    if bytes.starts_with(b"<?xml version=") && has_version_number_at_14(bytes) {
+        let end = bytes.len().min(19 + 4096);
+        if bytes
+            .get(19..end)
+            .is_some_and(|rest| rest.windows(4).any(|w| w == b"<svg"))
+        {
+            return true;
+        }
+    }
+    let window = &bytes[..bytes.len().min(4096)];
+    doctype_svg(window)
+}
+
+/// Whether `file(1)`'s regex `['"\ \t]*[0-9.]+['"\ \t]*` matches at offset 14.
+fn has_version_number_at_14(bytes: &[u8]) -> bool {
+    let rest = &bytes[14..];
+    let after_quotes = rest
+        .iter()
+        .position(|&byte| !matches!(byte, b'\'' | b'"' | b' ' | b'\t'))
+        .unwrap_or(rest.len());
+    rest.get(after_quotes)
+        .is_some_and(|&byte| byte.is_ascii_digit() || byte == b'.')
+}
+
+/// Whether `<!doctype` (case-insensitive), at least one white space, and `svg`
+/// (case-insensitive) occur in `window`.
+fn doctype_svg(window: &[u8]) -> bool {
+    const DOCTYPE: &[u8] = b"<!doctype";
+    (0..window.len()).any(|start| {
+        window
+            .get(start..start + DOCTYPE.len())
+            .is_some_and(|word| word.eq_ignore_ascii_case(DOCTYPE))
+            && {
+                let after = &window[start + DOCTYPE.len()..];
+                let spaces = after
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_whitespace())
+                    .count();
+                spaces > 0
+                    && after
+                        .get(spaces..spaces + 3)
+                        .is_some_and(|word| word.eq_ignore_ascii_case(b"svg"))
+            }
+    })
 }
 
 /// Whether `file(1)` 5.47 names `bytes` `Git commit <hex>`: a `commit ` at the

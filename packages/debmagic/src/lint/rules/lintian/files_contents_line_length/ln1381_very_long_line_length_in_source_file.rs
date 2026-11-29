@@ -393,6 +393,45 @@ mod tests {
         SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
     }
 
+    /// `file(1)` 5.47 magics by offset and search: FITS (`SIMPLE  =`, and two
+    /// spaces at offset 89), MIFF (`id=imagemagick` within 256 bytes, applied
+    /// to binary content only), and SVG (`<svg`, or `<!doctype svg` within 4 KiB).
+    #[test]
+    fn file_magics_by_offset_and_search() {
+        let long = "x".repeat(600);
+        let mut fits_header = String::from("SIMPLE  =");
+        fits_header.push_str(&" ".repeat(80 - fits_header.len()));
+        fits_header.push_str("BITPIX  =                    8");
+        let pass = vec![
+            with_control(vec![file("t/a.fits", format!("{fits_header}\n{long}\n"))]),
+            with_control(vec![raw(
+                "doc/a.miff",
+                [
+                    b"id=ImageMagick  version=1.0\n\0\0\0".as_slice(),
+                    long.as_bytes(),
+                ]
+                .concat(),
+            )]),
+            with_control(vec![file("doc/a.svg", format!("<svg>{long}\n"))]),
+            with_control(vec![file(
+                "doc/b.svg",
+                format!("<!DOCTYPE   svg>\n{long}\n"),
+            )]),
+        ];
+        let fail = vec![
+            with_control(vec![file("t/b.fits", format!("SIMPLE  =   T{long}\n"))]),
+            with_control(vec![file(
+                "doc/b.miff",
+                format!("id=ImageMagick  version=1.0\n{long}\n"),
+            )]),
+            with_control(vec![file(
+                "doc/c.html",
+                format!("<!doctype html>\n{long}\n"),
+            )]),
+        ];
+        SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
+    }
+
     /// `file(1)` 5.47 names a Hewlett-Packard Graphics Language file by its
     /// `SPECT` start and a `BEGIN_DATA` line with a number, so lintian skips it
     /// (Argyll's `*.sp` profiles). `SPECT` with `DESCRIPTOR` alone is text.

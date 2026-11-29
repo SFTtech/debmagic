@@ -17,8 +17,9 @@ declare_rule! {
     /// id. Each signature by another key is one extra signature. Extra is
     /// `has <n> extra signature(s) for keyid <KEYID>`, with the key id as 16
     /// upper-case hex digits; the Location is the key file. Signatures that name
-    /// no issuer are not counted, and a key without a version 4 key id is
-    /// skipped. Info and not selected by default, as in lintian.
+    /// no issuer are not counted, and a key with no key id (not version 4, nor
+    /// an RSA version 2 or 3 key) is skipped. Info and not selected by default,
+    /// as in lintian.
     ///
     /// The signature packets are read by `lint::openpgp`, not by gpg.
     PublicUpstreamKeyNotMinimal,

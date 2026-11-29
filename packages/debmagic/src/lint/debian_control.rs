@@ -235,16 +235,14 @@ fn is_installable_package_name(name: &str) -> bool {
 /// a failed parse.
 fn whitespace_only_lines_as_blank(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
-    let mut in_paragraph = false;
     for line in text.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
         let ending = &line[body.len()..];
-        if in_paragraph && !body.is_empty() && body.chars().all(|ch| ch == ' ' || ch == '\t') {
+        if body.chars().all(|ch| ch == ' ' || ch == '\t') {
             out.push_str(ending);
         } else {
             out.push_str(line);
         }
-        in_paragraph = !body.is_empty() && !body.chars().all(|ch| ch == ' ' || ch == '\t');
     }
     out
 }
@@ -347,6 +345,30 @@ Description: runtime\n runtime.\n";
         assert_eq!(parsed.installables().len(), 2);
         assert_eq!(parsed.installables()[0].name(), "libcddb2-dev");
         assert_eq!(parsed.installables()[1].name(), "libcddb2");
+    }
+
+    #[test]
+    fn whitespace_only_line_after_blank_line_ends_stanza_like_lintian() {
+        // prrte's debian/control has a blank line and then a line holding one
+        // space before the next stanza. lintian treats both as blank lines.
+        let text = "Source: prrte\n\
+Build-Depends: debhelper-compat (= 14)\n\
+\n\
+Package: libprrte-dev\n\
+Architecture: any\n\
+Description: development files\n headers.\n\
+\n\
+\x20\n\
+Package: libprrte5\n\
+Architecture: any\n\
+Description: runtime\n runtime.\n";
+        let parsed = DebianControl::parse(text).expect("blank line then whitespace line parses");
+        assert_eq!(
+            parsed.source().get("Build-Depends"),
+            Some("debhelper-compat (= 14)")
+        );
+        assert_eq!(parsed.installables().len(), 2);
+        assert_eq!(parsed.installables()[1].name(), "libprrte5");
     }
 
     #[test]

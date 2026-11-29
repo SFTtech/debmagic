@@ -116,6 +116,23 @@ mod tests {
         format!("var a = '{}';\n", "x".repeat(600))
     }
 
+    /// lintian's `$JS_SUFFIX` and `$HTML_SUFFIX` are `qr//` objects without the
+    /// `i` flag, so `/$HTML_SUFFIX/i` still matches case-sensitively: an upper
+    /// case `.HTM` or `.JS` with a very long line is not checked for a source.
+    /// The lower-case neighbours are.
+    #[test]
+    fn suffixes_are_matched_case_sensitively() {
+        let pass = vec![
+            tree(vec![("tests/WARNING.HTM", TestFile::new(long_line()))]),
+            tree(vec![("lib/MIN.JS", TestFile::new(long_line()))]),
+        ];
+        let fail = vec![
+            tree(vec![("tests/warning.htm", TestFile::new(long_line()))]),
+            tree(vec![("lib/min.js", TestFile::new(long_line()))]),
+        ];
+        SourceTreeTester::new(SourceIsMissing, pass, fail).test();
+    }
+
     #[test]
     fn test() {
         let pass = vec![

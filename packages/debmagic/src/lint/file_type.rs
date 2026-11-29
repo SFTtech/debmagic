@@ -35,6 +35,11 @@ impl FileType {
             };
         }
         if bytes.starts_with(b"MZ") {
+            // The ARM64 kernel magic comes before the PE header that an EFI stub
+            // carries at `e_lfanew`, as `file(1)` checks it first.
+            if is_arm64_kernel_image(bytes) {
+                return None;
+            }
             return match goblin::Object::parse(bytes) {
                 Ok(goblin::Object::PE(pe)) => Some(if pe.is_64 { Self::Pe64 } else { Self::Pe32 }),
                 _ => Some(Self::DosMz),
@@ -146,6 +151,13 @@ impl FileType {
     pub fn is_windows_binary(self) -> bool {
         matches!(self, Self::Pe32 | Self::Pe64 | Self::DosMz)
     }
+}
+
+/// Whether `bytes` is a Linux ARM64 kernel `Image`: an MZ stub with the
+/// `ARM\x64` magic at offset 56. `file(1)` names it by that magic, so it is not
+/// an MS-DOS executable.
+fn is_arm64_kernel_image(bytes: &[u8]) -> bool {
+    bytes.get(0x38..0x3c) == Some(b"ARMd")
 }
 
 /// Whether `magic` starts with `LZ` and not with the lzip magic `LZIP`, which
@@ -268,6 +280,17 @@ mod tests {
     #[test]
     fn mz_without_pe_is_dos_mz() {
         assert_eq!(FileType::from_bytes(b"MZ\0\0not pe"), Some(FileType::DosMz));
+    }
+
+    /// A Linux ARM64 kernel `Image` starts with an MZ stub and carries the
+    /// `ARM\x64` magic at offset 56. `file(1)` names it `Linux kernel ARM64 boot
+    /// executable Image`, not MS-DOS, so it is no Windows binary.
+    #[test]
+    fn arm64_kernel_image_is_not_dos_mz() {
+        let mut image = b"MZ\0\0".to_vec();
+        image.resize(0x38, 0);
+        image.extend_from_slice(b"ARMd");
+        assert_eq!(FileType::from_bytes(&image), None);
     }
 
     #[test]

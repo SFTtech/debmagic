@@ -39,10 +39,12 @@ pub(super) fn visited_files(files: &FileTree) -> impl Iterator<Item = &Entry> {
         })
 }
 
-static JS_SUFFIX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\.js$").expect("valid regex"));
+/// lintian's `$JS_SUFFIX` and `$HTML_SUFFIX` are `qr//` objects without the `i`
+/// flag. Matched as `/$JS_SUFFIX/i`, the object keeps its own flags, so the
+/// match is case-sensitive: `0_WARNING.HTM` and `FOO.JS` are not checked.
+static JS_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.js$").expect("valid regex"));
 static HTML_SUFFIX: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\.(?:x?html?\d?|xht)$").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"\.(?:x?html?\d?|xht)$").expect("valid regex"));
 /// A name that says the script is minified, packed or otherwise built.
 static PREBUILT_JS_NAME: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)[-._](?:compiled|compressed|lite|min|pack(?:ed)?|prod|umd|yc)\.js$")
@@ -90,20 +92,23 @@ pub(super) fn is_python_byte_code(prefix: &[u8]) -> bool {
 }
 
 /// Whether `file(1)` says `ELF` for the file: its File type, or else the ELF
-/// magic with a 32 or 64 bit class and an LSB or MSB encoding. `file(1)` keeps
-/// the `ELF` description when the section headers are corrupt, where debmagic's
-/// File type (a full parse) is absent; patchelf's `tests/invalid-elf` files are
-/// such. lintian matches `ELF` anywhere in the description, which for a unified
-/// diff also quotes its first three lines (see [`describes_elf_as_diff`]).
+/// magic. `file(1)` keeps the `ELF` description when the section headers are
+/// corrupt, where debmagic's File type (a full parse) is absent; patchelf's
+/// `tests/invalid-elf` files are such. It also says `ELF` for the magic with an
+/// invalid class or byte order (`ELF invalid class`, `ELF 32-bit invalid byte
+/// order`) and for the magic alone (`ELF`). lintian matches `ELF` anywhere in
+/// the description, which for a unified diff also quotes its first three lines
+/// (see [`describes_elf_as_diff`]).
 pub(super) fn is_elf(files: &FileTree, entry: &Entry) -> bool {
     matches!(entry.file_type(), Some(FileType::Elf { .. }))
         || is_elf_magic(&prefix(files, entry))
         || describes_elf_as_diff(files, entry)
 }
 
-/// The ELF magic, a class (1 or 2) and a data encoding (1 or 2).
+/// The ELF magic `\x7fELF` at the start, whatever the class and encoding bytes
+/// are: `file(1)` 5.47 describes each such file with `ELF` in its description.
 fn is_elf_magic(prefix: &[u8]) -> bool {
-    matches!(prefix, [0x7f, b'E', b'L', b'F', 1 | 2, 1 | 2, ..])
+    prefix.starts_with(b"\x7fELF")
 }
 
 /// Whether lintian's `\bELF\b`, matched against `file(1)`'s description, finds

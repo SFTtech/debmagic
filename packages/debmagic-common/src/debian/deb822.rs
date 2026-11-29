@@ -155,7 +155,18 @@ impl Parsed {
 /// marked (see [`parse_tree`]) and keeps that result only when it parses
 /// cleanly. Otherwise the plain parse's errors are returned.
 pub fn parse(text: &str) -> Parsed {
-    let attempt = attempt(text);
+    parse_with(text, Deb822::parse)
+}
+
+/// [`parse`] with its plain parse supplied by `first`. Callers pass
+/// `Deb822::parse`; the tests pass a parse with errors, which takes the retry
+/// whatever `deb822-lossless` version is locked (0.5.21 accepts the indented
+/// `#` lines the retry handles, so the retry is otherwise never reached).
+pub fn parse_with(
+    text: &str,
+    first: impl FnOnce(&str) -> deb822_lossless::Parse<Deb822>,
+) -> Parsed {
+    let attempt = attempt(text, first);
     let paragraphs: Vec<Paragraph> = attempt
         .tree
         .paragraphs()
@@ -183,7 +194,15 @@ pub fn parse(text: &str) -> Parsed {
 /// 0.5.21 no input tried so far reaches the retry's success, so only the
 /// 0.5.20 build takes that path in practice.
 pub fn parse_tree(text: &str) -> Result<Deb822, ParseError> {
-    let attempt = attempt(text);
+    parse_tree_with(text, Deb822::parse)
+}
+
+/// [`parse_tree`] with its plain parse supplied by `first`, as [`parse_with`].
+pub fn parse_tree_with(
+    text: &str,
+    first: impl FnOnce(&str) -> deb822_lossless::Parse<Deb822>,
+) -> Result<Deb822, ParseError> {
+    let attempt = attempt(text, first);
     if attempt.errors.is_empty() {
         Ok(attempt.tree)
     } else {
@@ -210,8 +229,8 @@ struct Attempt {
     marked: bool,
 }
 
-fn attempt(text: &str) -> Attempt {
-    let plain = Deb822::parse(text);
+fn attempt(text: &str, first: impl FnOnce(&str) -> deb822_lossless::Parse<Deb822>) -> Attempt {
+    let plain = first(text);
     if plain.errors().is_empty() || text.contains(HASH_MARK) {
         return plain_attempt(plain);
     }
@@ -398,6 +417,35 @@ Description: set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayr
                 .0,
             parse("Source: x\n  # ok\nnot a field\n").errors
         );
+    }
+
+    /// A plain parse that fails whatever the text, so the retry runs on any
+    /// `deb822-lossless` version.
+    fn failing_first(_: &str) -> deb822_lossless::Parse<Deb822> {
+        Deb822::parse("Source: x\n  # ok\nnot a field\n")
+    }
+
+    #[test]
+    fn forced_first_failure_takes_the_retry() {
+        let text = "Source: example\nChanges:\n example (1.0-1) unstable; urgency=medium\n .\n   # not a comment\nFiles:\n 0123 1 misc optional example_1.0.dsc\n";
+        let parsed = parse_with(text, failing_first);
+        assert_eq!(parsed, parse(text));
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        let [source] = parsed.paragraphs.as_slice() else {
+            panic!("one paragraph expected");
+        };
+        assert!(
+            source.get("Changes").is_some_and(
+                |value| value.contains("# not a comment") && !value.contains('\u{E000}')
+            )
+        );
+
+        // The tree keeps the markers (so it differs from the text) and
+        // restoring them gives the text back.
+        let tree = parse_tree_with(text, failing_first).expect("retried tree");
+        assert_ne!(tree.to_string(), text);
+        assert_eq!(restore_indented_hashes(&tree.to_string()), text);
+        assert!(parse_tree_with("Source: x\n  # ok\nnot a field\n", failing_first).is_err());
     }
 
     #[test]

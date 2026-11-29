@@ -158,11 +158,23 @@ impl ElfFacts {
             errors.push(format!("In ELF header: {message}"));
             errors.push("In ELF header: Section headers are not available!".to_string());
         }
+        if let Some(message) = program_table_error(bytes, &header) {
+            errors.push(format!("In ELF header: {message}"));
+        }
         if program_headers
             .iter()
             .any(|program_header| interpreter_is_unreadable(bytes, program_header))
         {
             errors.push("In program headers: Unable to find program interpreter name".to_string());
+        }
+        if program_headers
+            .iter()
+            .any(|program_header| dynamic_runs_past_file(bytes, program_header))
+        {
+            errors.push(
+                "In program headers: the dynamic segment offset + size exceeds the size of the file"
+                    .to_string(),
+            );
         }
 
         let (section_names, section_sizes) = sections(whole.as_ref());
@@ -184,8 +196,12 @@ impl ElfFacts {
                 .map(|stack| stack.p_flags),
             textrel: false,
             bind_now: false,
+            // readelf finds no dynamic section when the segment is empty, or when
+            // it runs past the end of the file (it then reports the error above).
             bad_dynamic_table: program_headers.iter().any(|program_header| {
-                program_header.p_type == program_header::PT_DYNAMIC && program_header.p_filesz == 0
+                program_header.p_type == program_header::PT_DYNAMIC
+                    && (program_header.p_filesz == 0
+                        || dynamic_runs_past_file(bytes, program_header))
             }),
             symbols: dynamic_symbols(whole.as_ref()),
             needed: Vec::new(),
@@ -447,6 +463,38 @@ fn section_table_error(
 /// A `PT_INTERP` segment that `readelf` cannot name the interpreter of: its
 /// `p_filesz` is zero (a split-off debug file keeps the header with no
 /// contents), or its bytes are not in the file.
+/// The `readelf` message for a Program header table that runs past the end of
+/// the file, `None` when the table is absent or fits. The table is `e_phnum`
+/// entries of `e_phentsize` bytes at `e_phoff`.
+fn program_table_error(bytes: &[u8], header: &header::Header) -> Option<String> {
+    if header.e_phnum == 0 {
+        return None;
+    }
+    let size = usize::from(header.e_phnum).checked_mul(usize::from(header.e_phentsize))?;
+    let end = usize::try_from(header.e_phoff).ok()?.checked_add(size)?;
+    (end > bytes.len()).then(|| {
+        format!(
+            "Too many program headers - {:#x} - the file is not that big",
+            header.e_phnum
+        )
+    })
+}
+
+/// Whether a `PT_DYNAMIC` segment with contents runs past the end of the file:
+/// `readelf`'s "the dynamic segment offset + size exceeds the size of the file",
+/// after which it shows no dynamic section.
+fn dynamic_runs_past_file(bytes: &[u8], segment: &ProgramHeader) -> bool {
+    if segment.p_type != program_header::PT_DYNAMIC || segment.p_filesz == 0 {
+        return false;
+    }
+    let in_file = usize::try_from(segment.p_offset)
+        .ok()
+        .zip(usize::try_from(segment.p_filesz).ok())
+        .and_then(|(offset, size)| offset.checked_add(size))
+        .is_some_and(|end| end <= bytes.len());
+    !in_file
+}
+
 fn interpreter_is_unreadable(bytes: &[u8], interp: &ProgramHeader) -> bool {
     if interp.p_type != program_header::PT_INTERP {
         return false;
@@ -1327,6 +1375,45 @@ pub(crate) fn set_section_info(elf: &mut [u8], index: usize, info: u32) {
 
 #[cfg(test)]
 mod tests {
+
+    /// Sets `p_filesz` of the `PT_DYNAMIC` program header of a 64-bit little-endian object.
+    fn set_dynamic_filesz(bytes: &mut [u8], size: u64) {
+        let phoff = usize::try_from(u64::from_le_bytes(bytes[32..40].try_into().unwrap())).unwrap();
+        let phnum = usize::from(u16::from_le_bytes(bytes[56..58].try_into().unwrap()));
+        for index in 0..phnum {
+            let entry = phoff + index * 56;
+            if u32::from_le_bytes(bytes[entry..entry + 4].try_into().unwrap()) == 2 {
+                bytes[entry + 32..entry + 40].copy_from_slice(&size.to_le_bytes());
+                return;
+            }
+        }
+        panic!("no PT_DYNAMIC program header");
+    }
+
+    #[test]
+    fn program_header_table_past_the_end_of_the_file_is_an_error() {
+        let mut bytes = TestElf::executable().build();
+        // e_phnum (at offset 56) claims more program headers than the file holds.
+        bytes[56..58].copy_from_slice(&8u16.to_le_bytes());
+        let facts = ElfFacts::from_bytes(&bytes).expect("an ELF object");
+        assert_eq!(
+            facts.errors(),
+            ["In ELF header: Too many program headers - 0x8 - the file is not that big"]
+        );
+    }
+
+    #[test]
+    fn dynamic_segment_past_the_end_of_the_file_is_an_error_and_a_bad_table() {
+        let mut bytes = TestElf::shared_object().needed("libc.so.6").build();
+        let past_the_end = u64::try_from(bytes.len()).unwrap() + 64;
+        set_dynamic_filesz(&mut bytes, past_the_end);
+        let facts = ElfFacts::from_bytes(&bytes).expect("an ELF object");
+        assert!(facts.has_bad_dynamic_table());
+        assert_eq!(
+            facts.errors(),
+            ["In program headers: the dynamic segment offset + size exceeds the size of the file"]
+        );
+    }
     use super::*;
     use crate::lint::file_type::FileType;
 

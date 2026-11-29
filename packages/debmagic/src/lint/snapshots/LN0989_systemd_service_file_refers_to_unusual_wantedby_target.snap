@@ -1,6 +1,7 @@
 ---
 source: packages/debmagic/src/lint/tester.rs
 ---
+W: example (binary): systemd-service-file-refers-to-unusual-wantedby-target (LN0989) initrd.target [usr/lib/systemd/system/dracut-initqueue.service]
 W: example (binary): systemd-service-file-refers-to-unusual-wantedby-target (LN0989) unusual.target [usr/lib/systemd/system/odd.service]
 W: example (binary): systemd-service-file-refers-to-unusual-wantedby-target (LN0989) unusual.target [etc/systemd/system/odd.service]
 W: example (binary): systemd-service-file-refers-to-unusual-wantedby-target (LN0989) unusual.target [usr/lib/systemd/system/mixed.service]

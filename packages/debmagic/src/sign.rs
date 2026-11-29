@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use deb822_lossless::Paragraph;
-use debian_control::pgp;
+use debmagic_common::debian::deb822;
 use serde::{Deserialize, Serialize};
 
 use crate::config::SignConfig;
@@ -587,20 +587,16 @@ pub fn sign(input: SignIntent) -> anyhow::Result<()> {
 
 /// Is the file already clearsigned?
 fn is_signed(path: &Path) -> anyhow::Result<bool> {
-    let first = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_string();
-    Ok(first == "-----BEGIN PGP SIGNED MESSAGE-----")
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    Ok(deb822::is_signed(&content))
 }
 
 /// Strip an existing clearsign armor, leaving the plain message.
 fn unsign(path: &Path) -> anyhow::Result<()> {
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
-    let (mut payload, _) = pgp::strip_pgp_signature(&content)
+    let mut payload = deb822::strip_signature(&content)
         .with_context(|| format!("failed to strip the signature from {}", path.display()))?;
     // The armor's blank separator line before the signature is part of the
     // extracted payload; drop it so re-signing doesn't accumulate blank

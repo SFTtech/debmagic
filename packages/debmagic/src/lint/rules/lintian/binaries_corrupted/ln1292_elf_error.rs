@@ -19,11 +19,13 @@ declare_rule! {
     /// (`PT_INTERP` with no contents) is not an error under `usr/lib/debug/`. Extra is the error line; the Data files path
     /// is the Location. Not skipped for udebs, like lintian.
     ///
-    /// Only the errors this module can see are reported (a Section header
-    /// table past the end of the file, a `PT_INTERP` outside the file); other
-    /// `readelf` errors and all `readelf` warnings (`elf-warning`) are not.
-    /// lintian's per-member errors of static libraries are not covered. Its
-    /// Source tree (`visit_patched_files`) pass is, over the patched files.
+    /// Modelled: a Section header table that cannot be read ("Section headers
+    /// are not available!" and the reason), a Program header table that is too
+    /// big for the file or cannot be read, an `e_shentsize` or `e_phentsize`
+    /// smaller than the structure, and a `PT_INTERP` outside the file. Other
+    /// `readelf` errors are not. lintian's per-member errors of static
+    /// libraries are not covered. Its Source tree (`visit_patched_files`) pass
+    /// is, over the patched files.
     ElfError,
     code = "LN1292",
     tag = "elf-error",

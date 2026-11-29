@@ -14,14 +14,14 @@ declare_rule! {
     ///
     /// This is what a debug file looks like when it was copied from a split-off
     /// debugging package into a place it does not belong: `PT_DYNAMIC` is
-    /// there, with a `p_filesz` of zero, so `readelf` says "There is no
-    /// dynamic section in this file". Walks the Data files ELF Entries
-    /// (regular files and hardlinks, of any `e_type`) and skips paths under
-    /// `usr/lib/debug/`. Lintian also reads the patched files of a Source tree
-    /// with the same Check; only Binary packages are covered here. `elf-error`
-    /// and `elf-warning`, which share the Check and quote `readelf`'s
-    /// messages, are not implemented. Extra is empty; the Data files path is
-    /// the Location.
+    /// there, with a `p_filesz` of zero, or with the file's `.dynamic` section
+    /// empty or NOBITS, so `readelf` says "There is no dynamic section in this
+    /// file". Walks the Data files ELF Entries (regular files and hardlinks, of
+    /// any `e_type`) and skips paths under `usr/lib/debug/`. Lintian also reads
+    /// the patched files of a Source tree with the same Check, skipping `.pc/`.
+    /// The `elf-error` and `elf-warning` lines of the same Check are the
+    /// `ln1292` and `ln1460` rules. Extra is empty; the Data files path is the
+    /// Location.
     BinaryWithBadDynamicTable,
     code = "LN1162",
     tag = "binary-with-bad-dynamic-table",

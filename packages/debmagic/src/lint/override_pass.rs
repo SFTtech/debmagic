@@ -16,7 +16,7 @@ use super::architecture::restriction_list_keeps;
 use super::context::DiagnosticSink;
 use super::diagnostic::{Diagnostic, Location, Overridden, ProcessableType};
 use super::lintian_overrides::LintianOverrides;
-use super::lintian_tags::{current_tag_name, is_durable};
+use super::lintian_tags::{current_tag_name, is_durable, rule_tag_of};
 use super::rule::{RuleAccess, Tag};
 
 /// What the pass must know about the processable besides its Diagnostics.
@@ -34,7 +34,7 @@ pub(crate) struct ProcessableFacts<'a> {
 /// An override that took part and suppressed at least one Diagnostic.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MatchedOverride {
-    /// The current Tag name.
+    /// The Tag the Rule reports under (the bare name of a name-spaced Tag).
     pub tag: &'static str,
     /// The context pattern as written, whitespace collapsed; empty for none.
     pub pattern: String,
@@ -101,13 +101,16 @@ pub(crate) fn apply(
     let mut kept: Vec<Kept> = Vec::new();
 
     for item in overrides.overrides() {
-        let Some(tag) = current_tag_name(item.tag()) else {
+        let Some(name) = current_tag_name(item.tag()) else {
+            continue;
+        };
+        let Some(tag) = rule_tag_of(name) else {
             continue;
         };
         if !ran.contains(tag) || !restriction_list_keeps(item.architectures(), facts.architecture) {
             continue;
         }
-        if is_durable(tag) {
+        if is_durable(name) {
             outcome.ignored_durable += 1;
             continue;
         }

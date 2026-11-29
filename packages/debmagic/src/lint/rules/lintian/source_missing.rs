@@ -11,7 +11,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::lint::content_type::{UNIFIED_DIFF_WINDOW, unified_diff_quoted_lines};
+use crate::lint::content_type::{
+    MAGIC_WINDOW, UNIFIED_DIFF_WINDOW, magic_fragment_description, unified_diff_quoted_lines,
+};
 use crate::lint::context::follow_symlinks;
 use crate::lint::file_tree::{Entry, EntryKind, FileTree};
 use crate::lint::file_type::FileType;
@@ -106,11 +108,13 @@ pub(super) fn is_python_byte_code(prefix: &[u8]) -> bool {
 /// invalid class or byte order (`ELF invalid class`, `ELF 32-bit invalid byte
 /// order`) and for the magic alone (`ELF`). lintian matches `ELF` anywhere in
 /// the description, which for a unified diff also quotes its first three lines
-/// (see [`describes_elf_as_diff`]).
+/// (see [`describes_elf_as_diff`]), and for a magic fragment its first five
+/// lines (see [`describes_elf_as_magic_fragment`]).
 pub(super) fn is_elf(files: &FileTree, entry: &Entry) -> bool {
     matches!(entry.file_type(), Some(FileType::Elf { .. }))
         || is_elf_magic(&prefix(files, entry))
         || describes_elf_as_diff(files, entry)
+        || describes_elf_as_magic_fragment(files, entry)
 }
 
 /// The ELF magic `\x7fELF` at the start, whatever the class and encoding bytes
@@ -128,6 +132,15 @@ fn describes_elf_as_diff(files: &FileTree, entry: &Entry) -> bool {
         .unwrap_or_default();
     unified_diff_quoted_lines(&window)
         .is_some_and(|lines| lines.iter().any(|line| has_elf_word(line)))
+}
+
+/// Whether lintian's `\bELF\b`, matched against the description of a `file(1)`
+/// magic fragment (a magic file or script), finds ELF in its quoted lines. A
+/// magic file of the ELF magic rules quotes `ELF` in its comments.
+fn describes_elf_as_magic_fragment(files: &FileTree, entry: &Entry) -> bool {
+    let window = files.read_prefix(entry, MAGIC_WINDOW).unwrap_or_default();
+    magic_fragment_description(&window)
+        .is_some_and(|description| has_elf_word(description.as_bytes()))
 }
 
 /// Whether `line` holds `ELF` as a word, as the regex `\bELF\b` reads it.

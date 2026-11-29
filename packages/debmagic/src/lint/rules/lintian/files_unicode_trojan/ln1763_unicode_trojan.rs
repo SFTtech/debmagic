@@ -1,8 +1,10 @@
 use crate::declare_rule;
+use crate::lint::context::BinaryPackageContext;
 use crate::lint::context::SourceContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::file_tree::{Entry, FileTree};
 use crate::lint::interpreter::Hashbang;
+use crate::lint::rule::BinaryPackageRule;
 use crate::lint::rule::{Severity, SourceRule};
 
 pub struct UnicodeTrojan;
@@ -51,28 +53,49 @@ impl SourceRule for UnicodeTrojan {
         let Some(files) = ctx.files() else {
             return;
         };
-        let mut hits = Vec::new();
-        for entry in files.entries() {
-            if entry.path().starts_with(".pc") {
-                continue;
-            }
-            check_name(entry, &mut hits);
-            if entry.is_file() {
-                check_script(files, entry, &mut hits);
-            }
-        }
-        for hit in hits {
-            ctx.diagnostic(
-                Diagnostic::warn(hit.extra)
-                    .with_location(Location {
-                        path: hit.path,
-                        line: hit.line,
-                        column: None,
-                    })
-                    .with_severity(Severity::Pedantic),
-            );
+        for hit in find_hits(files, true) {
+            ctx.diagnostic(hit_diagnostic(hit));
         }
     }
+}
+
+impl BinaryPackageRule for UnicodeTrojan {
+    fn run(&self, ctx: &mut BinaryPackageContext<'_>) {
+        // lintian's `visit_installed_files` pass: the Data files.
+        let Some(files) = ctx.data_files() else {
+            return;
+        };
+        let hits = find_hits(files, false);
+        for hit in hits {
+            ctx.diagnostic(hit_diagnostic(hit));
+        }
+    }
+}
+
+fn hit_diagnostic(hit: Hit) -> Diagnostic {
+    Diagnostic::warn(hit.extra)
+        .with_location(Location {
+            path: hit.path,
+            line: hit.line,
+            column: None,
+        })
+        .with_severity(Severity::Pedantic)
+}
+
+/// The hits of the file tree, in tree order. `skip_quilt` leaves out the
+/// `.pc/` quilt directory of a source tree, as lintian's `visit_files` does.
+fn find_hits(files: &FileTree, skip_quilt: bool) -> Vec<Hit> {
+    let mut hits = Vec::new();
+    for entry in files.entries() {
+        if skip_quilt && entry.path().starts_with(".pc") {
+            continue;
+        }
+        check_name(entry, &mut hits);
+        if entry.is_file() {
+            check_script(files, entry, &mut hits);
+        }
+    }
+    hits
 }
 
 struct Hit {
@@ -166,5 +189,33 @@ mod tests {
             )]),
         ];
         SourcePackageTester::new(UnicodeTrojan, pass, fail).test_and_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod binary_side_tests {
+    use crate::lint::tester::{BinaryPackageCase, BinaryPackageTester, TestFile};
+
+    use super::*;
+
+    #[test]
+    fn binary_installed_files() {
+        let pass = vec![BinaryPackageCase::from(vec![(
+            "usr/share/doc/example/readme",
+            TestFile::new("plain\n"),
+        )])];
+        let fail = vec![
+            // A right-to-left override in a file name.
+            BinaryPackageCase::from(vec![(
+                "usr/share/doc/\u{202e}example",
+                TestFile::new("plain\n"),
+            )]),
+            // A bidirectional control in a script's contents.
+            BinaryPackageCase::from(vec![(
+                "usr/bin/example",
+                TestFile::new("#!/bin/sh\n# \u{202e}\necho hi\n"),
+            )]),
+        ];
+        BinaryPackageTester::new(UnicodeTrojan, pass, fail).test();
     }
 }

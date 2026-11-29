@@ -11,6 +11,9 @@ writes three tables that back `lintian_tags.rs` and the override pass:
   error, since lintian would keep whichever file it loads first.
 - `show-always`: the names of the Tags with `Show-Always: yes`, sorted
   (lintian's durable_tags_by_name; an override cannot suppress them).
+- `check-kinds`: the processable kinds (`source`, `binary`, `udeb`, `changes`,
+  `buildinfo`) the Check of each Tag runs on, read from the hook subs of its
+  Check module as lintian's `Lintian::Check::run` dispatches them. Sorted by Tag.
 
 Each table header records the lintian version. The default version is the one
 in `packages/debmagic/tests/lintian-parity/PIN`, and the default source tree is
@@ -38,6 +41,7 @@ DEFAULT_OUT_DIR = LINT_DATA / "tags"
 KNOWN_FILE = "known-tags"
 RENAMED_FILE = "renamed-tags"
 SHOW_ALWAYS_FILE = "show-always"
+KINDS_FILE = "check-kinds"
 
 
 def pinned_version() -> str:
@@ -47,8 +51,33 @@ def pinned_version() -> str:
     return version
 
 
+def check_kinds(source: Path, tags: list[LintianTag]) -> dict[str, list[str]]:
+    """The processable kinds of each Tag's Check, by lintian Tag name.
+
+    A Tag whose Check has no module has no kinds and is left out: lintian's own
+    `unused-override` and `mismatched-override`, issued by `Lintian::Group` rather than a Check.
+    The pinned catalogue has a module for every other Tag, which a test checks.
+    """
+    modules: dict[str, dict[str, set[str]]] = {}
+    kinds: dict[str, list[str]] = {}
+    for tag in tags:
+        if not tag.check or tag.check == "lintian":
+            continue
+        if tag.check not in modules:
+            module = lintian.check_module(source, tag.check)
+            subs: set[str] = set()
+            if module is not None:
+                text = module.read_text(encoding="utf-8", errors="replace")
+                subs = lintian.hook_subs(text, lintian.check_package(tag.check))
+            modules[tag.check] = {"subs": subs}
+        found = lintian.processable_kinds(modules[tag.check]["subs"])
+        if found:
+            kinds[tag.lintian_name] = found
+    return kinds
+
+
 def compute_tables(source: Path) -> dict[str, object]:
-    """The three tables as Python data, before formatting."""
+    """The tables as Python data, before formatting."""
     tags: list[LintianTag] = lintian.load_tag_files(source)
     known = {tag.lintian_name for tag in tags}
 
@@ -60,7 +89,12 @@ def compute_tables(source: Path) -> dict[str, object]:
             renamed[old] = tag.lintian_name
 
     durable = {tag.lintian_name for tag in tags if tag.show_always}
-    return {KNOWN_FILE: known, RENAMED_FILE: renamed, SHOW_ALWAYS_FILE: durable}
+    return {
+        KNOWN_FILE: known,
+        RENAMED_FILE: renamed,
+        SHOW_ALWAYS_FILE: durable,
+        KINDS_FILE: check_kinds(source, tags),
+    }
 
 
 def render(name: str, tables: dict, version: str) -> str:
@@ -79,6 +113,13 @@ def render(name: str, tables: dict, version: str) -> str:
             f"# Generated from the lintian {version} source; sorted by old name.",
         ]
         body = [f"{old} => {current}" for old, current in sorted(tables[name].items())]
+    elif name == KINDS_FILE:
+        header = [
+            f"# The processable kinds lintian {version} runs each Tag's Check on: `<tag> <kind>...`,",
+            "# from the hook subs of the Check module (lintian's Lintian::Check::run dispatch).",
+            "# Tags with no Check of their own (lintian's unused-override) are absent. Sorted by Tag.",
+        ]
+        body = [f"{tag} {' '.join(kinds)}" for tag, kinds in sorted(tables[name].items())]
     else:
         header = [
             f"# Tags that lintian {version} declares `Show-Always: yes` (`Tag:` of tags/**/*.tag).",
@@ -93,7 +134,7 @@ def write_tables(source: Path, out_dir: Path, version: str) -> list[Path]:
     tables = compute_tables(source)
     out_dir.mkdir(parents=True, exist_ok=True)
     written = []
-    for name in (KNOWN_FILE, RENAMED_FILE, SHOW_ALWAYS_FILE):
+    for name in (KNOWN_FILE, RENAMED_FILE, SHOW_ALWAYS_FILE, KINDS_FILE):
         path = out_dir / name
         path.write_text(render(name, tables, version), encoding="utf-8")
         written.append(path)

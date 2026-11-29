@@ -1,8 +1,10 @@
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
+use crate::lint::context::SourceContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::elf::ElfFiles;
 use crate::lint::rule::BinaryPackageRule;
+use crate::lint::rule::SourceRule;
 
 pub struct ElfError;
 
@@ -20,8 +22,8 @@ declare_rule! {
     /// Only the errors this module can see are reported (a Section header
     /// table past the end of the file, a `PT_INTERP` outside the file); other
     /// `readelf` errors and all `readelf` warnings (`elf-warning`) are not.
-    /// lintian's per-member errors of static libraries and its Source tree
-    /// (`visit_patched_files`) pass are not covered.
+    /// lintian's per-member errors of static libraries are not covered. Its
+    /// Source tree (`visit_patched_files`) pass is, over the patched files.
     ElfError,
     code = "LN1292",
     tag = "elf-error",
@@ -44,10 +46,29 @@ impl BinaryPackageRule for ElfError {
     }
 }
 
+impl SourceRule for ElfError {
+    fn run(&self, ctx: &mut SourceContext<'_>) {
+        // lintian's `visit_patched_files` pass: the patched files, not `.pc/`.
+        let Some(files) = ctx.files() else {
+            return;
+        };
+        for (path, error) in errors(&ElfFiles::from_tree(files)) {
+            if path.starts_with(".pc") {
+                continue;
+            }
+            ctx.diagnostic(Diagnostic::warn(error).with_location(Location {
+                path,
+                line: None,
+                column: None,
+            }));
+        }
+    }
+}
+
 const DEBUG_INTERPRETER_ERROR: &str = "In program headers: Unable to find program interpreter name";
 
 /// The `(path, error)` hits, in path order, then in `readelf` order.
-fn errors(elf_files: &ElfFiles) -> Vec<(std::path::PathBuf, String)> {
+pub(crate) fn errors(elf_files: &ElfFiles) -> Vec<(std::path::PathBuf, String)> {
     let mut hits = Vec::new();
     for (path, facts) in elf_files.iter() {
         let in_debug_tree = path.starts_with("usr/lib/debug");
@@ -131,5 +152,56 @@ mod tests {
             .udeb(),
         ];
         BinaryPackageTester::new(ElfError, pass, fail).test_and_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod source_side_tests {
+    use crate::lint::tester::{SourceTreeTester, TestFile};
+
+    use super::*;
+    use crate::lint::elf::TestElf;
+
+    const CONTROL: &str = "Source: example\n\
+         Maintainer: Example <ex@example.com>\n\
+         Standards-Version: 4.7.2\n\
+         \n\
+         Package: example\n\
+         Architecture: all\n\
+         Description: example\n extra\n";
+
+    fn elf_tree(files: Vec<(&str, TestFile)>) -> Vec<(String, TestFile)> {
+        let mut all = vec![("debian/control".to_string(), TestFile::from(CONTROL))];
+        all.extend(
+            files
+                .into_iter()
+                .map(|(path, file)| (path.to_string(), file)),
+        );
+        all
+    }
+
+    fn elf(elf: TestElf) -> TestFile {
+        TestFile::from_bytes(elf.build())
+    }
+
+    #[test]
+    fn source_tree_patched_files() {
+        let pass = vec![
+            elf_tree(vec![("src/hello", elf(TestElf::executable()))]),
+            // Quilt's `.pc/` copies are not patched files.
+            elf_tree(vec![(
+                ".pc/hello/elfobject",
+                elf(TestElf::executable().missing_section_headers()),
+            )]),
+            elf_tree(vec![(
+                "src/hello.txt",
+                TestFile::new("Section headers are not available!\n"),
+            )]),
+        ];
+        let fail = vec![elf_tree(vec![(
+            "src/elfobject",
+            elf(TestElf::executable().missing_section_headers()),
+        )])];
+        SourceTreeTester::new(ElfError, pass, fail).test();
     }
 }

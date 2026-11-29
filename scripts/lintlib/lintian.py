@@ -176,3 +176,43 @@ def check_module(lintian_dir: Path, check: str) -> Path | None:
         if re.search(rf"^package {re.escape(package)};", text, re.MULTILINE | re.IGNORECASE):
             return candidate
     return None
+
+
+# --- processable kinds --------------------------------------------------------------------------
+
+# The processable kinds a Check runs on, as lintian's `Lintian::Check::run` dispatches them: a
+# hook sub of the Check's package runs it on the kinds listed for it. `always` runs on every kind.
+PROCESSABLE_KINDS = ("source", "binary", "udeb", "changes", "buildinfo")
+RUN_HOOKS = {
+    "source": ("source", "visit_orig_files", "visit_patched_files"),
+    "binary": ("installable", "visit_control_files", "visit_installed_files", "binary"),
+    "udeb": ("installable", "visit_control_files", "visit_installed_files", "udeb"),
+    "changes": ("changes",),
+    "buildinfo": ("buildinfo",),
+}
+HOOK_SUBS = frozenset(hook for hooks in RUN_HOOKS.values() for hook in hooks) | {"always"}
+
+
+def check_package(check: str) -> str:
+    """The Perl package of a Check: `documentation/manual` -> `Lintian::Check::Documentation::Manual`."""
+    parts = ["".join(word[:1].upper() + word[1:] for word in part.split("-")) for part in check.split("/")]
+    return "Lintian::Check::" + "::".join(parts)
+
+
+def hook_subs(text: str, package: str) -> set[str]:
+    """The hook subs (`sub source {`, ...) defined in `package`, in a Check module's text.
+
+    The text is split at `package` lines, so a module with helper packages (GroupChecks has a
+    `Graph` package) contributes only the hooks of the Check's own package.
+    """
+    subs: set[str] = set()
+    for section in re.split(r"^(?=package\s+\S+;)", text, flags=re.MULTILINE):
+        header = re.match(r"package\s+(\S+);", section)
+        if header and header.group(1) == package:
+            subs.update(name for name in re.findall(r"^sub\s+(\w+)\b", section, re.MULTILINE) if name in HOOK_SUBS)
+    return subs
+
+
+def processable_kinds(subs: set[str]) -> list[str]:
+    """The processable kinds a Check with these hook subs runs on, in `PROCESSABLE_KINDS` order."""
+    return [kind for kind in PROCESSABLE_KINDS if subs & (set(RUN_HOOKS[kind]) | {"always"})]

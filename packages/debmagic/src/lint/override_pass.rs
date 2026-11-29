@@ -24,9 +24,11 @@ pub(crate) struct ProcessableFacts<'a> {
     /// Lintian's `Processable::architecture`: `source` for a Source tree or
     /// Source package, the control `Architecture` of an installable.
     pub architecture: &'a str,
-    /// The Tags of the Rules that ran on this processable. A Rule that did not
-    /// run (not selected, not implemented, not applicable) makes no override
-    /// take part.
+    /// The Tags whose overrides this processable judges: the Tags of the selected
+    /// Rules that can run on it. lintian judges every enabled override on every
+    /// processable, so a Tag judged here whose Diagnostics are absent makes its
+    /// override unused. A Tag with no Rule (not implemented, not selected, not
+    /// applicable) makes no override take part.
     pub ran_tags: &'a [Tag],
 }
 
@@ -83,7 +85,7 @@ struct Kept {
 /// Applies the override file to one processable's Diagnostics, in place.
 ///
 /// Follows `Lintian::Group::process`: an override takes part when its Tag
-/// resolves to a current name, a Rule with that Tag ran here, and its
+/// resolves to a current name, its Tag is judged here, and its
 /// architecture list keeps it; a Show-Always Tag is then ignored. A later line
 /// with the same Tag and pattern replaces the earlier one. A Diagnostic is
 /// matched by the first override of its Tag that is empty (which wins) or whose

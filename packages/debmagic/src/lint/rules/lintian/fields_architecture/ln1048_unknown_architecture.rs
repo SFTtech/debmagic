@@ -3,8 +3,11 @@ use std::sync::LazyLock;
 
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
+use crate::lint::context::SourceContext;
+use crate::lint::debian_control::ControlParagraph;
 use crate::lint::diagnostic::Diagnostic;
 use crate::lint::rule::BinaryPackageRule;
+use crate::lint::rule::SourceRule;
 
 pub struct UnknownArchitecture;
 
@@ -39,18 +42,35 @@ static KNOWN: LazyLock<Known> = LazyLock::new(|| known(HOST_JSON));
 
 impl BinaryPackageRule for UnknownArchitecture {
     fn run(&self, ctx: &mut BinaryPackageContext<'_>) {
-        let architectures: Vec<String> = ctx
-            .installation_control()
-            .fields()
-            .get("Architecture")
-            .map(|value| value.split_whitespace().map(str::to_string).collect())
-            .unwrap_or_default();
-        for architecture in architectures {
+        for architecture in architectures(ctx.installation_control().fields()) {
             if !is_known(&architecture) {
                 ctx.diagnostic(Diagnostic::warn(architecture));
             }
         }
     }
+}
+
+impl SourceRule for UnknownArchitecture {
+    fn run(&self, ctx: &mut SourceContext<'_>) {
+        // The `Architecture` of the processable's fields: the `.dsc` of a
+        // Source package.
+        let Some(fields) = ctx.relation_fields() else {
+            return;
+        };
+        for architecture in architectures(fields) {
+            if !is_known(&architecture) {
+                ctx.diagnostic(Diagnostic::warn(architecture));
+            }
+        }
+    }
+}
+
+/// The words of the `Architecture` field, as lintian's `trimmed_list`.
+fn architectures(fields: &ControlParagraph) -> Vec<String> {
+    fields
+        .get("Architecture")
+        .map(|value| value.split_whitespace().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 fn is_known(architecture: &str) -> bool {
@@ -165,5 +185,28 @@ mod tests {
             arch("linux-weird").udeb(),
         ];
         BinaryPackageTester::new(UnknownArchitecture, pass, fail).test_and_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod source_side_tests {
+    use crate::lint::tester::{SourceTreeTester, TestFile};
+
+    use super::*;
+
+    fn tree(source_paragraph: &str) -> Vec<(String, TestFile)> {
+        vec![(
+            "debian/control".to_string(),
+            TestFile::from(format!(
+                "{source_paragraph}\n\nPackage: example\nArchitecture: all\nDescription: example\n extra\n"
+            )),
+        )]
+    }
+
+    #[test]
+    fn source_tree_architectures() {
+        let pass = vec![tree("Source: example\nArchitecture: amd64 all any")];
+        let fail = vec![tree("Source: example\nArchitecture: powerpcspe")];
+        SourceTreeTester::new(UnknownArchitecture, pass, fail).test();
     }
 }

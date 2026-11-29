@@ -99,3 +99,75 @@ def test_vendored_tables_are_the_pinned_clone_output():
         assert (TAG_DATA / name).read_text(encoding="utf-8") == vendor.render(name, tables, version), (
             f"{name} is stale: run scripts/vendor_lintian_tags.py"
         )
+
+
+# --- processable kinds (the check-kinds table) ---------------------------------------------------
+
+GROUP_CHECKS = """package Lintian::Check::GroupChecks;
+
+sub source {
+    return;
+}
+
+package Lintian::Check::GroupChecks::Graph;
+
+sub new {
+    return;
+}
+
+1;
+"""
+
+
+def test_hook_subs_come_from_the_checks_own_package():
+    package = lintian.check_package("group-checks")
+    assert package == "Lintian::Check::GroupChecks"
+    # The helper package's `new` is not a hook; `source` of the Check is.
+    assert lintian.hook_subs(GROUP_CHECKS, package) == {"source"}
+
+
+def test_installable_and_installed_hooks_run_on_binary_and_udeb():
+    subs = {"installable", "visit_installed_files"}
+    assert lintian.processable_kinds(subs) == ["binary", "udeb"]
+
+
+def test_patched_files_hook_runs_on_source_only():
+    assert lintian.processable_kinds({"visit_patched_files"}) == ["source"]
+
+
+def test_binary_hook_does_not_run_on_udeb():
+    assert lintian.processable_kinds({"binary"}) == ["binary"]
+
+
+def test_always_runs_on_every_kind():
+    assert lintian.processable_kinds({"always"}) == list(lintian.PROCESSABLE_KINDS)
+
+
+def test_committed_check_kinds_of_the_pinned_lintian():
+    kinds = {}
+    for line in (TAG_DATA / "check-kinds").read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            name, *found = line.split()
+            kinds[name] = found
+    # Kinds of the Tags the override pass judges on every processable.
+    assert kinds["no-manual-page"] == ["binary", "udeb"]
+    assert kinds["repeated-path-segment"] == ["binary", "udeb"]
+    assert kinds["elf-error"] == ["source", "binary", "udeb"]
+    assert kinds["old-fsf-address-in-copyright-file"] == ["source", "binary"]
+    # lintian's own override reports belong to no Check.
+    assert "unused-override" not in kinds
+    assert "mismatched-override" not in kinds
+
+
+def test_every_check_backed_tag_has_kinds():
+    known = {
+        line
+        for line in (TAG_DATA / "known-tags").read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    }
+    kinds = {
+        line.split()[0]
+        for line in (TAG_DATA / "check-kinds").read_text(encoding="utf-8").splitlines()
+        if line and not line.startswith("#")
+    }
+    assert known - kinds == {"unused-override", "mismatched-override"}

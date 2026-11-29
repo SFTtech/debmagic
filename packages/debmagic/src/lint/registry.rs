@@ -2726,6 +2726,15 @@ pub(crate) fn all_rules() -> &'static [&'static dyn RuleAccess] {
 
 pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
     &[
+        &AlienTag,
+        &RenamedTag,
+        &SpellingInOverrideComment,
+        &CapitalizationInOverrideComment,
+        &FieldTooLong,
+        &UnknownArchitecture,
+        &ElfError,
+        &ElfWarning,
+        &BinaryWithBadDynamicTable,
         &PackageHasLongFileName,
         &UnicodeTrojan,
         &PublicUpstreamKeyInNativePackage,
@@ -3276,6 +3285,8 @@ pub(crate) fn source_rules() -> &'static [&'static dyn SourceRule] {
 
 pub(crate) fn binary_package_rules() -> &'static [&'static dyn BinaryPackageRule] {
     &[
+        &DuplicateOverrideContext,
+        &UnicodeTrojan,
         &PackageHasLongFileName,
         &SyntaxErrorInDebianChangelog,
         &RequiredField,

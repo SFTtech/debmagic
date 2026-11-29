@@ -933,6 +933,13 @@ impl TestElf {
         self
     }
 
+    /// Adds an empty `.symtab` (`SHT_SYMTAB`): the static symbol table of an
+    /// unstripped object.
+    pub fn static_symbol_table(mut self) -> Self {
+        self.sections.push((".symtab".to_string(), 0));
+        self
+    }
+
     /// Adds a section named `name` that `readelf` shows with a size of one
     /// byte (its contents are not in the file).
     pub fn sized_section(mut self, name: &str) -> Self {
@@ -1222,8 +1229,15 @@ impl TestElf {
                     0,
                 ));
             }
-            for (_, size) in &self.sections {
-                headers.push((1, 0, *size as usize, 0, 0, 0)); // SHT_PROGBITS
+            for (name, size) in &self.sections {
+                if name == ".symtab" {
+                    // SHT_SYMTAB, linked to `.shstrtab` (the last section), so
+                    // its link names a string table.
+                    let last = (section_names.len() - 1) as u32;
+                    headers.push((2, 0, 0, last, 0, SYM as u64));
+                } else {
+                    headers.push((1, 0, *size as usize, 0, 0, 0)); // SHT_PROGBITS
+                }
             }
             headers.push((3, shstr_offset, shstrtab.len(), 0, 0, 0)); // SHT_STRTAB
             for (name, (sh_type, offset, size, link, info, entsize)) in

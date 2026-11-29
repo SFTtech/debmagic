@@ -143,17 +143,44 @@ pub fn single_top_directory(extract_dir: &Path) -> anyhow::Result<PathBuf> {
     }
 }
 
-/// Move every entry of `src` into `dest`, creating `dest`.
+/// Move every entry of `src` into `dest`, creating `dest`. A directory that
+/// both trees hold is merged entry by entry, as lintian's orig index merge
+/// does (a later orig component overlays an earlier one). Any other entry
+/// already in `dest` is replaced by the one from `src`.
 pub fn merge_tree(src: &Path, dest: &Path) -> anyhow::Result<()> {
     fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
     let read = fs::read_dir(src).with_context(|| format!("reading {}", src.display()))?;
     for entry in read {
         let entry = entry.with_context(|| format!("reading {}", src.display()))?;
+        let from = entry.path();
         let to = dest.join(entry.file_name());
-        fs::rename(entry.path(), &to)
-            .with_context(|| format!("moving {} to {}", entry.path().display(), to.display()))?;
+        // `file_type` does not follow symlinks, and neither does `symlink_metadata`.
+        let src_is_dir = entry
+            .file_type()
+            .with_context(|| format!("stat {}", from.display()))?
+            .is_dir();
+        match fs::symlink_metadata(&to) {
+            Ok(existing) if src_is_dir && existing.is_dir() => merge_tree(&from, &to)?,
+            Ok(existing) => {
+                let removed = if existing.is_dir() {
+                    fs::remove_dir_all(&to)
+                } else {
+                    fs::remove_file(&to)
+                };
+                removed.with_context(|| format!("replacing {}", to.display()))?;
+                move_entry(&from, &to)?;
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => move_entry(&from, &to)?,
+            Err(error) => {
+                return Err(error).with_context(|| format!("stat {}", to.display()));
+            }
+        }
     }
     Ok(())
+}
+
+fn move_entry(from: &Path, to: &Path) -> anyhow::Result<()> {
+    fs::rename(from, to).with_context(|| format!("moving {} to {}", from.display(), to.display()))
 }
 
 #[cfg(test)]
@@ -206,6 +233,55 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(orig_root.join("flat/a"))?, "a");
         assert_eq!(fs::read_to_string(orig_root.join("flat/b"))?, "b");
+        Ok(())
+    }
+
+    /// glew: the main tarball holds `auto/core/...`, and the `auto` component
+    /// has no top directory (its entries start at `./core/...`). The component
+    /// must overlay the directories the main tarball already created.
+    #[test]
+    fn component_overlays_directories_of_the_main_tarball() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let src = work.path().join("src");
+        fs::create_dir_all(src.join("pkg-1.0/auto/core/gl"))?;
+        fs::write(src.join("pkg-1.0/auto/core/gl/x.h"), "main")?;
+        fs::write(src.join("pkg-1.0/auto/core/gl/only-main.h"), "kept")?;
+        fs::write(src.join("pkg-1.0/auto/Makefile"), "main make")?;
+        let component = work.path().join("component");
+        fs::create_dir_all(component.join("core/gl"))?;
+        fs::write(component.join("core/gl/x.h"), "component")?;
+        fs::write(component.join("core/gl/y.h"), "new")?;
+        // A second top entry: the component has no single top directory to drop.
+        fs::write(component.join("Makefile"), "component make")?;
+        let dir = work.path().join("dsc");
+        fs::create_dir_all(&dir)?;
+        tarball(&src, "pkg-1.0", &dir, "pkg_1.0.orig.tar.gz")?;
+        tarball(&component, ".", &dir, "pkg_1.0.orig-auto.tar.gz")?;
+
+        let orig_root = work.path().join("out/orig");
+        fs::create_dir_all(&orig_root)?;
+        let components = [
+            ("pkg_1.0.orig.tar.gz".to_string(), String::new()),
+            ("pkg_1.0.orig-auto.tar.gz".to_string(), "auto".to_string()),
+        ];
+        extract_orig_components(&dir, &components, &orig_root)?;
+        assert_eq!(
+            fs::read_to_string(orig_root.join("auto/core/gl/x.h"))?,
+            "component"
+        );
+        assert_eq!(
+            fs::read_to_string(orig_root.join("auto/core/gl/y.h"))?,
+            "new"
+        );
+        assert_eq!(
+            fs::read_to_string(orig_root.join("auto/Makefile"))?,
+            "component make"
+        );
+        // Only the main tarball has this one: it stays.
+        assert_eq!(
+            fs::read_to_string(orig_root.join("auto/core/gl/only-main.h"))?,
+            "kept"
+        );
         Ok(())
     }
 

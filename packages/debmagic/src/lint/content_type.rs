@@ -120,11 +120,17 @@ pub(crate) fn text_kind(bytes: &[u8]) -> Option<TextKind> {
     if is_miff(bytes) {
         return None;
     }
-    // `file(1)` drops trailing NUL bytes before it looks at the text.
-    let end = bytes
+    // `file(1)` drops trailing NUL bytes before it looks at the text
+    // (`trim_nuls` in ascmagic.c), but when that leaves an odd count from an
+    // even length it keeps one NUL back, so the text holds a NUL and is `data`:
+    // `abc\0` is `data`, while `abcd\0` is `ASCII text`.
+    let mut end = bytes
         .iter()
         .rposition(|&byte| byte != 0)
         .map_or(0, |last| last + 1);
+    if !end.is_multiple_of(2) && bytes.len().is_multiple_of(2) {
+        end += 1;
+    }
     let bytes = &bytes[..end];
     if bytes.len() < 2 || is_other_magic(bytes) {
         return None;
@@ -409,30 +415,57 @@ fn is_hpgl(bytes: &[u8]) -> bool {
     })
 }
 
-/// Whether the first line is `#!` and a Perl interpreter (`file(1)` 5.47 names
-/// it `Perl script text executable`): an absolute path ending `/perl`, or
-/// `/usr/bin/env perl`, followed by white space (`#!./perl` is `Perl5 module
-/// source`, which is text). The line must end with a newline, since
-/// `#!/usr/bin/perl` alone is `ASCII text`.
+/// Whether `file(1)` 5.47 names `bytes` `Perl script text executable` by its
+/// `perl` magic, which is not text for lintian's `ASCII text` test.
+///
+/// Its `#!/usr/bin/env perl` and `#! /usr/bin/env perl` tests are prefixes at
+/// offset 0. Its regex `^#!.*/bin/perl([[:space:]].*)*$` is searched over the
+/// first [`REGEX_WINDOW`] bytes from offset 0 (with newline-anchored lines), so
+/// a `#!` line anywhere in the window counts, after a `#!` at offset 0. A
+/// `/bin/perl` must be followed by a newline, or by white space and a later
+/// newline in the window: `#!/usr/bin/perl` at the end of a file without a
+/// newline is `ASCII text`. Paths other than `/bin/perl` (`/opt/perl`,
+/// `/usr/bin/perl5`, `/bin/env perl`) are `a ... script, ASCII text`, which is
+/// text. `#!./perl` is `Perl5 module source`, which is text too.
 fn is_perl_script(bytes: &[u8]) -> bool {
-    let Some(end) = bytes.iter().position(|&byte| byte == b'\n') else {
-        return false;
-    };
-    let Some(line) = bytes[..end].strip_prefix(b"#!") else {
-        return false;
-    };
-    let words: Vec<&[u8]> = line
-        .split(u8::is_ascii_whitespace)
-        .filter(|word| !word.is_empty())
-        .collect();
-    // A relative `./perl` is `Perl5 module source, ASCII text` to file(1).
-    match words.as_slice() {
-        [path, ..] if path.starts_with(b"/") && path.ends_with(b"/perl") => true,
-        [path, interpreter, ..] => {
-            path.starts_with(b"/") && path.ends_with(b"/env") && *interpreter == b"perl"
-        }
-        _ => false,
+    if bytes.starts_with(b"#!/usr/bin/env perl") || bytes.starts_with(b"#! /usr/bin/env perl") {
+        return true;
     }
+    bytes.starts_with(b"#!") && perl_interpreter_line(&bytes[..bytes.len().min(REGEX_WINDOW)])
+}
+
+/// The regex search window of `file(1)` 5.47 (`FILE_REGEX_MAX`).
+const REGEX_WINDOW: usize = 8192;
+
+/// Whether a line of `window` begins `#!`, has `/bin/perl` in it, and the text
+/// after that is what `([[:space:]].*)*$` accepts: a newline, or a space
+/// character and a newline later in the window. A carriage return is not a line
+/// end for this search, so `#!/bin/sh\r#!/usr/bin/perl` is one line.
+fn perl_interpreter_line(window: &[u8]) -> bool {
+    const PERL: &[u8] = b"/bin/perl";
+    let mut start = 0;
+    while start < window.len() {
+        let end = window[start..]
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(window.len(), |offset| start + offset);
+        let line = &window[start..end];
+        if line.starts_with(b"#!") {
+            for index in (0..line.len()).filter(|&index| line[index..].starts_with(PERL)) {
+                let after = start + index + PERL.len();
+                let accepted = match window.get(after) {
+                    Some(b'\n') => true,
+                    Some(b' ' | b'\t' | b'\r' | 0x0b | 0x0c) => end < window.len(),
+                    _ => false,
+                };
+                if accepted {
+                    return true;
+                }
+            }
+        }
+        start = end + 1;
+    }
+    false
 }
 
 /// Whether a line within the first 8 KiB is `#define <name>_width <n>`, which
@@ -1318,6 +1351,12 @@ mod tests {
             "[A]\nk=v\n[B]\nk=v\n",
             "\u{feff}hello\n",
             "#!/usr/bin/perl\n",
+            "#!/bin/sh\n#!/usr/bin/perl\nprint 1;\n",
+            "#!/bin/sh\n#!/usr/bin/perl",
+            "#!/bin/sh\n#!/usr/bin/perl x\n",
+            "#!/bin/sh\r#!/usr/bin/perl\nx\n",
+            "#!/opt/perl\nprint 1;\n",
+            "#!/bin/env perl\nprint 1;\n",
             "#!/usr/bin/perl -w\n",
             "#! /usr/bin/perl\n",
             "#!/usr/bin/env perl\n",
@@ -1345,6 +1384,9 @@ mod tests {
             "caf\u{e9}\n\u{0}x\u{0}",
             "a\u{0}b\u{0}\u{0}",
             "\u{0}\u{0}",
+            "abc\u{0}",
+            "abcd\u{0}",
+            "abc\u{0}\u{0}",
             "%!TEX program = pdflatex\n",
             "%!TEX  root\n",
             "#!./perl -w\n",

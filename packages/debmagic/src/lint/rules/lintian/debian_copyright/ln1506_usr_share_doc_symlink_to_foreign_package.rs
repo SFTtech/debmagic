@@ -22,9 +22,9 @@ declare_rule! {
     ///
     /// A Group Rule: it needs the Group's `.dsc` and its `debian/control`
     /// (lintian says `cannot-check-whether-usr-share-doc-symlink-points-to-foreign-package`
-    /// when the source is missing, which this Rule does not report), so it runs
-    /// once per Group that has a `.dsc`. The Diagnostic attaches to the
-    /// installable with the symlink, as in lintian.
+    /// when the source is missing, which LN1521 reports instead). It runs for a Group without a `.dsc` too, where it reports
+    /// nothing, so an override of this Tag is unused there as in lintian. The
+    /// Diagnostic attaches to the installable with the symlink, as in lintian.
     UsrShareDocSymlinkToForeignPackage,
     code = "LN1506",
     tag = "usr-share-doc-symlink-to-foreign-package",
@@ -33,6 +33,10 @@ declare_rule! {
 }
 
 impl GroupRule for UsrShareDocSymlinkToForeignPackage {
+    fn runs_without_dsc(&self) -> bool {
+        true
+    }
+
     fn run(&self, ctx: &mut GroupContext<'_>) {
         let Some(control) = ctx.debian_control().cloned() else {
             return;
@@ -111,6 +115,14 @@ mod tests {
                 .source_files([("debian/control", CONTROL)])
                 .installable("example", "Depends: foreign-package\n")
                 .files([("usr/share/doc/example", TestFile::directory())]),
+            // A lone .deb: lintian has no source to check against and says
+            // `cannot-check-...` instead, so this Rule reports nothing.
+            GroupCase::without_dsc()
+                .installable("example", "Depends: foreign-package\n")
+                .files([(
+                    "usr/share/doc/example",
+                    TestFile::symlink("foreign-package"),
+                )]),
             // A udeb.
             GroupCase::new(DSC)
                 .source_files([("debian/control", CONTROL)])

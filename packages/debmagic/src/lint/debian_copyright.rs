@@ -243,6 +243,10 @@ static CONTINUATION_LINE: LazyLock<Regex> =
 pub(crate) fn parse_paragraphs(text: &str) -> Result<Vec<CopyrightParagraph>, String> {
     let mut paragraphs = Vec::new();
     let mut open: Option<CopyrightParagraph> = None;
+    // Slot of the field that the latest field line named. Continuation lines
+    // extend it, as lintian's `$last_tag` does, even when that line was an
+    // empty duplicate which overwrote an earlier slot.
+    let mut last_field = 0;
     for (index, line) in text.split('\n').enumerate() {
         let position = u32::try_from(index + 1).unwrap_or(u32::MAX);
         if line.starts_with('#') {
@@ -262,24 +266,30 @@ pub(crate) fn parse_paragraphs(text: &str) -> Result<Vec<CopyrightParagraph>, St
                 start_line: position,
                 fields: Vec::new(),
             });
-            match paragraph.fields.iter_mut().find(|field| field.name == name) {
+            let slot = match paragraph.fields.iter().position(|field| field.name == name) {
                 // lintian's `new empty field?` branch stores an empty field
                 // without the duplicate check, overwriting any earlier value.
-                Some(field) if value.is_empty() => {
+                Some(slot) if value.is_empty() => {
+                    let field = &mut paragraph.fields[slot];
                     field.value = value;
                     field.line = position;
+                    slot
                 }
                 Some(_) => return Err(format!("Duplicate field {name} (line {position}).")),
-                None => paragraph.fields.push(CopyrightField {
-                    name,
-                    value,
-                    line: position,
-                }),
-            }
+                None => {
+                    paragraph.fields.push(CopyrightField {
+                        name,
+                        value,
+                        line: position,
+                    });
+                    paragraph.fields.len() - 1
+                }
+            };
+            last_field = slot;
         } else if CONTINUATION_LINE.is_match(line) {
             let Some(field) = open
                 .as_mut()
-                .and_then(|paragraph| paragraph.fields.last_mut())
+                .and_then(|paragraph| paragraph.fields.get_mut(last_field))
             else {
                 return Err(format!(
                     "Continuation line not in paragraph (line {position}). Missing a dot on the previous line?"
@@ -343,6 +353,17 @@ mod tests {
     fn empty_field_value_continues_on_next_line() {
         let text = format!("{FORMAT}\nFiles:\n one\n two \nCopyright: x\nLicense: y\n");
         assert_eq!(paragraphs(&text)[1].trimmed_list("Files"), ["one", "two"]);
+    }
+
+    #[test]
+    fn empty_duplicate_takes_the_following_continuation_lines() {
+        // lintian overwrites the first `Files` with the empty duplicate and
+        // appends the continuation to that same field (its `$last_tag`).
+        let text = format!("{FORMAT}\nFiles:\n a\nCopyright: x\nFiles:\n b\nLicense: y\n");
+        let paragraph = &paragraphs(&text)[1];
+        assert_eq!(paragraph.position("Files"), Some(6));
+        assert_eq!(paragraph.trimmed_list("Files"), ["b"]);
+        assert_eq!(paragraph.value("Copyright"), "x");
     }
 
     #[test]

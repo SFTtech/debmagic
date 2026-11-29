@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
-use crate::lint::file_tree::FileTree;
+use crate::lint::file_tree::{EntryKind, FileTree};
 use crate::lint::rule::{BinaryPackageRule, Severity};
 
 use super::scan;
@@ -19,8 +19,10 @@ declare_rule! {
     /// logical line is tested (continuations joined, comments removed), and
     /// the scan stops at an `exec` without a redirection. Extra is the match
     /// in single quotes, or `{hex:…}` for a control character.
-    /// Only regular files and hardlinks are read; a symlink is skipped
-    /// where lintian would follow one inside the tree.
+    /// Only regular files are read. A symlink is skipped where lintian would
+    /// follow one inside the tree, and a hardlink is skipped too: lintian
+    /// reads no script from an item that has a link, so the file is reported
+    /// once, under the name it has as a regular file.
     BashTermInPosixShell,
     code = "LN1430",
     tag = "bash-term-in-posix-shell",
@@ -52,7 +54,7 @@ impl BinaryPackageRule for BashTermInPosixShell {
 fn installed_hits(files: &FileTree) -> Vec<(PathBuf, scan::Finding)> {
     let mut hits = Vec::new();
     for entry in files.entries() {
-        if !entry.is_file() {
+        if entry.kind() != EntryKind::RegularFile {
             continue;
         }
         let Ok(bytes) = files.read(entry) else {
@@ -92,6 +94,11 @@ mod tests {
             installed("#!/bin/sh\necho 'x' && exec 3>&1\nexec foo\n"),
             installed("#!/usr/bin/perl\nsource x\n"),
             installed("#!/bin/sh\necho hi\nexec -l foo\necho $RANDOM\n"),
+            // A hardlink is not read: lintian reports only the regular file.
+            BinaryPackageCase::from(vec![(
+                "usr/lib/example/gui",
+                TestFile::new("#!/bin/sh\necho -e foo\n").hardlink(),
+            )]),
         ];
         let fail = vec![
             installed("#!/bin/sh\necho -e foo\n"),

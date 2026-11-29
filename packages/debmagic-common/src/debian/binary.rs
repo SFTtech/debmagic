@@ -40,7 +40,7 @@ impl BinaryPackage {
         let mut file = std::fs::File::open(path)
             .with_context(|| format!("opening {} failed", path.display()))?;
         let mut magic = [0u8; 8];
-        if file.read_exact(&mut magic).is_err() || &magic != b"!<arch>\n" {
+        if file.read_exact(&mut magic).is_err() || !crate::ar::is_archive(&magic) {
             bail!("{} is not an ar archive", path.display());
         }
         file.seek(SeekFrom::Start(0))
@@ -211,43 +211,8 @@ pub fn normalize_member_path(path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(OsStr::from_bytes(value)))
 }
 
-/// Whether `bytes` are an ar archive that GNU `ar t` rejects (lintian's
-/// `ar failed for`): a member header that is cut short, whose terminator is
-/// not a backquote and a newline, whose size field is not decimal, or whose
-/// data runs past the end of the file. Bytes without the ar magic are not
-/// judged here, so they are not malformed.
-pub fn ar_is_malformed(bytes: &[u8]) -> bool {
-    const MAGIC: &[u8] = b"!<arch>\n";
-    if !bytes.starts_with(MAGIC) {
-        return false;
-    }
-    let mut position = MAGIC.len();
-    while position < bytes.len() {
-        let Some(header) = bytes.get(position..position + 60) else {
-            return true;
-        };
-        if &header[58..60] != b"`\n" {
-            return true;
-        }
-        let Some(size) = std::str::from_utf8(&header[48..58])
-            .ok()
-            .map(str::trim)
-            .filter(|field| !field.is_empty() && field.bytes().all(|byte| byte.is_ascii_digit()))
-            .and_then(|field| field.parse::<usize>().ok())
-        else {
-            return true;
-        };
-        let data_start = position + 60;
-        let Some(data_end) = data_start
-            .checked_add(size)
-            .filter(|end| *end <= bytes.len())
-        else {
-            return true;
-        };
-        position = data_end + (size & 1);
-    }
-    false
-}
+/// Moved to [`crate::ar::is_malformed`]; kept here so existing callers compile.
+pub use crate::ar::is_malformed as ar_is_malformed;
 
 #[cfg(test)]
 mod tests {
@@ -301,45 +266,5 @@ mod tests {
             TarKind::Symlink(PathBuf::from("file"))
         );
         Ok(())
-    }
-
-    /// An ar archive with one member of `data` and a header of `terminator`.
-    fn one_member(data: &[u8], terminator: &[u8; 2]) -> Vec<u8> {
-        let mut bytes = b"!<arch>\n".to_vec();
-        bytes.extend(
-            format!(
-                "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}",
-                "a.o/",
-                0,
-                0,
-                0,
-                644,
-                data.len()
-            )
-            .into_bytes(),
-        );
-        bytes.extend_from_slice(terminator);
-        bytes.extend_from_slice(data);
-        bytes
-    }
-
-    #[test]
-    fn ar_is_malformed_follows_gnu_ar_header_checks() {
-        assert!(!ar_is_malformed(b"!<arch>\n"));
-        assert!(!ar_is_malformed(&one_member(b"abcd", b"`\n")));
-        // Not an ar archive: not judged here.
-        assert!(!ar_is_malformed(b"text"));
-        // Terminator is not backquote and newline.
-        assert!(ar_is_malformed(&one_member(b"abcd", b"  ")));
-        // Data past the end of the file.
-        let mut cut = one_member(b"abcd", b"`\n");
-        cut.truncate(cut.len() - 2);
-        assert!(ar_is_malformed(&cut));
-        // A header cut short.
-        assert!(ar_is_malformed(b"!<arch>\nabc"));
-        // Size field that is not decimal.
-        let mut bad = one_member(b"abcd", b"`\n");
-        bad[8 + 48] = b'x';
-        assert!(ar_is_malformed(&bad));
     }
 }

@@ -65,13 +65,37 @@ pub fn extract_orig_components(
     components: &[(String, String)],
     orig_root: &Path,
 ) -> anyhow::Result<Vec<Vec<u8>>> {
-    let mut stderr = Vec::new();
+    Ok(extract_orig_components_checked(dir, components, orig_root)?
+        .into_iter()
+        .map(|extracted| extracted.stderr)
+        .collect())
+}
+
+/// What extracting one orig component reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrigComponentExtract {
+    /// What tar printed for the tarball.
+    pub stderr: Vec<u8>,
+    /// The static libraries (`*.a`) of the tarball that `ar t` rejects, by
+    /// their path inside the tarball (its top directory included), sorted.
+    pub malformed_archives: Vec<PathBuf>,
+}
+
+/// [`extract_orig_components`], also reporting the malformed static libraries
+/// of each tarball.
+pub fn extract_orig_components_checked(
+    dir: &Path,
+    components: &[(String, String)],
+    orig_root: &Path,
+) -> anyhow::Result<Vec<OrigComponentExtract>> {
+    let mut extracted = Vec::new();
     for (index, (filename, component)) in components.iter().enumerate() {
         let stage = orig_root
             .parent()
             .unwrap_or(orig_root)
             .join(format!("orig-stage-{index}"));
-        stderr.push(extract_tarball(&dir.join(filename), &stage)?);
+        let stderr = extract_tarball(&dir.join(filename), &stage)?;
+        let malformed_archives = malformed_archives(&stage)?;
         let stripped = single_top_directory(&stage)?;
         let dest = if component.is_empty() {
             orig_root.to_path_buf()
@@ -79,8 +103,40 @@ pub fn extract_orig_components(
             orig_root.join(component)
         };
         merge_tree(&stripped, &dest)?;
+        extracted.push(OrigComponentExtract {
+            stderr,
+            malformed_archives,
+        });
     }
-    Ok(stderr)
+    Ok(extracted)
+}
+
+/// The regular files under `root` named `*.a` that `ar t` rejects, by their
+/// path under `root`, sorted. Symlinks are not followed, as lintian's
+/// `is_regular_file` does not count them.
+fn malformed_archives(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+            let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+            let file_type = entry.file_type()?;
+            let path = entry.path();
+            if file_type.is_dir() {
+                pending.push(path);
+            } else if file_type.is_file() && entry.file_name().as_bytes().ends_with(b".a") {
+                let bytes =
+                    fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
+                if !bytes.is_empty() && crate::debian::binary::ar_is_malformed(&bytes) {
+                    found.push(path.strip_prefix(root).unwrap_or(&path).to_path_buf());
+                }
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
 }
 
 /// Extracts `tarball` into `dest` and returns the stderr lines tar printed.
@@ -196,6 +252,38 @@ mod tests {
             .arg(top)
             .status()?;
         anyhow::ensure!(status.success(), "tar -c failed");
+        Ok(())
+    }
+
+    /// A static library that `ar t` rejects is named by its path inside the
+    /// tarball, top directory included; a well-formed one is not.
+    #[test]
+    fn malformed_static_library_is_named_by_its_tarball_path() -> anyhow::Result<()> {
+        let work = tempfile::tempdir()?;
+        let src = work.path().join("src");
+        fs::create_dir_all(src.join("pkg-1.0/lib"))?;
+        // A header whose terminator is not a backquote and a newline.
+        let bad = format!(
+            "!<arch>\n{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}  abcd",
+            "a.o/", 0, 0, 0, 644, 4
+        );
+        fs::write(src.join("pkg-1.0/lib/bad.a"), bad)?;
+        let good = format!(
+            "!<arch>\n{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\nabcd",
+            "a.o/", 0, 0, 0, 644, 4
+        );
+        fs::write(src.join("pkg-1.0/lib/good.a"), good)?;
+        let dir = work.path().join("debs");
+        fs::create_dir_all(&dir)?;
+        tarball(&src, "pkg-1.0", &dir, "pkg_1.0.orig.tar.gz")?;
+        let orig_root = work.path().join("out/orig");
+        fs::create_dir_all(&orig_root)?;
+        let components = [("pkg_1.0.orig.tar.gz".to_string(), String::new())];
+        let extracted = extract_orig_components_checked(&dir, &components, &orig_root)?;
+        assert_eq!(
+            extracted[0].malformed_archives,
+            [PathBuf::from("pkg-1.0/lib/bad.a")]
+        );
         Ok(())
     }
 

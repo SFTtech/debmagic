@@ -5,6 +5,8 @@
 //! `ASCII text` and generic INI configuration are separate functions, since
 //! they are not content types of their own.
 
+use std::sync::LazyLock;
+
 /// A content type this module recognises.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ContentType {
@@ -115,6 +117,11 @@ pub(crate) enum TextKind {
 /// A single byte is `very short file (no magic)` and an empty file is
 /// `empty`, so neither is text.
 pub(crate) fn text_kind(bytes: &[u8]) -> Option<TextKind> {
+    // A magic fragment is named before the text test, and its quoted lines can
+    // hold the words the text Tags look for.
+    if let Some(description) = magic_fragment_description(bytes) {
+        return description_text_kind(&description);
+    }
     // Before the trailing NUL bytes go: the MIFF search is for binary content,
     // and a MIFF header followed only by its NUL padding is binary.
     if is_miff(bytes) {
@@ -281,6 +288,7 @@ fn is_other_magic(bytes: &[u8]) -> bool {
         || is_svg_by_magic(bytes)
         || is_key_or_armor(bytes)
         || is_ini_config(bytes)
+        || is_spell_aff(bytes)
         || is_json(bytes)
 }
 
@@ -686,50 +694,321 @@ impl JsonScan<'_> {
     }
 }
 
-/// Whether `file(1)` 5.47 names `bytes` `Generic INItialization configuration`
-/// (its `ini` magic rule), which systemd units and many other `[Section]`
-/// files get instead of `ASCII text`. The rule is probed from `file`'s output,
-/// not copied from its magic source, and it is narrower than `file`'s:
-///
-/// - The text starts with `[` or `;` (a comment in many INI files; `#` is
-///   ASCII text), and the second `[` in the text, counting a `[` at the start,
-///   opens a section header whose `[` is at or before byte 8193. It may sit in
-///   a comment: `[x] junk` and `; see [note]` count as brackets too, and only
-///   the second one is looked at (probed on both starts).
-/// - A header is `[`, a name of ASCII letters, digits, spaces, `_`, `(` or
-///   `)`, then `]`, then `\r\n`, or `\r` or `\n` with at least one byte after it.
-///
-/// Other rules that `file(1)` applies first (JSON, for one) are not modelled.
-pub(crate) fn is_ini_config(bytes: &[u8]) -> bool {
-    if !matches!(bytes.first(), Some(b'[' | b';')) {
-        return false;
-    }
-    let limit = bytes.len().min(INI_HEADER_LAST_START + 1);
-    (0..limit)
-        .filter(|&index| bytes[index] == b'[')
-        .nth(1)
-        .is_some_and(|index| is_ini_header(&bytes[index..]))
+/// The window `file(1)` 5.47 reads for a `search` or `regex` test: its regex
+/// searches stop at 8192 bytes (`regex_max`), and the magic fragments of
+/// [`magic_fragment_description`] look no further than 2 KiB into a file.
+pub(crate) const MAGIC_WINDOW: usize = 8192;
+
+/// The bytes a `regex` test searches from `base`: `range` of them (to the end
+/// when `range` is 0), at most 8192. `file(1)` drops the last of them and stops
+/// at a NUL, since it copies the region into a C string with a terminator.
+fn regex_haystack(bytes: &[u8], base: usize, range: usize) -> &[u8] {
+    let Some(rest) = bytes.get(base..) else {
+        return &[];
+    };
+    let count = if range == 0 {
+        rest.len()
+    } else {
+        range.min(rest.len())
+    };
+    let body = &rest[..count.min(MAGIC_WINDOW).saturating_sub(1)];
+    let end = body
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(body.len());
+    &body[..end]
 }
 
-/// The last byte offset at which an INI section header may start.
-const INI_HEADER_LAST_START: usize = 8193;
+/// A `regex` test from `base` over [`regex_haystack`]: the end of its leftmost
+/// match, when the pattern matches.
+fn magic_regex(
+    bytes: &[u8],
+    base: usize,
+    range: usize,
+    pattern: &regex::bytes::Regex,
+) -> Option<usize> {
+    let haystack = regex_haystack(bytes, base, range);
+    pattern.find(haystack).map(|found| base + found.end())
+}
 
-/// Whether `text` starts with a section header `[name]` and a line end that
-/// `file(1)` accepts after it (see [`is_ini_config`]).
-fn is_ini_header(text: &[u8]) -> bool {
-    let name_len = text[1..]
-        .iter()
-        .take_while(|&&byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b' ' | b'_' | b'(' | b')')
-        })
-        .count();
-    if name_len == 0 {
+/// A `search/N` test for `needle` from `base`, as `file(1)` 5.47 runs a
+/// case-sensitive one: the first occurrence that starts at most `range` bytes
+/// past `base`. Returns the absolute offset of the occurrence.
+fn magic_search(bytes: &[u8], base: usize, range: usize, needle: &[u8]) -> Option<usize> {
+    let rest = bytes.get(base..)?;
+    (0..=range.min(rest.len()))
+        .find(|&at| rest[at..].starts_with(needle))
+        .map(|at| base + at)
+}
+
+/// A `string` test at `base` with the value `value`, its `/c` flag folding ASCII
+/// case. `not` is the `!` operator, which matches when the value differs. A value
+/// past the end of the file differs from it.
+fn magic_string_is(bytes: &[u8], base: usize, value: &[u8], fold: bool, not: bool) -> bool {
+    let equal = bytes.get(base..base + value.len()).is_some_and(|word| {
+        if fold {
+            word.eq_ignore_ascii_case(value)
+        } else {
+            word == value
+        }
+    });
+    equal != not
+}
+
+// The `regex` tests of the `ini-file` rules of Magdir/windows. `file(1)` compiles
+// them with `REG_NEWLINE`, so `^` is the start of the search region or of a line
+// (the magic writes it as `\^`), and they are case-sensitive.
+macro_rules! magic_regex_static {
+    ($name:ident = $pattern:literal) => {
+        static $name: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
+            regex::bytes::Regex::new(concat!("(?m)", $pattern)).expect("valid magic regex")
+        });
+    };
+}
+
+magic_regex_static!(INI_AUTORUN = r"^autorun");
+magic_regex_static!(INI_VERSION_STRINGS = r"^(version|strings)]");
+magic_regex_static!(INI_WINSOCK_OEMCPL = r"^(WinsockCRCList|OEMCPL)]");
+magic_regex_static!(INI_SHELL_CLASS_INFO = r"^(\.ShellClassInfo|DeleteOnCopy|LocalizedFileNames)]");
+magic_regex_static!(INI_CONTROL = r"^don't load]");
+magic_regex_static!(INI_PROTOCOL = r"^(ndishlp\$|protman\$|NETBEUI\$)]");
+magic_regex_static!(INI_WIN_INI = r"^(windows|Compatibility|embedding)]");
+magic_regex_static!(INI_SYSTEM_INI = r"^(boot|386enh|drivers)]");
+magic_regex_static!(INI_IOS_INI = r"^SafeList]");
+magic_regex_static!(INI_BOOT_INI = r"^boot loader]");
+magic_regex_static!(INI_CONFIG_SYS = r"^menu]");
+magic_regex_static!(INI_MSDOS_SYS = r"^Paths]\r\n");
+magic_regex_static!(INI_HHP = r"^options]\r\n");
+magic_regex_static!(INI_CODEPAGE = r"^Windows (Latin|Cyrillic)");
+magic_regex_static!(INI_SHELL_COMMAND = r"^Shell]\r\n");
+magic_regex_static!(INI_VIA_SCF = r"^SCF]\r\n");
+magic_regex_static!(INI_LANGUAGES = r"^Languages]");
+magic_regex_static!(INI_TAGINFO = r"^TagInfo]");
+magic_regex_static!(INI_GENERIC_HEADER = r"^([A-Za-z0-9_() ]+)][\r\n]");
+
+/// The descriptions of `file(1)` 5.47's `ini-file` rules (Magdir/windows, the
+/// `name ini-file` entry), from the first `[` in the file: whether one of them
+/// names `bytes`. `Generic INItialization configuration`, `Windows setup
+/// INFormation` and the other Windows `.INI`, `.INF` and `.CFG` names all come
+/// from here, and each of them is not text to lintian.
+///
+/// The rules run in order. A `[` at offset 0 is the first bracket, and each
+/// `regex` or `string` below is tested from just after it. Siblings are all
+/// tried; a `default` runs only when no sibling before it matched.
+fn ini_file_described(bytes: &[u8]) -> bool {
+    let Some(first) = magic_search(bytes, 0, MAGIC_WINDOW, b"[") else {
+        return false;
+    };
+    let at = first + 1;
+    let mut described = false;
+    let mut matched = false;
+
+    // `^autorun` has two children, `=]\r\n[` and `!]\r\n[`, and one of them
+    // always matches: `Total commander directory treeinfo.wc` or `Microsoft
+    // Windows Autorun file`.
+    if magic_regex(bytes, at, 0, &INI_AUTORUN).is_some() {
+        matched = true;
+        described = true;
+    }
+
+    let named_sections: [(&regex::bytes::Regex, usize); 17] = [
+        (&INI_VERSION_STRINGS, 0),
+        (&INI_WINSOCK_OEMCPL, 0),
+        (&INI_SHELL_CLASS_INFO, 1024),
+        (&INI_CONTROL, 0),
+        (&INI_PROTOCOL, 0),
+        (&INI_WIN_INI, 0),
+        (&INI_SYSTEM_INI, 0),
+        (&INI_IOS_INI, 0),
+        (&INI_BOOT_INI, 0),
+        (&INI_CONFIG_SYS, 0),
+        (&INI_MSDOS_SYS, 0),
+        (&INI_HHP, 0),
+        (&INI_CODEPAGE, 0),
+        (&INI_SHELL_COMMAND, 0),
+        (&INI_VIA_SCF, 0),
+        (&INI_LANGUAGES, 0),
+        (&INI_TAGINFO, 0),
+    ];
+    for (pattern, range) in named_sections {
+        if magic_regex(bytes, at, range, pattern).is_some() {
+            matched = true;
+            described = true;
+        }
+    }
+    for literal in [&b"Flatpak Ref]"[..], &b"CloneCD]"[..]] {
+        if magic_string_is(bytes, at, literal, false, false) {
+            matched = true;
+            described = true;
+        }
+    }
+
+    // `default x`, which holds only when no sibling matched: the next `[` starts
+    // a section header, and its first word decides.
+    let second = if matched {
+        None
+    } else {
+        magic_search(bytes, at, MAGIC_WINDOW, b"[")
+    };
+    if let Some(second) = second {
+        let inside = second + 1;
+        let mut section_matched = false;
+        if magic_string_is(bytes, inside, b"version", true, false) {
+            section_matched = true;
+            described = true;
+        }
+        if magic_string_is(bytes, inside, b"FileExplorer]", false, false) {
+            section_matched = true;
+            described = true;
+        }
+        // Another `default`, then a byte, then the header line that the byte
+        // starts: `Generic INItialization configuration`.
+        if !section_matched
+            && inside < bytes.len()
+            && magic_regex(bytes, inside, 0, &INI_GENERIC_HEADER).is_some()
+        {
+            described = true;
+        }
+    }
+    described
+}
+
+/// Whether `file(1)` 5.47 names `bytes` by its `ini-file` rules, which are not
+/// `ASCII text` (see [`ini_file_described`]). The rules are reached from a
+/// first byte of `[`, a `;` comment (unless the text has an `END CATEGORY`
+/// policy template within 3548 bytes of it), or a CRLF line end.
+pub(crate) fn is_ini_config(bytes: &[u8]) -> bool {
+    match bytes {
+        [b'[', ..] => ini_file_described(bytes),
+        [b';', ..] => {
+            magic_search(bytes, 1, 3548, b"END CATEGORY").is_none() && ini_file_described(bytes)
+        }
+        [b'\r', b'\n', ..] => ini_file_described(bytes),
+        _ => false,
+    }
+}
+
+/// Whether `file(1)` 5.47 names `bytes` by its `spell-aff` rules (Magdir/ispell):
+/// an Ispell, MySpell or Hunspell affix file, described as `affix definition`.
+/// Each entry point below is one of the `use spell-aff` calls there, with its
+/// condition. A file of three bytes or more is described (`>1 ubeshort`).
+pub(crate) fn is_spell_aff(bytes: &[u8]) -> bool {
+    if bytes.len() < 3 {
         return false;
     }
-    matches!(
-        text.get(1 + name_len..),
-        Some([b']', b'\r', b'\n', ..] | [b']', b'\r' | b'\n', _, ..])
-    )
+    match bytes {
+        [b'#', ..] => match magic_search(bytes, 0, 60459, b"SET ") {
+            // A `SET` with a character set after it. Without one, the
+            // `default` branch below does not run.
+            Some(at) => [&b"UTF-8"[..], b"ISO8859-", b"ISCII-"]
+                .iter()
+                .any(|charset| magic_string_is(bytes, at + 4, charset, false, false)),
+            // `SFX `, or else the Ispell `defstringtype`, or else `suffixes` and a
+            // newline.
+            None => {
+                magic_search(bytes, 0, 164, b"SFX ").is_some()
+                    || magic_search(bytes, 0, 8251, b"defstringtype").is_some()
+                    || magic_search(bytes, 0, 3233, b"suffixes\n").is_some()
+            }
+        },
+        // A comment after a line feed, with `defstringtype` within 3118 bytes.
+        [0x0a, b'#', ..] => magic_search(bytes, 2, 3118, b"defstringtype").is_some(),
+        // A byte order mark, then `SET ` within 9883 bytes.
+        [0xef, 0xbb, 0xbf, ..] => magic_search(bytes, 3, 9883, b"SET ").is_some(),
+        // `FLAG` followed by a space or a tab.
+        [b'F', b'L', b'A', b'G', b' ' | b'\t', ..] => true,
+        [b'S', b'E', b'T', b' ', ..] => true,
+        [b'L', b'A', b'N', b'G', b' ', ..] => true,
+        // `AF ` and a flag vector alias count, a digit anywhere after it.
+        [b'A', b'F', b' ', ..] => regex_haystack(bytes, 3, 0).iter().any(u8::is_ascii_digit),
+        _ => false,
+    }
+}
+
+/// The bytes of a `string` test with no value (`x`) at `base`, as `file(1)`
+/// copies them: up to 127 bytes, cut at a carriage return, a line feed or a
+/// NUL. `None` when `base` is past the end of the file.
+fn magic_string_line(bytes: &[u8], base: usize) -> Option<&[u8]> {
+    let rest = bytes.get(base..)?;
+    let window = &rest[..rest.len().min(127)];
+    let end = window
+        .iter()
+        .position(|&byte| matches!(byte, b'\r' | b'\n' | 0))
+        .unwrap_or(window.len());
+    Some(&window[..end])
+}
+
+/// `file(1)`'s printable form of a string: printable ASCII as it is, and every
+/// other byte, a tab included, as an octal escape (`a\011b`).
+fn file_printable(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            0x20..=0x7e => char::from(byte).to_string(),
+            _ => format!("\\{byte:03o}"),
+        })
+        .collect()
+}
+
+/// The description `file(1)` 5.47 gives `bytes` by its magic fragment rules
+/// (Magdir/magic, `name magic-fragment`), or `None` when none of its entry points
+/// match. The fragment is a magic file, a script or a comment that starts with
+/// `#`, or with a line feed and then `#`, and it quotes its first five lines,
+/// which lintian's Tags then match as part of the description.
+///
+/// The entry points are `use magic-fragment` calls behind `--------` at offset 4
+/// (or a `$File`, `file(1)` or `!:mime` search near the start) and behind a
+/// `regex\t`, `string\t` or `short\t` search when there is no dashed line.
+pub(crate) fn magic_fragment_description(bytes: &[u8]) -> Option<String> {
+    let dashed = bytes.get(4..12) == Some(b"--------");
+    let used = match bytes.first()? {
+        b'#' if dashed => magic_search(bytes, 12, 180, b"(1)").is_some(),
+        b'#' => {
+            magic_search(bytes, 1, 112, b"regex\t").is_some()
+                || magic_search(bytes, 1, 471, b"string\t").is_some()
+                || magic_search(bytes, 1, 1716, b"short\t").is_some()
+        }
+        b'\n' if dashed => {
+            magic_search(bytes, 1, 128, b"$File").is_some()
+                || magic_search(bytes, 1, 180, b"file(1)").is_some()
+                || magic_search(bytes, 1, 1024, b"!:mime").is_some()
+        }
+        b'\n' => magic_search(bytes, 1, 581, b"!:mime").is_some(),
+        _ => false,
+    };
+    if !used {
+        return None;
+    }
+
+    // Five lines from the start, or four after a line feed, each one byte
+    // past the end of the last (the `&1` offsets skip the line end).
+    let (mut at, ordinals): (usize, &[&str]) = if bytes[0] == b'\n' {
+        (1, &["2nd", "3rd", "4th", "5th"])
+    } else {
+        (0, &["1st", "2nd", "3rd", "4th", "5th"])
+    };
+    let mut description = String::from("magic text fragment for file(1) cmd");
+    for ordinal in ordinals {
+        let Some(line) = magic_string_line(bytes, at) else {
+            break;
+        };
+        description.push_str(&format!(", {ordinal} line \"{}\"", file_printable(line)));
+        at += line.len() + 1;
+    }
+    Some(description)
+}
+
+/// The text lintian's `(ASCII|Unicode) text` finds in a `file(1)` description,
+/// with the kind it reads as: `ASCII text` or `Unicode text`, which magic
+/// fragments quote in their lines.
+fn description_text_kind(description: &str) -> Option<TextKind> {
+    if description.contains("ASCII text") {
+        Some(TextKind::Ascii)
+    } else if description.contains("Unicode text") {
+        Some(TextKind::Unicode)
+    } else {
+        None
+    }
 }
 
 /// `/* XPM */` text with a `static` declaration in its first 8 KiB. The header
@@ -898,102 +1177,105 @@ mod tests {
     /// [`is_ini_config`] and [`is_ascii_text`]. They avoid the starts that
     /// other magic claims first (`[]`, `[1,` JSON, `#!`, `<`).
     fn ini_fixtures() -> Vec<Vec<u8>> {
-        let mut fixtures: Vec<Vec<u8>> = [
-            // Section files: the second header decides.
-            "[Unit]\nDescription=x\n\n[Service]\nExecStart=/bin/true\n",
-            "[Unit]\nDescription=x\n[Service]\nExecStart=a\n",
-            "[Unit]\n\n[Service]\nExecStart=/bin/true\n",
-            "[A]\nk=v\n[B]\nk=v\n",
-            "[A]\n[B]\nk=v\n",
-            "[A]\n\n[B]\n\n",
-            "[A]\n\n[B]\nxyz\n",
-            "[A]\n\n[B]\n[C]\n",
-            "[A]\nk=v\n[B]\nk=v",
-            "[A]\nk=v\n[B]\r\nk=v\r\n",
-            "[A]\nk=v\n[B]\r\n",
-            "[A]\nk=v\n[B]\n",
-            "[A]\r\nk=v\r\n[B]\r\nk=v\r\n",
-            "[A]\nk=v\n[B]\rk=v\n",
-            "[A]\nk=v\n[B]\tx\n",
-            "[A]\nk=v\n[B] x\nk=v\n",
-            "[A]\nk=v\n[B]  \nk=v\n",
-            "[A]\nk=v\n[B]x\nk=v\n",
-            "[A]\nk=v\nx[B]\nk=v\n",
-            "[A]\nk=v\n  [B]\nk=v\n",
-            "[A]\nk=v\n\t[B]\nk=v\n",
-            "[A B]\nk=v\n[B C]\nk=v\n",
-            "[A]\nk=v\n[B_C]\nk=v\n",
-            "[A]\nk=v\n[B(C)]\nk=v\n",
-            "[A]\nk=v\n[0]\nk=v\n",
-            "[A]\nk=v\n[]\nk=v\n",
-            "[A]\nk=v\n[B.C]\nk=v\n",
-            "[A]\nk=v\n[B-C]\nk=v\n",
-            "[A]\nk=v\n[B:C]\nk=v\n",
-            "[A]\nk=v\n[B/C]\nk=v\n",
-            "[A]\nk=v\n[B[C]]\nk=v\n",
-            "[A]\nk=v\n[B\nk=v\n",
-            "[A.B]\nk=v\n[B]\nk=v\n",
-            "[A-B]\nk=v\n[B]\nk=v\n",
-            "[]\nk=v\n[B]\nk=v\n",
-            "[Service]\nExecStart=/bin/true\n",
-            "[Service]\n",
-            "[Service]",
-            "[Section]\nkey=value\n\n",
-            "[Service]\n\nk=v\n",
-            "[A] x\nk=v\n[B]\nk=v\n",
-            "[A]=v\nk=v\n[B]\nk=v\n",
-            "[A]\t\nk=v\n[B]\nk=v\n",
-            "[\nk=v\n[B]\nk=v\n",
-            "[[A]\nk=v\n[B]\nk=v\n",
-            "[A]\nk=v\n[B]\nk=v\n[\n",
-            "[A]\nk=v\n[B]\nk=v\n[Z]x\n",
-            "[x\n[y]z\n[Service]\nk=v\n",
-            "[x\n#[\n[Service]\nk=v\n",
-            "[A][\nk=v\n[B]\nk=v\n",
-            "[x\nx[y]\n[Service]\nk=v\n",
-            "[x\n[]\n[Service]\nk=v\n",
-            "[x\n\n[B]\nk=v\n",
-            // Other first bytes: no generic INI.
-            "x=1\n[A]\nk=v\n[B]\nk=v\n",
-            "#[A]\nk=v\n[B]\nk=v\n",
-            "# x\n[A]\nk=v\n[B]\nk=v\n",
-            "hello\n[A]\nk=v\n[B]\nk=v\n",
-            "\n[A]\nk=v\n[B]\nk=v\n",
-            "  ;[A]\nk=v\n[B]\nk=v\n",
-            "]\n[A]\nk=v\n[B]\nk=v\n",
-            "=[A]\nk=v\n[B]\nk=v\n",
-            "[A]\nk=v\n\n[B]",
-            // A `;` text: the second `[` anywhere decides, even in a comment.
-            ";c\n[x] junk\n[A]\nk=v\n[B]\nk=v\n",
-            ";c\n; [note]\n[A]\nk=v\n[B]\nk=v\n",
-            ";c\n[see here\n[A]\nk=v\n[B]\nk=v\n",
-            ";c\n; - the [Top] section\n[A]\nk=v\n[B]\nk=v\n",
-            ";c\n[A]\n; - the [Top] section\nk=v\n[B]\nk=v\n",
-            ";c\n[A] x\n[B]\nk=v\n",
-            ";c\n[A]\n; x\n[B]\nk=v\n",
-            ";c\n[A]\nk=v\n",
-            ";c\n[A]\n[B]\n",
-            ";c\n[A]\n[B]\nk=v",
-            "[A]\n; [note]\n[B]\nk=v\n",
-            // Plain text, and the usual text controls.
-            "plain text\n",
-            "a=1\nb=2\n",
-            "ab\n",
-            "a",
-            "[A]",
-            "[A]\nk=v\x1b\n",
-            "[A]\nk=v\x08\n",
-            "[A]\nk=v\x0b\n",
-            "[A]\nk=v\x0c\n",
-            "[A]\nk=\x01\n[B]\nk=v\n",
-            "[A]\nk=v\x00\n[B]\nk=v\n",
-            "[A]\nk=\x7f\n[B]\nk=v\n",
-            "[A]\nk=v\n[B]\nk=v\x7f\n",
-            "[A]\nk=v\n[B]\nk=v\n\x7f",
-        ]
-        .into_iter()
-        .map(|text| text.as_bytes().to_vec())
-        .collect();
+        let mut fixtures: Vec<Vec<u8>> = family_fixtures();
+        fixtures.extend(
+            [
+                // Section files: the second header decides.
+                "[Unit]\nDescription=x\n\n[Service]\nExecStart=/bin/true\n",
+                "[Unit]\nDescription=x\n[Service]\nExecStart=a\n",
+                "[Unit]\n\n[Service]\nExecStart=/bin/true\n",
+                "[A]\nk=v\n[B]\nk=v\n",
+                "[A]\n[B]\nk=v\n",
+                "[A]\n\n[B]\n\n",
+                "[A]\n\n[B]\nxyz\n",
+                "[A]\n\n[B]\n[C]\n",
+                "[A]\nk=v\n[B]\nk=v",
+                "[A]\nk=v\n[B]\r\nk=v\r\n",
+                "[A]\nk=v\n[B]\r\n",
+                "[A]\nk=v\n[B]\n",
+                "[A]\r\nk=v\r\n[B]\r\nk=v\r\n",
+                "[A]\nk=v\n[B]\rk=v\n",
+                "[A]\nk=v\n[B]\tx\n",
+                "[A]\nk=v\n[B] x\nk=v\n",
+                "[A]\nk=v\n[B]  \nk=v\n",
+                "[A]\nk=v\n[B]x\nk=v\n",
+                "[A]\nk=v\nx[B]\nk=v\n",
+                "[A]\nk=v\n  [B]\nk=v\n",
+                "[A]\nk=v\n\t[B]\nk=v\n",
+                "[A B]\nk=v\n[B C]\nk=v\n",
+                "[A]\nk=v\n[B_C]\nk=v\n",
+                "[A]\nk=v\n[B(C)]\nk=v\n",
+                "[A]\nk=v\n[0]\nk=v\n",
+                "[A]\nk=v\n[]\nk=v\n",
+                "[A]\nk=v\n[B.C]\nk=v\n",
+                "[A]\nk=v\n[B-C]\nk=v\n",
+                "[A]\nk=v\n[B:C]\nk=v\n",
+                "[A]\nk=v\n[B/C]\nk=v\n",
+                "[A]\nk=v\n[B[C]]\nk=v\n",
+                "[A]\nk=v\n[B\nk=v\n",
+                "[A.B]\nk=v\n[B]\nk=v\n",
+                "[A-B]\nk=v\n[B]\nk=v\n",
+                "[]\nk=v\n[B]\nk=v\n",
+                "[Service]\nExecStart=/bin/true\n",
+                "[Service]\n",
+                "[Service]",
+                "[Section]\nkey=value\n\n",
+                "[Service]\n\nk=v\n",
+                "[A] x\nk=v\n[B]\nk=v\n",
+                "[A]=v\nk=v\n[B]\nk=v\n",
+                "[A]\t\nk=v\n[B]\nk=v\n",
+                "[\nk=v\n[B]\nk=v\n",
+                "[[A]\nk=v\n[B]\nk=v\n",
+                "[A]\nk=v\n[B]\nk=v\n[\n",
+                "[A]\nk=v\n[B]\nk=v\n[Z]x\n",
+                "[x\n[y]z\n[Service]\nk=v\n",
+                "[x\n#[\n[Service]\nk=v\n",
+                "[A][\nk=v\n[B]\nk=v\n",
+                "[x\nx[y]\n[Service]\nk=v\n",
+                "[x\n[]\n[Service]\nk=v\n",
+                "[x\n\n[B]\nk=v\n",
+                // Other first bytes: no generic INI.
+                "x=1\n[A]\nk=v\n[B]\nk=v\n",
+                "#[A]\nk=v\n[B]\nk=v\n",
+                "# x\n[A]\nk=v\n[B]\nk=v\n",
+                "hello\n[A]\nk=v\n[B]\nk=v\n",
+                "\n[A]\nk=v\n[B]\nk=v\n",
+                "  ;[A]\nk=v\n[B]\nk=v\n",
+                "]\n[A]\nk=v\n[B]\nk=v\n",
+                "=[A]\nk=v\n[B]\nk=v\n",
+                "[A]\nk=v\n\n[B]",
+                // A `;` text: the second `[` anywhere decides, even in a comment.
+                ";c\n[x] junk\n[A]\nk=v\n[B]\nk=v\n",
+                ";c\n; [note]\n[A]\nk=v\n[B]\nk=v\n",
+                ";c\n[see here\n[A]\nk=v\n[B]\nk=v\n",
+                ";c\n; - the [Top] section\n[A]\nk=v\n[B]\nk=v\n",
+                ";c\n[A]\n; - the [Top] section\nk=v\n[B]\nk=v\n",
+                ";c\n[A] x\n[B]\nk=v\n",
+                ";c\n[A]\n; x\n[B]\nk=v\n",
+                ";c\n[A]\nk=v\n",
+                ";c\n[A]\n[B]\n",
+                ";c\n[A]\n[B]\nk=v",
+                "[A]\n; [note]\n[B]\nk=v\n",
+                // Plain text, and the usual text controls.
+                "plain text\n",
+                "a=1\nb=2\n",
+                "ab\n",
+                "a",
+                "[A]",
+                "[A]\nk=v\x1b\n",
+                "[A]\nk=v\x08\n",
+                "[A]\nk=v\x0b\n",
+                "[A]\nk=v\x0c\n",
+                "[A]\nk=\x01\n[B]\nk=v\n",
+                "[A]\nk=v\x00\n[B]\nk=v\n",
+                "[A]\nk=\x7f\n[B]\nk=v\n",
+                "[A]\nk=v\n[B]\nk=v\x7f\n",
+                "[A]\nk=v\n[B]\nk=v\n\x7f",
+            ]
+            .into_iter()
+            .map(|text| text.as_bytes().to_vec())
+            .collect::<Vec<Vec<u8>>>(),
+        );
         // The search window: the header's `[` must start at or before byte 8193.
         for start in [8190, 8192, 8193, 8194, 8200] {
             let mut bytes = b"[A]\n".to_vec();
@@ -1069,7 +1351,32 @@ mod tests {
             return;
         };
         for (bytes, description) in fixtures.iter().zip(&descriptions) {
-            let ini = description.starts_with("Generic INItialization configuration");
+            // The descriptions of the `ini-file` rules (Magdir/windows).
+            const INI_NAMES: [&str; 22] = [
+                "Generic INItialization configuration",
+                "Windows setup INFormation",
+                "Windows desktop.ini",
+                "Windows CONTROL.INI",
+                "Windows PROTOCOL.INI",
+                "Windows WIN.INI",
+                "Windows SYSTEM.INI",
+                "Windows IOS.INI",
+                "Windows boot.ini",
+                "MS-DOS CONFIG.SYS",
+                "MS-DOS MSDOS.SYS",
+                "Microsoft HTML Help Project",
+                "Windows codepage translator",
+                "Windows Explorer Shell Command File",
+                "VIA setup configuration",
+                "InstallShield Language Identifier",
+                "TagInfo",
+                "Flatpak repository reference",
+                "CloneCD CD-image Description",
+                "Total commander directory treeinfo.wc",
+                "Microsoft Windows Autorun file",
+                "cdrtfe Project",
+            ];
+            let ini = INI_NAMES.iter().any(|name| description.starts_with(name));
             assert_eq!(
                 is_ini_config(bytes),
                 ini,
@@ -1090,7 +1397,7 @@ mod tests {
     /// the 64 KiB window edge, UTF-8 and UTF-16 forms, and the magics that name
     /// a text file otherwise (PostScript, OpenSSH keys, JSON, SVG, XPM, Netpbm).
     fn text_fixtures() -> Vec<Vec<u8>> {
-        let mut fixtures: Vec<Vec<u8>> = Vec::new();
+        let mut fixtures: Vec<Vec<u8>> = family_fixtures();
         for byte in 0..=255u8 {
             fixtures.push([b"ab".as_slice(), &[byte], b"cd\n"].concat());
             fixtures.push([b"x=".as_slice(), &[byte], b" au lait\n"].concat());
@@ -1283,6 +1590,92 @@ mod tests {
         fixtures
     }
 
+    /// Fixtures for the `ini-file`, `spell-aff` and magic fragment rules, whose
+    /// descriptions are not `ASCII text`: the Windows names of the INI rules and
+    /// the Hunspell and magic file starts. Each one is shaped by its rule's offsets.
+    fn family_fixtures() -> Vec<Vec<u8>> {
+        [
+            // `ini-file`: the second bracket and the header line after it.
+            "[ [a\n    ]\n",
+            "[ Header\n    1\n    ( \"\" , [] , [] )\n    ]\n",
+            "[![Version ](https://img.shields.io/x)](y)\n\n# Bundler\n",
+            "[![Badge](x)](y)\n[boot]\n",
+            "[autorun]\r\n[boot]\r\n",
+            "[autorun]\r\nopen=x.exe\r\n",
+            "[AUTORUN]\r\n[boot]\r\n",
+            "[Shell]\r\nIconFile=x\r\n",
+            "[Languages]\ncount=1\n",
+            "[TagInfo]\nx=1\n",
+            "[Paths]\r\nx\r\n",
+            "[menu]\nx\n",
+            "[options]\r\nx\r\n",
+            "[Flatpak Ref]\nx\n",
+            "[CloneCD]\n[x]\n",
+            "[SafeList]\n[x]\n",
+            "[boot loader]\n[x]\n",
+            "[x]\nSCF]\r\n[y]\n",
+            "[x]\nversion]\n[y]\n",
+            "[x]\n[Version]\n[y]\n",
+            "[x]\n[FileExplorer]\n[y]\n",
+            "[x]\n[ab\n]\n",
+            "\r\n[A]\nk=v\n[B]\nk=v\n",
+            ";c\nEND CATEGORY\n[A]\nk=v\n[B]\nk=v\n",
+            ";c\n[A]\n]\n",
+            // `spell-aff`: a `#` start with a character set, or a Hunspell keyword.
+            "\u{feff}#----\n@SET [[:Hebrew:]]\n",
+            "\u{feff}SET x\n",
+            "\u{feff}#x\nSET UTF-8\n",
+            "SET UTF-8\n",
+            "SET x\n",
+            "# SET x\n",
+            "# SET UTF-8\n",
+            "# SET ISO8859-1\n",
+            "# SET ISCII-DEVANAGARI\n",
+            "# SET KOI8-R\n",
+            "# SFX A\n",
+            "# x defstringtype\n",
+            "# suffixes\n",
+            "#\n# x\n",
+            "\n#defstringtype\n",
+            "\n# SET x\n",
+            "FLAG long\n",
+            "FLAG\tx\n",
+            "FLAG x\n",
+            "LANG en_US\n",
+            "AF 4\nx\n",
+            "AF x\n1\n",
+            "AF x\n",
+            // magic fragments: the quoted lines of `file(1)`'s magic files.
+            "#objdump: x\n#name: ARM Mapping (ELF version)\n#source: m.s\n",
+            "\n#-----\n# elf: file(1) magic for ELF executables\n# x\n#\n",
+            "\n#-----\n# x\n# y\n# z\n# w\n# v\n",
+            "#--------\n# (1) x\n",
+            "#--------\n(1)\n",
+            "#\n# a regex\tvalue\n",
+            "# comment\nstring\tx\n",
+            "# comment\nshort\tx\n",
+            "#x\n#y\n# ASCII text here\n",
+            "\n$File: x\n# y\n",
+            "\n----\n$File: x\n",
+            "\n#-----\n# file(1) x\n",
+            "\n# x\n!:mime text/x-y\n",
+            "#!/bin/sh\necho x\n",
+            "#!/usr/bin/perl -w\nprint 1;\n",
+            "# x\r\n# y\r\n",
+            "# \u{e9}t\u{e9}\n# ELF\n",
+            "#abc--------\n# (1) x\n",
+            "#abc--------\n# x\n",
+            "\nabc--------\n$File: x\n",
+            "\nabc--------\n# file(1) x\n",
+            "\nabc--------\n# x !:mime\n",
+            "\nabc--------\n# x\n",
+            "\n#!/bin/sh\n# x\n",
+        ]
+        .into_iter()
+        .map(|text| text.as_bytes().to_vec())
+        .collect()
+    }
+
     /// `text_kind` against `file -b` (file 5.47, the version lintian ran with)
     /// on [`text_fixtures`]. lintian's `(ASCII|Unicode) text` and
     /// `\bASCII text\b` are substring tests, so `Non-ISO extended-ASCII text`
@@ -1308,6 +1701,79 @@ mod tests {
                 "ASCII text for {shown:?}: file says {description:?}"
             );
         }
+    }
+
+    /// `ini-file` (Magdir/windows): a `[` at the start, a second bracket and the
+    /// header line it begins. Each expectation is `file(1)` 5.47's description.
+    #[test]
+    fn ini_file_rules_name_generic_ini_and_windows_inf() {
+        // `Generic INItialization configuration`: a header line `    ]` after a second bracket.
+        assert!(is_ini_config(b"[ [a\n    ]\n    x\n"));
+        // The regex region drops its last byte, so a header whose line end is the
+        // last byte of the file is not seen: ASCII text.
+        assert!(!is_ini_config(b"[ [a\n    ]\n"));
+        // `Windows setup INFormation`: `version]` after the second bracket, as in a badge line.
+        assert!(is_ini_config(
+            b"[![Version ](https://img.shields.io/x)](y)\n\n# Bundler\n"
+        ));
+        // `Windows setup INFormation`: a line that starts `version]`.
+        assert!(is_ini_config(b"[x]\nversion]\n[y]\n"));
+        // `Microsoft Windows Autorun file`: `autorun` at the first bracket.
+        assert!(is_ini_config(b"[autorun]\r\nopen=x.exe\r\n"));
+        // `Generic INItialization configuration`: a CRLF line end starts it too.
+        assert!(is_ini_config(b"\r\n[A]\nk=v\n[B]\nk=v\n"));
+        // ASCII text: no header line after the second bracket, or a single section.
+        assert!(!is_ini_config(
+            b"[ Header\n    1\n    ( \"\" , [] , [] )\n    [ Str \"x\" ]\n"
+        ));
+        assert!(!is_ini_config(b"[Service]\nExecStart=/bin/true\n"));
+        // A `;` comment that holds the policy template terms is not the INI rules.
+        assert!(!is_ini_config(b";c\nEND CATEGORY\n[A]\nk=v\n[B]\nk=v\n"));
+        assert!(!is_text(
+            b"[![Version ](https://img.shields.io/x)](y)\n\n# Bundler\n"
+        ));
+    }
+
+    /// `spell-aff` (Magdir/ispell): Ispell, MySpell and Hunspell affix files,
+    /// described `affix definition`, by the callers' starts and keywords.
+    #[test]
+    fn spell_aff_rules_name_hunspell_affix_files() {
+        // A byte order mark, then `SET ` (the icu4j transliteration tests).
+        assert!(is_spell_aff(b"\xef\xbb\xbf#----\n@SET [[:Hebrew:]]\n"));
+        // A `SET ` at the start, and the `FLAG ` and `AF ` keywords.
+        assert!(is_spell_aff(b"SET UTF-8\n"));
+        assert!(is_spell_aff(b"SET x\n"));
+        assert!(is_spell_aff(b"FLAG long\n"));
+        assert!(is_spell_aff(b"AF 4\nx\n"));
+        // A comment with a character set after `SET `.
+        assert!(is_spell_aff(b"# SET UTF-8\n"));
+        // A comment with a `SET ` that names no character set is ASCII text.
+        assert!(!is_spell_aff(b"# SET x\n"));
+        assert!(!is_spell_aff(b"SET"));
+    }
+
+    /// `magic-fragment` (Magdir/magic): the description `file(1)` gives a magic
+    /// file, with the first lines quoted, which lintian's `\bELF\b` reads.
+    #[test]
+    fn magic_fragments_quote_their_first_lines() {
+        let fragment = b"# x\n#name: y (ELF version)\n#short\tz\n";
+        assert_eq!(
+            magic_fragment_description(fragment).as_deref(),
+            Some(
+                "magic text fragment for file(1) cmd, 1st line \"# x\", 2nd line \
+                 \"#name: y (ELF version)\", 3rd line \"#short\\011z\", 4th line \"\""
+            )
+        );
+        // Not text to lintian: no quoted line says `ASCII text`.
+        assert_eq!(text_kind(fragment), None);
+        // A quoted `ASCII text` is text to lintian's `(ASCII|Unicode) text`.
+        assert_eq!(
+            text_kind(b"# x\n#name: ASCII text\n#short\tz\n"),
+            Some(TextKind::Ascii)
+        );
+        // A `#!` script is not a magic fragment: its own rules name it.
+        assert_eq!(magic_fragment_description(b"#!/bin/sh\n# ELF\n"), None);
+        assert!(is_ascii_text(b"#!/bin/sh\n# ELF\n"));
     }
 
     #[test]

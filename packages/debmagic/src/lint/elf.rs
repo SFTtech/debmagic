@@ -21,6 +21,7 @@ use goblin::container::{Container, Ctx};
 use goblin::elf::section_header::{
     SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERNEED, SHT_STRTAB, SHT_SYMTAB,
 };
+use goblin::elf::sym::STB_LOCAL;
 use goblin::elf::{Dynamic, Elf, ProgramHeader, dynamic, header, program_header};
 use goblin::options::ParseOptions;
 
@@ -204,7 +205,10 @@ impl ElfFacts {
             section_names,
             section_sizes,
             errors,
-            warnings: link_warnings(whole.as_ref()),
+            warnings: link_warnings(whole.as_ref())
+                .into_iter()
+                .chain(symbol_table_warnings(whole.as_ref()))
+                .collect(),
         };
 
         let mut is_pie = false;
@@ -414,8 +418,9 @@ impl ElfFacts {
     /// The warning lines lintian's ELF parser keeps from `readelf` (its
     /// `WARNINGS`), each prefixed with the `readelf` paragraph it came from
     /// (`In section headers: `), in the order `readelf` prints them. Only the
-    /// `Link field` warning is modelled, see [`link_warnings`]; other
-    /// `readelf` warnings are not.
+    /// `Link field` warning ([`link_warnings`]) and the `.dynsym` LOCAL symbol
+    /// index warning (`In symbol table: `) are modelled; other `readelf`
+    /// warnings are not.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -512,6 +517,37 @@ fn link_warnings(elf: Option<&Elf>) -> Vec<String> {
             format!(
                 "In section headers: [{index:>2}]: Link field ({}) should index a string section.",
                 section.sh_link
+            )
+        })
+        .collect()
+}
+
+/// The `readelf --dyn-syms` warning for each LOCAL symbol at an index at or
+/// past the `sh_info` of `.dynsym` (the first non-local symbol): `local symbol
+/// N found at index >= .dynsym's sh_info value of M`, which lintian keeps under
+/// the `symbol table` paragraph.
+fn symbol_table_warnings(elf: Option<&Elf>) -> Vec<String> {
+    let Some(elf) = elf else {
+        return Vec::new();
+    };
+    let Some(dynsym) = elf
+        .section_headers
+        .iter()
+        .find(|section| section.sh_type == SHT_DYNSYM)
+    else {
+        return Vec::new();
+    };
+    let name = elf.shdr_strtab.get_at(dynsym.sh_name).unwrap_or_default();
+    let info = dynsym.sh_info;
+    elf.dynsyms
+        .iter()
+        .enumerate()
+        .filter(|(index, symbol)| {
+            symbol.st_bind() == STB_LOCAL && u64::try_from(*index).is_ok_and(|i| i >= u64::from(info))
+        })
+        .map(|(index, _)| {
+            format!(
+                "In symbol table: local symbol {index} found at index >= {name}'s sh_info value of {info}"
             )
         })
         .collect()
@@ -1280,6 +1316,19 @@ pub(crate) fn set_section_link(elf: &mut [u8], index: usize, link: u32) {
     // Elf64_Shdr is 64 bytes; sh_link is at offset 40.
     let at = shoff + index * 64 + 40;
     elf[at..at + 4].copy_from_slice(&link.to_le_bytes());
+}
+
+/// Sets `sh_info` of the Section header at `index` of a 64-bit ELF object
+/// built by [`TestElf::build`].
+#[cfg(test)]
+pub(crate) fn set_section_info(elf: &mut [u8], index: usize, info: u32) {
+    let shoff = usize::try_from(u64::from_le_bytes(
+        elf[0x28..0x30].try_into().expect("e_shoff"),
+    ))
+    .expect("e_shoff fits");
+    // Elf64_Shdr is 64 bytes; sh_info is at offset 44.
+    let at = shoff + index * 64 + 44;
+    elf[at..at + 4].copy_from_slice(&info.to_le_bytes());
 }
 
 #[cfg(test)]

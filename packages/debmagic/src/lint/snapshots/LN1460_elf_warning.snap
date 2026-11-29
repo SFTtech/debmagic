@@ -4,4 +4,5 @@ source: packages/debmagic/src/lint/tester.rs
 P: example (binary): elf-warning (LN1460) In section headers: [ 1]: Link field (0) should index a string section. [usr/bin/hello]
 P: example (binary): elf-warning (LN1460) In section headers: [ 1]: Link field (1) should index a string section. [usr/lib/libhello.so]
 P: example (binary): elf-warning (LN1460) In section headers: [ 1]: Link field (0) should index a string section. [usr/bin/hello-link]
+P: example (binary): elf-warning (LN1460) In symbol table: local symbol 0 found at index >= .dynsym's sh_info value of 0 [usr/bin/hello]
 P: example (udeb): elf-warning (LN1460) In section headers: [ 1]: Link field (0) should index a string section. [usr/bin/hello]

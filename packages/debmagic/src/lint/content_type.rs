@@ -813,6 +813,95 @@ fn matlab_major(bytes: &[u8]) -> Option<u32> {
     std::str::from_utf8(&digits).ok()?.parse().ok()
 }
 
+/// The size of a tar header block, `RECORDSIZE` in `file(1)`'s `is_tar.c`.
+pub(crate) const TAR_BLOCK: usize = 512;
+
+/// Whether `file(1)` 5.47 names `bytes` a tar archive, by either test that
+/// precedes the MS-DOS `MZ` test: the header checksum of `is_tar.c`, which
+/// `file(1)` runs before its magic database, and the V7 header test of
+/// `magic/Magdir/archive` (see [`is_v7_tar_header`]), whose root has strength
+/// 55 against the MS-DOS `MZ` root's 50. An ELF file is not named a tar
+/// archive by the V7 test: its magic has strength 70.
+pub(crate) fn is_tar_archive(bytes: &[u8]) -> bool {
+    is_tar_checksum(bytes) || (!bytes.starts_with(b"\x7fELF") && is_v7_tar_header(bytes))
+}
+
+/// `is_tar` of `is_tar.c`: the first 512 bytes are a tar header whose checksum
+/// field holds the sum of the header's bytes with the field counted as blanks.
+/// A header whose name ends in `/gpkg-1` (a Gentoo GLEP 78 binary package) is
+/// left to the magic rules.
+fn is_tar_checksum(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.get(..TAR_BLOCK) else {
+        return false;
+    };
+    let name = &header[..100];
+    if let Some(nul) = name.iter().position(|&byte| byte == 0)
+        && nul >= 8
+        && &name[nul - 7..nul] == b"/gpkg-1"
+    {
+        return false;
+    }
+    let Some(recorded) = tar_octal(&header[148..156]) else {
+        return false;
+    };
+    let mut sum: i64 = header.iter().map(|&byte| i64::from(byte)).sum();
+    // `char` is signed in `is_tar.c`, so the subtracted bytes are too.
+    for &byte in &header[148..156] {
+        sum -= i64::from(byte as i8);
+    }
+    sum += i64::from(b' ') * 8;
+    sum == recorded
+}
+
+/// `from_oct` of `is_tar.c`: the octal value of a header field after its
+/// leading blanks, which ends at a NUL or a blank. `None` where the C code
+/// returns -1 (an all-blank field, or a digit run followed by another byte).
+fn tar_octal(field: &[u8]) -> Option<i64> {
+    fn is_c_space(byte: u8) -> bool {
+        matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
+    }
+    let mut pos = 0;
+    while pos < field.len() && is_c_space(field[pos]) {
+        pos += 1;
+    }
+    if pos == field.len() && !field.is_empty() {
+        return None;
+    }
+    let mut value = 0i64;
+    while pos < field.len() && (b'0'..=b'7').contains(&field[pos]) {
+        value = value * 8 + i64::from(field[pos] - b'0');
+        pos += 1;
+    }
+    match field.get(pos) {
+        Some(&byte) if byte != 0 && !is_c_space(byte) => None,
+        _ => Some(value),
+    }
+}
+
+/// The V7 header test of `magic/Magdir/archive`: a 512-byte block whose root
+/// is an `MZ`-like pair (`beshort` within `0x1F00..0xFCFD`) with a NUL quad at
+/// offset 500, a NUL-masked word at 508, and the mode, checksum and
+/// checksum-end bytes of a tar header (`ubyte&0xC8 = 0` at 100 and 101,
+/// `ubyte&0xDF = 0` at 155, `ubyte&0xEF = 0x20` at 148). Its children all end
+/// in a tar description, so the test names the block a tar archive; the
+/// specific sub-formats (`tar-cbt`, `tar-ova`, `tar-avm`, `tar-webmin`,
+/// `tar-nvram`) are not told apart here.
+fn is_v7_tar_header(bytes: &[u8]) -> bool {
+    let Some(block) = bytes.get(..TAR_BLOCK) else {
+        return false;
+    };
+    let head = u16::from_be_bytes([block[0], block[1]]);
+    if head <= 0x1F00 || head >= 0xFCFD || block[500..508] != [0; 8] {
+        return false;
+    }
+    let word = u32::from_be_bytes([block[508], block[509], block[510], block[511]]);
+    word & 0x8B9E_8DFF == 0
+        && block[100] & 0xC8 == 0
+        && block[101] & 0xC8 == 0
+        && block[155] & 0xDF == 0
+        && block[148] & 0xEF == 0x20
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1091,6 +1180,58 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), fixtures.len(), "one description per fixture");
         Some(lines)
+    }
+
+    /// A tar header block of 512 bytes, `MZ`-prefixed when `name` says so, with
+    /// the mode and checksum fields of a V7 header and no checksum value.
+    fn v7_block(name: &[u8]) -> Vec<u8> {
+        let mut block = vec![0u8; TAR_BLOCK];
+        block[..name.len()].copy_from_slice(name);
+        block[100..108].copy_from_slice(b"0000644\0");
+        block[108..116].copy_from_slice(b"0000000\0");
+        block[116..124].copy_from_slice(b"0000000\0");
+        block[124..136].copy_from_slice(b"00000000000\0");
+        block[136..148].copy_from_slice(b"00000000000\0");
+        block[148..156].copy_from_slice(b"0000000\0");
+        block
+    }
+
+    /// The same block with its checksum field written as `is_tar.c` reads it:
+    /// the sum of the bytes with the field counted as blanks, octal, NUL, blank.
+    fn with_checksum(mut block: Vec<u8>) -> Vec<u8> {
+        block[148..156].copy_from_slice(b"        ");
+        let sum: u32 = block.iter().map(|&byte| u32::from(byte)).sum();
+        block[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        block
+    }
+
+    #[test]
+    fn tar_archives_agree_with_file_on_generated_fixtures() {
+        let mut fixtures = vec![
+            v7_block(b"MZ"),
+            v7_block(b"hello.txt"),
+            with_checksum(v7_block(b"MZ")),
+            with_checksum(v7_block(b"hello.txt")),
+            v7_block(b"MZ")[..511].to_vec(),
+        ];
+        let mut not_tar = v7_block(b"MZ");
+        not_tar[500] = 1;
+        fixtures.push(not_tar);
+        let mut elf = v7_block(b"\x7fELF");
+        elf[4] = 2;
+        fixtures.push(elf);
+        let Some(descriptions) = file_descriptions(&fixtures) else {
+            eprintln!("file(1) 5.47 or newer is not installed; skipping the differential test");
+            return;
+        };
+        for (bytes, description) in fixtures.iter().zip(&descriptions) {
+            assert_eq!(
+                is_tar_archive(bytes),
+                description.contains("tar archive"),
+                "tar for {:?}: file says {description:?}",
+                String::from_utf8_lossy(&bytes[..bytes.len().min(8)])
+            );
+        }
     }
 
     #[test]

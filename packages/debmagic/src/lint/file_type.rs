@@ -1,4 +1,4 @@
-use super::content_type::{TEXT_WINDOW, is_ascii_text_byte};
+use super::content_type::{TEXT_WINDOW, is_ascii_text_byte, is_tar_archive};
 
 /// Parsed binary classification of an Entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,6 +25,12 @@ impl FileType {
 
     /// Classify bytes. Unrecognized, truncated, or non-ELF/PE/MZ is `None`.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        // `file(1)` names a tar archive before the MS-DOS, LZ and ELF magic (its
+        // `is_tar` runs first, and the V7 header test outranks the `MZ` root), so
+        // an `MZ`-prefixed tar block is not a DOS executable.
+        if is_tar_archive(bytes) {
+            return None;
+        }
         if is_lz_dos_candidate(bytes) {
             return is_lz_dos(bytes).then_some(Self::DosMz);
         }
@@ -280,6 +286,21 @@ mod tests {
     #[test]
     fn mz_without_pe_is_dos_mz() {
         assert_eq!(FileType::from_bytes(b"MZ\0\0not pe"), Some(FileType::DosMz));
+    }
+
+    /// An `MZ`-prefixed tar header block is `tar archive (V7)` for `file(1)`: its
+    /// V7 header test (strength 55) outranks the MS-DOS `MZ` root (50), so the
+    /// block is no DOS executable (lintian's `MS-DOS` file type does not match).
+    #[test]
+    fn mz_prefixed_tar_block_is_not_dos_mz() {
+        let mut block = vec![0u8; 512];
+        block[..2].copy_from_slice(b"MZ");
+        block[100..108].copy_from_slice(b"0000644\0");
+        block[148..156].copy_from_slice(b"0000000\0");
+        assert_eq!(FileType::from_bytes(&block), None);
+        // Without the tar header bytes it is still a DOS executable.
+        block[500] = 1;
+        assert_eq!(FileType::from_bytes(&block), Some(FileType::DosMz));
     }
 
     /// A Linux ARM64 kernel `Image` starts with an MZ stub and carries the

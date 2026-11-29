@@ -347,6 +347,10 @@ struct TarMember {
 fn tarball_members(path: &Path) -> anyhow::Result<Vec<TarMember>> {
     let mut archive = tar::Archive::new(open_tarball(path)?);
     let mut members = Vec::new();
+    // A GNU long name (`L`) record's body names the member after it. tar-rs
+    // reads it only from ustar or GNU headers, so one with another version
+    // field reaches here as an entry of its own, and is read the same way.
+    let mut long_name: Option<PathBuf> = None;
     for entry in archive
         .entries()
         .with_context(|| format!("reading {}", path.display()))?
@@ -357,18 +361,37 @@ fn tarball_members(path: &Path) -> anyhow::Result<Vec<TarMember>> {
         if entry.header().entry_type().is_pax_global_extensions() {
             continue;
         }
-        let name = entry
-            .path()
-            .with_context(|| format!("reading {}", path.display()))?;
+        if entry.header().entry_type().is_gnu_longlink() {
+            continue;
+        }
+        if entry.header().entry_type().is_gnu_longname() {
+            let mut body = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut body)
+                .with_context(|| format!("reading {}", path.display()))?;
+            let name = body.split(|&byte| byte == 0).next().unwrap_or_default();
+            let name = <OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(name);
+            long_name = Some(PathBuf::from(name));
+            continue;
+        }
+        let name = match long_name.take() {
+            Some(name) => name,
+            None => entry
+                .path()
+                .with_context(|| format!("reading {}", path.display()))?
+                .into_owned(),
+        };
         let Some(normalized) = normalize_member_path(&name) else {
             continue;
         };
         let kind = entry.header().entry_type();
         let mtime = pax_mtime(&mut entry).or_else(|| tarball_header_mtime(entry.header()));
+        // A V7 header has no directory type: a regular entry whose name ends
+        // in `/` is a directory, as Archive::Tar, which lintian reads, decides.
+        let named_directory = name.as_os_str().as_encoded_bytes().ends_with(b"/");
         members.push(TarMember {
             path: normalized,
-            is_dir: kind.is_dir(),
-            is_file: kind.is_file() || kind.is_hard_link(),
+            is_dir: kind.is_dir() || (kind.is_file() && named_directory),
+            is_file: (kind.is_file() && !named_directory) || kind.is_hard_link(),
             mtime,
         });
     }
@@ -709,6 +732,71 @@ mod tests {
 
     /// A member whose ustar header says mtime 0 but whose pax `mtime` record
     /// gives the real time is dated by the record, truncated to whole seconds.
+    /// A ustar-shaped header whose version field is `\0\0`, so tar-rs reads it
+    /// as a plain entry and leaves its GNU long-name records in place.
+    fn raw_header(name: &[u8], typeflag: u8, size: usize) -> [u8; 512] {
+        let mut header = [0u8; 512];
+        let kept = name.len().min(100);
+        header[..kept].copy_from_slice(&name[..kept]);
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[108..116].copy_from_slice(b"0000000\0");
+        header[116..124].copy_from_slice(b"0000000\0");
+        header[124..136].copy_from_slice(format!("{size:011o}\0").as_bytes());
+        header[136..148].copy_from_slice(b"00000000000\0");
+        header[148..156].copy_from_slice(b"        ");
+        header[156] = typeflag;
+        header[257..263].copy_from_slice(b"ustar\0");
+        let sum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        header
+    }
+
+    #[test]
+    fn gnu_long_name_records_name_the_following_member() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("example_1.0.orig.tar");
+        let long = format!("example-1.0/{}file.c", "deep/".repeat(25));
+        let body = format!("{long}\0");
+        let mut tar = Vec::new();
+        tar.extend(raw_header(b"././@LongLink", b'L', body.len()));
+        tar.extend(body.as_bytes());
+        tar.resize(tar.len().next_multiple_of(512), 0);
+        tar.extend(raw_header(&long.as_bytes()[..100], b'0', 5));
+        tar.extend(b"text\n");
+        tar.resize(tar.len().next_multiple_of(512), 0);
+        tar.extend([0u8; 1024]);
+        fs::write(&path, &tar)?;
+        let members = tarball_members(&path)?;
+        let names: Vec<&Path> = members.iter().map(|member| member.path.as_path()).collect();
+        assert_eq!(names, [Path::new(&long)]);
+        Ok(())
+    }
+
+    #[test]
+    fn v7_directory_name_is_a_directory() -> anyhow::Result<()> {
+        let dir = TempDir::new()?;
+        let path = dir.path().join("example_1.0.orig.tar");
+        let mut tar = Vec::new();
+        tar.extend(raw_header(b"example-1.0/", b'\0', 0));
+        tar.extend(raw_header(b"example-1.0/README", b'\0', 5));
+        tar.extend(b"text\n");
+        tar.resize(tar.len().next_multiple_of(512), 0);
+        tar.extend([0u8; 1024]);
+        fs::write(&path, &tar)?;
+        let members = tarball_members(&path)?;
+        let top = members
+            .iter()
+            .find(|member| member.path == Path::new("example-1.0"))
+            .expect("top directory member");
+        assert!(top.is_dir && !top.is_file);
+        let readme = members
+            .iter()
+            .find(|member| member.path == Path::new("example-1.0/README"))
+            .expect("README member");
+        assert!(readme.is_file && !readme.is_dir);
+        Ok(())
+    }
+
     #[test]
     fn pax_mtime_overrides_the_header_mtime() -> anyhow::Result<()> {
         let dir = TempDir::new()?;

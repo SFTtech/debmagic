@@ -574,6 +574,17 @@ impl<'a> BinaryPackageContext<'a> {
     }
 }
 
+/// The Patched tree a visiting Rule reads, for the Source package `package`.
+/// Lintian's `Check::visit_files` leaves the test suite `t/` of its own Source
+/// package out of the Patched visits; no other Source package is trimmed.
+fn patched_visit_tree(package: &str, tree: FileTree) -> FileTree {
+    if package == "lintian" {
+        tree.without_prefix("t")
+    } else {
+        tree
+    }
+}
+
 pub(crate) struct SourcePackageData {
     path: PathBuf,
     package_name: String,
@@ -615,7 +626,7 @@ impl SourcePackageData {
         let orig_cell = OnceLock::new();
         let _ = orig_cell.set(Ok(orig));
         let patched_cell = OnceLock::new();
-        let _ = patched_cell.set(Ok(patched));
+        let _ = patched_cell.set(Ok(patched_visit_tree(&package_name, patched)));
         Self {
             path,
             package_name,
@@ -685,8 +696,16 @@ impl SourcePackageData {
         }
     }
 
+    /// The Patched tree every visiting Check reads. Lintian's `Check::visit_files`
+    /// leaves the test suite `t/` of its own Source package out of the Patched
+    /// visits, so that exclusion is made here, once, for every Rule.
     pub(super) fn patched_files(&self) -> Result<&FileTree, &str> {
-        self.tree(&self.patched, |extract| extract.patched_files())
+        self.tree(&self.patched, |extract| {
+            Ok(patched_visit_tree(
+                &self.package_name,
+                extract.patched_files()?,
+            ))
+        })
     }
 
     fn tree<'a>(

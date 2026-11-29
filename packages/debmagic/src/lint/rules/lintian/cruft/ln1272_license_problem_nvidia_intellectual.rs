@@ -1,9 +1,7 @@
-use std::sync::LazyLock;
-
 use crate::declare_rule;
 use crate::lint::context::SourceContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
-use crate::lint::license_text::{self, BadLicense};
+use crate::lint::license_text;
 use crate::lint::rule::SourceRule;
 
 pub struct LicenseProblemNvidiaIntellectual;
@@ -28,22 +26,16 @@ declare_rule! {
     experimental = false,
 }
 
-static NVIDIA: LazyLock<BadLicense> = LazyLock::new(|| {
-    BadLicense::new(
-        &["license", "intellectual", "retain", "property"],
-        &[
-            "retain all intellectual property and proprietary rights in and to this software and related documentation",
-        ],
-        None,
-    )
-});
-
 impl SourceRule for LicenseProblemNvidiaIntellectual {
     fn run(&self, ctx: &mut SourceContext<'_>) {
-        let texts = license_text::shared_text_files(ctx);
-        let flagged: Vec<_> = texts
+        // Unlike the other cruft Rules this reads every text file: the NVIDIA
+        // clause is what suppresses the others (see `shared_text_files`).
+        let Some(files) = ctx.files() else {
+            return;
+        };
+        let flagged: Vec<_> = license_text::text_files(files)
             .iter()
-            .filter(|file| NVIDIA.matches(file))
+            .filter(|file| license_text::nvidia_clause(file))
             .map(|file| file.path.clone())
             .collect();
         for path in flagged {

@@ -19,7 +19,9 @@ declare_rule! {
     /// `etc/apache2/{conf,site}-{available,enabled}/`, or `etc/apache2/conf.d/`.
     /// Only shell maintainer scripts are read, and a line that starts with `#`
     /// is a comment. Extra is empty, so the Location (the script and line) is
-    /// part of the message. The web server packages are exempt.
+    /// part of the message. The web server packages are not exempt: lintian's
+    /// web-server exemption covers its installed-files hook only, and this
+    /// check runs on the maintainer scripts.
     Apache2ReverseDependencyCallsInvokeRcD,
     code = "LN0848",
     tag = "apache2-reverse-dependency-calls-invoke-rc.d",
@@ -32,9 +34,6 @@ static INVOKE_RC_D: LazyLock<Regex> =
 
 impl BinaryPackageRule for Apache2ReverseDependencyCallsInvokeRcD {
     fn run(&self, ctx: &mut BinaryPackageContext<'_>) {
-        if scan::is_web_server(ctx.package_name()) {
-            return;
-        }
         let Some(data) = ctx.data_files() else {
             return;
         };
@@ -95,13 +94,15 @@ mod tests {
                 &conf,
                 &[("postinst", "#!/usr/bin/perl\ninvoke-rc.d apache2 reload\n")],
             ),
+        ];
+        let fail = vec![
+            // The web server packages are not exempt (lintian's exemption is
+            // for the installed-files hook).
             case(
                 &conf,
                 &[("postinst", "#!/bin/sh\ninvoke-rc.d apache2 reload\n")],
             )
             .package("apache2"),
-        ];
-        let fail = vec![
             case(
                 &conf,
                 &[

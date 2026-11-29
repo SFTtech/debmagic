@@ -1818,6 +1818,63 @@ mod override_application_tests {
         Ok(())
     }
 
+    /// The unused-override messages of a run over one Source tree with
+    /// `overrides`, whose selected Rules are `codes`. `ran` is the Tag of a
+    /// Source Rule that ran on the tree and reported nothing.
+    fn unused_messages(
+        overrides: &str,
+        codes: &[&'static str],
+        ran: Option<&'static str>,
+    ) -> anyhow::Result<Vec<String>> {
+        let (_dir, data) = tree_with_overrides(overrides)?;
+        let selected: HashSet<Code> = std::iter::once("LN1779")
+            .chain(codes.iter().copied())
+            .map(Code::from_static)
+            .collect();
+        let mut stages: Vec<Stage> = ran
+            .map(|tag| stage(Owner::Source, tag, Vec::new()))
+            .into_iter()
+            .collect();
+        apply_overrides(
+            OverrideMode::Hide,
+            &selected,
+            &[Processable::Tree(&data)],
+            &mut stages,
+        )?;
+        Ok(stages
+            .iter()
+            .flat_map(|stage| stage.diagnostics.iter())
+            .filter(|diagnostic| diagnostic.tag.0 == "unused-override")
+            .map(|diagnostic| diagnostic.message.clone())
+            .collect())
+    }
+
+    /// A name-spaced Tag (`team/pkg-perl/testsuite/no-team-tests`) reaches its
+    /// Rule under the bare name, so its override is unused when the Rule is quiet.
+    #[test]
+    fn name_spaced_override_is_unused_when_its_rule_is_quiet() -> anyhow::Result<()> {
+        let found = unused_messages(
+            "team/pkg-perl/testsuite/no-team-tests autopkgtest\n",
+            &["LN1786"],
+            Some("no-team-tests"),
+        )?;
+        assert_eq!(found, ["team/pkg-perl/testsuite/no-team-tests autopkgtest"]);
+        Ok(())
+    }
+
+    /// The pkg-js check of the same bare name is not the pkg-perl Rule, so its
+    /// override takes no part, whatever that Rule reports.
+    #[test]
+    fn name_spaced_override_of_another_check_takes_no_part() -> anyhow::Result<()> {
+        let found = unused_messages(
+            "team/pkg-js/testsuite/no-team-tests autopkgtest\n",
+            &["LN1786"],
+            Some("no-team-tests"),
+        )?;
+        assert!(found.is_empty(), "{found:?}");
+        Ok(())
+    }
+
     /// lintian `Group.pm` tries the patterns of a Tag with `sort_by { length }`
     /// (List::UtilsBy compares the lengths as strings), so `10` comes before `9`:
     /// of two matching patterns the longer one suppresses the Diagnostic.

@@ -501,6 +501,17 @@ impl FileTree {
         }
     }
 
+    /// This tree without the Entries under `prefix` (a directory, compared by
+    /// whole path components). Same root, and the Entries stay sorted.
+    pub(crate) fn without_prefix(self, prefix: &str) -> Self {
+        let Self { root, entries, .. } = self;
+        let kept = entries
+            .into_iter()
+            .filter(|entry| !entry.path().starts_with(prefix))
+            .collect();
+        Self::from_entries(root, kept)
+    }
+
     /// Lintian's `$item->md5sum`: the lowercase hex MD5 of a regular file's or
     /// hardlink's bytes. An Entry of this tree is digested once and the digest
     /// is shared by every Rule that asks. `None` for other kinds of Entry and
@@ -1510,6 +1521,22 @@ mod md5_tests {
             "digest cached after first ask"
         );
         assert_eq!(tree.md5sum(entry), first);
+    }
+
+    #[test]
+    fn without_prefix_drops_whole_components_only() {
+        let tree = FileTree::from_entries(
+            None,
+            vec![
+                Entry::directory("t/"),
+                Entry::regular_file("t/a.c", None, None),
+                Entry::regular_file("tests/b.c", None, None),
+                Entry::regular_file("src/t/c.c", None, None),
+            ],
+        )
+        .without_prefix("t");
+        let paths: Vec<_> = tree.entries().iter().map(|entry| entry.path()).collect();
+        assert_eq!(paths, [Path::new("src/t/c.c"), Path::new("tests/b.c")],);
     }
 
     #[test]

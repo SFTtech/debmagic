@@ -468,8 +468,19 @@ fn applies_to_binary_package(processable_type: &str) -> bool {
 /// that run on a lone `.deb` (`runs_without_dsc`): a deb recipe is
 /// linted as a Group of one installable.
 pub fn catalogued_binary_package_tags() -> HashSet<String> {
-    catalogued_tags_with_impl(&["impl BinaryPackageRule for", "fn runs_without_dsc"])
+    let mut tags =
+        catalogued_tags_with_impl(&["impl BinaryPackageRule for", "fn runs_without_dsc"]);
+    for tag in BINARY_HINTS_NEEDING_A_SOURCE {
+        tags.remove(*tag);
+    }
+    tags
 }
+
+/// Tags a Group Rule reports only with the source package present. Their
+/// binary recipe hints come from lintian's run with the `.dsc`; a lone `.deb`
+/// subject gets `cannot-check-...` instead, which its Rule reports. The group
+/// case checks these hints.
+const BINARY_HINTS_NEEDING_A_SOURCE: &[&str] = &["usr-share-doc-symlink-to-foreign-package"];
 
 /// Tags of LN Rules that implement `SourceRule` or `OverrideRule` (the override
 /// pass runs on the Source package too).
@@ -763,6 +774,7 @@ pub fn assert_source_tree_parity(recipe_rel: &str) {
     let mut expected = catalogued_source_tree_hints(&recipe, &catalogued);
     drop_expected_hints_for_unvendorable_files(recipe_rel, &mut expected);
     drop_expected_hints_for_non_native_upstream(recipe_rel, &mut expected);
+    drop_expected_hints_for_cpython_38_pyc(recipe_rel, &mut expected);
     assert!(
         !expected.is_empty(),
         "{recipe_rel}: listed Parity recipe has no catalogued Source-tree hints"
@@ -2625,6 +2637,7 @@ pub fn assert_source_package_parity(recipe_rel: &str) {
     let mut expected = catalogued_source_package_hints(&recipe, &tags);
     drop_expected_hints_for_unvendorable_files(recipe_rel, &mut expected);
     drop_expected_hints_for_non_native_upstream(recipe_rel, &mut expected);
+    drop_expected_hints_for_cpython_38_pyc(recipe_rel, &mut expected);
     assert!(
         !expected.is_empty(),
         "{recipe_rel}: listed Parity recipe has no catalogued Source-package hints"
@@ -2834,6 +2847,29 @@ fn drop_expected_hints_for_non_native_upstream(recipe_rel: &str, hints: &mut Vec
         return;
     }
     hints.retain(|hint| !NON_NATIVE_UPSTREAM_SOURCE_CONTAINS_TAGS.contains(&hint.tag.as_str()));
+}
+
+/// The `python-object` and `source-is-missing` expectations of recipe
+/// `checks/cruft/cruft-general-upstream` for its two CPython 3.8 files
+/// (`__pycache__/fake.cpython-38.pyc` and `.opt-1.pyc`, both magic 3413).
+/// Its vendored expectation predates file 5.47's CPython 3.8+ wording
+/// (`Byte-compiled Python module for CPython 3.8`), which lintian 2.144.0's
+/// `python N byte-compiled` regex does not match, so lintian does not report
+/// that file. Only these two expectations are dropped; the recipe's other hints
+/// stay compared.
+fn drop_expected_hints_for_cpython_38_pyc(recipe_rel: &str, hints: &mut Vec<ParityHint>) {
+    if recipe_rel != "checks/cruft/cruft-general-upstream" {
+        return;
+    }
+    hints.retain(|hint| {
+        !(matches!(
+            hint.tag.as_str(),
+            "source-is-missing" | "source-contains-prebuilt-python-object"
+        ) && matches!(
+            hint.extra.trim_start_matches('[').trim_end_matches(']'),
+            "__pycache__/fake.cpython-38.pyc" | "__pycache__/fake.cpython-38.opt-1.pyc"
+        ))
+    });
 }
 
 fn drop_hints_for_unvendorable_files(recipe_rel: &str, hints: &mut Vec<ParityHint>) {

@@ -65,7 +65,10 @@ mod tests {
          Architecture: all\n\
          Description: example\n extra\n";
 
-    /// Python 3.8 (magic 3413) and 2.7 (62211) code objects.
+    /// Python 3.7 (magic 3390, `file(1)`: `python 3.7 byte-compiled`) and 2.7
+    /// (62211) code objects. Python 3.8 (magic 3413) is described as
+    /// `Byte-compiled Python module for CPython 3.8`, which lintian does not match.
+    const PYTHON37: &[u8] = b">\x0d\r\n\0\0\0\0rest";
     const PYTHON38: &[u8] = b"U\x0d\r\n\0\0\0\0rest";
     const PYTHON27: &[u8] = b"\x03\xf3\r\n\0\0\0\0rest";
     /// A pcapng Section Header Block: its first four bytes read as the magic 3338
@@ -88,6 +91,8 @@ mod tests {
             vec![
                 ("debian/control", TestFile::from(CONTROL)),
                 ("fake.py", TestFile::new("import fake\n")),
+                // CPython 3.8 is `Byte-compiled Python module`, not `python 3.8 byte-compiled`.
+                ("fake38.pyc", TestFile::from_bytes(PYTHON38.to_vec())),
                 // A name alone does not make byte code.
                 ("fake.pyc", TestFile::new("not byte code")),
                 // A magic number no CPython release used.
@@ -100,10 +105,10 @@ mod tests {
             ],
             vec![
                 ("debian/control", TestFile::from(CONTROL)),
-                (".pc/fake.pyc", TestFile::from_bytes(PYTHON38.to_vec())),
+                (".pc/fake.pyc", TestFile::from_bytes(PYTHON37.to_vec())),
                 (
                     "debian/missing-sources/fake.pyc",
-                    TestFile::from_bytes(PYTHON38.to_vec()),
+                    TestFile::from_bytes(PYTHON37.to_vec()),
                 ),
             ],
         ];
@@ -112,7 +117,7 @@ mod tests {
                 ("debian/control", TestFile::from(CONTROL)),
                 (
                     "__pycache__/fake.cpython-38.pyc",
-                    TestFile::from_bytes(PYTHON38.to_vec()),
+                    TestFile::from_bytes(PYTHON37.to_vec()),
                 ),
             ],
             vec![
@@ -120,14 +125,14 @@ mod tests {
                 ("fake.pyc", TestFile::from_bytes(PYTHON27.to_vec())),
                 ("fake.pyo", TestFile::from_bytes(PYTHON27.to_vec())),
                 // The name is not what makes it byte code.
-                ("module", TestFile::from_bytes(PYTHON38.to_vec())),
+                ("module", TestFile::from_bytes(PYTHON37.to_vec())),
             ],
             // A hardlink is a file too.
             vec![
                 ("debian/control", TestFile::from(CONTROL)),
                 (
                     "fake.pyc",
-                    TestFile::from_bytes(PYTHON38.to_vec()).hardlink(),
+                    TestFile::from_bytes(PYTHON37.to_vec()).hardlink(),
                 ),
             ],
         ];
@@ -142,7 +147,7 @@ mod tests {
         )])];
         let fail = vec![SourcePackageCase::from(vec![
             ("debian/control", TestFile::from(CONTROL)),
-            ("fake.pyc", TestFile::from_bytes(PYTHON38.to_vec())),
+            ("fake.pyc", TestFile::from_bytes(PYTHON37.to_vec())),
         ])];
         SourcePackageTester::new(SourceContainsPrebuiltPythonObject, pass, fail)
             .test_and_snapshot();

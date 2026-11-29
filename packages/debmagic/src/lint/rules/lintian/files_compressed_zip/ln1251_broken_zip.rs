@@ -20,6 +20,10 @@ declare_rule! {
     /// central directory is read, as `unzip -l` does, so members are not
     /// decompressed. Extra is empty; the file is the Location.
     ///
+    /// An archive whose central directory is not where its end record says
+    /// (bytes in front of it, or a bad base offset) is reported too, since
+    /// `unzip` warns about those and exits non-zero. Zip64 archives are read.
+    ///
     /// Differences: the reader is not `unzip`, so a few corrupt archives that
     /// `unzip -l` lists may be reported, and vice versa. Encrypted members are
     /// not checked (lintian does not check them either). A file that cannot be
@@ -65,7 +69,10 @@ fn broken_zips(files: &FileTree) -> Vec<PathBuf> {
         .filter(|entry| match files.read(entry) {
             Ok(bytes) => {
                 let name = entry.path().to_string_lossy();
-                ZipArchive::parse(&bytes, &name).is_err()
+                match ZipArchive::parse(&bytes, &name) {
+                    Ok(archive) => archive.is_shifted(),
+                    Err(_) => true,
+                }
             }
             Err(_) => false,
         })
@@ -77,6 +84,7 @@ fn broken_zips(files: &FileTree) -> Vec<PathBuf> {
 mod tests {
     use crate::lint::jar::TestJar;
     use crate::lint::tester::{BinaryPackageCase, BinaryPackageTester, TestFile};
+    use crate::lint::zip::TestZip;
 
     use super::*;
 
@@ -88,12 +96,17 @@ mod tests {
     fn binary() {
         let valid = TestJar::new().class("a/A.class", 52).build();
         let truncated = valid[..valid.len() - 25].to_vec();
+        let zip64 = TestZip::new().stored("a.txt", b"hello").build_zip64();
+        let mut prefixed = b"#!/bin/sh\nexit 0\n".to_vec();
+        prefixed.extend(&valid);
         let pass = vec![
             case("usr/share/java/a.zip", valid.clone()),
+            case("usr/share/java/zip64.zip", zip64),
             // Not named `.zip`.
             case("usr/share/java/a.jar", b"not a zip".to_vec()),
         ];
         let fail = vec![
+            case("etc/prefixed.zip", prefixed),
             case("etc/not-a.zip", b"not a zip".to_vec()),
             case("etc/empty.zip", Vec::new()),
             case("etc/truncated.zip", truncated.clone()),

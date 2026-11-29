@@ -13,7 +13,9 @@ declare_rule! {
     /// The Source tree or Source package contains a prebuilt Microsoft Windows binary.
     ///
     /// Regular files and hardlinks whose File type is PE32, PE64, or DOS MZ
-    /// are reported, as lintian's `(?:PE(?:32|64)|MS-DOS)` file type match.
+    /// are reported, as lintian's `(?:PE(?:32|64)|MS-DOS)` file type match; so
+    /// is a DOS `.COM` program, which `file(1)` names `COM executable for DOS`
+    /// (see [`is_com_executable`]).
     /// Walks the packaging File tree (Source tree, or Source package Patched
     /// files). Quilt `.pc/` is filtered out; `debian/missing-sources/` is
     /// skipped. The Entry path is the Location and the extra is empty, as
@@ -51,14 +53,38 @@ fn windows_binary_paths(files: &FileTree) -> Vec<PathBuf> {
             let path = entry.path();
             !path.starts_with(".pc")
                 && !path.starts_with("debian/missing-sources")
-                && is_windows_binary(entry)
+                && is_windows_binary(files, entry)
         })
         .map(|entry| entry.path().to_path_buf())
         .collect()
 }
 
-fn is_windows_binary(entry: &Entry) -> bool {
+fn is_windows_binary(files: &FileTree, entry: &Entry) -> bool {
     entry.file_type().is_some_and(FileType::is_windows_binary)
+        || is_com_executable(&files.read_prefix(entry, COM_HEAD).unwrap_or_default())
+}
+
+/// The bytes a `.COM` program's magic needs: offsets up to 70, and the search
+/// of `is_com_executable` at offset 6.
+const COM_HEAD: usize = 128;
+
+/// Whether `file(1)` 5.47 names the bytes `COM executable for DOS` (the
+/// `msdos` rules: `\xcd\x21`, the DOS `int 21h`, at offset 2, 4, 5, 13 or 70;
+/// at 7 unless the first byte is `0xb8`; at 10 unless offset 5 is `\xcd\x21`;
+/// and `\xfc\x57\xf3\xa4\xc3` searched from offset 6 within 10 bytes). lintian's
+/// `COM\s executable` matches it, so such a file is reported.
+fn is_com_executable(head: &[u8]) -> bool {
+    const INT21: &[u8] = b"\xcd\x21";
+    const MOVE: &[u8] = b"\xfc\x57\xf3\xa4\xc3";
+    let at =
+        |offset: usize, pattern: &[u8]| head.get(offset..offset + pattern.len()) == Some(pattern);
+    let search = (6..=16).any(|start| at(start, MOVE));
+    [2, 4, 5, 13, 70]
+        .into_iter()
+        .any(|offset| at(offset, INT21))
+        || (at(7, INT21) && head.first() != Some(&0xb8))
+        || (at(10, INT21) && !at(5, INT21))
+        || search
 }
 
 #[cfg(test)]
@@ -207,6 +233,23 @@ mod tests {
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].message.is_empty());
         assert_eq!(diagnostics[0].location.path, PathBuf::from("bin/app"));
+    }
+
+    /// A DOS `.COM` program has no MZ header: `file(1)` names it by the
+    /// `int 21h` at offset 5 (`COM executable for DOS`), so it is reported.
+    /// The same bytes in a text file are not.
+    #[test]
+    fn com_executable_magic_is_reported() {
+        let com = b"\xeb\x05\xb8\x00\x4c\xcd\x21\xc6\x06".to_vec();
+        let pass = vec![vec![
+            ("debian/control", TestFile::from(CONTROL)),
+            ("bin/notes", TestFile::new("int 21 is a DOS call\n")),
+        ]];
+        let fail = vec![vec![
+            ("debian/control", TestFile::from(CONTROL)),
+            ("travis/test/bintest.bin.t", TestFile::from_bytes(com)),
+        ]];
+        SourceTreeTester::new(SourceContainsPrebuiltWindowsBinary, pass, fail).test();
     }
 
     /// The File type decides regardless of the name: a PE or DOS MZ file

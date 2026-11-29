@@ -149,7 +149,9 @@ fn line_length(line: &[u8]) -> usize {
 /// `file(1)` describes it as `(ASCII|Unicode) text` (see
 /// [`content_type::is_text`]), and not as an image: lintian skips a description
 /// that says `image`, such as `Netpbm image data, ... ASCII text` or `xbm
-/// image (16x16), ASCII text`.
+/// image (16x16), ASCII text`. A unified diff is described as `unified diff
+/// output text, 1st line ...`, and then the charset, so lintian's regex still
+/// matches it: such a patch is checked like any text.
 fn is_text(bytes: &[u8]) -> bool {
     content_type::is_text(bytes) && !content_type::is_ascii_image(bytes)
 }
@@ -359,6 +361,97 @@ mod tests {
         .into_iter()
         .map(|middle| with_control(vec![raw("doc/notes", line(middle))]))
         .collect();
+        SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
+    }
+
+    /// Magics `file(1)` 5.47 names that are not `(ASCII|Unicode) text`, probed:
+    /// git log output (`commit <hex>`), a Dyalog-looking `` `` `` start, a
+    /// Persistent Memory poolset, a Flatpak reference, `IN;` plotter output, and
+    /// an X bitmap (`#define <name>_width`, found after other lines). A `commit`
+    /// without hex and a `#define` without `_width` are text.
+    #[test]
+    fn file_magics_that_are_not_text() {
+        let long = "x".repeat(600);
+        let pass: Vec<_> = [
+            format!("commit 3a157762578a2e4253a7cb40d2854a3444d5a9df\n\n{long}\n"),
+            format!("``tornado.httpserver`` {long}\n"),
+            format!("PMEMPOOLSET\n# comment\n{long}\n"),
+            format!("[Flatpak Ref]\nTitle={long}\n"),
+            format!("IN;SP1;{long}\n"),
+            format!("#define a_format 1\n#define doom_width 1\n{long}\n"),
+        ]
+        .into_iter()
+        .map(|content| with_control(vec![file("doc/notes", content)]))
+        .collect();
+        let fail: Vec<_> = [
+            format!("commit zzz\n{long}\n"),
+            format!("#define a_format 1\n{long}\n"),
+        ]
+        .into_iter()
+        .map(|content| with_control(vec![file("doc/notes", content)]))
+        .collect();
+        SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
+    }
+
+    /// `file(1)` 5.47 magics by offset and search: FITS (`SIMPLE  =`, and two
+    /// spaces at offset 89), MIFF (`id=imagemagick` within 256 bytes, applied
+    /// to binary content only), and SVG (`<svg`, or `<!doctype svg` within 4 KiB).
+    #[test]
+    fn file_magics_by_offset_and_search() {
+        let long = "x".repeat(600);
+        let mut fits_header = String::from("SIMPLE  =");
+        fits_header.push_str(&" ".repeat(80 - fits_header.len()));
+        fits_header.push_str("BITPIX  =                    8");
+        let pass = vec![
+            with_control(vec![file("t/a.fits", format!("{fits_header}\n{long}\n"))]),
+            with_control(vec![raw(
+                "doc/a.miff",
+                [
+                    b"id=ImageMagick  version=1.0\n\0\0\0".as_slice(),
+                    long.as_bytes(),
+                ]
+                .concat(),
+            )]),
+            with_control(vec![file("doc/a.svg", format!("<svg>{long}\n"))]),
+            with_control(vec![file(
+                "doc/b.svg",
+                format!("<!DOCTYPE   svg>\n{long}\n"),
+            )]),
+        ];
+        let fail = vec![
+            with_control(vec![file("t/b.fits", format!("SIMPLE  =   T{long}\n"))]),
+            with_control(vec![file(
+                "doc/b.miff",
+                format!("id=ImageMagick  version=1.0\n{long}\n"),
+            )]),
+            with_control(vec![file(
+                "doc/c.html",
+                format!("<!doctype html>\n{long}\n"),
+            )]),
+        ];
+        SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
+    }
+
+    /// `file(1)` 5.47 names a Hewlett-Packard Graphics Language file by its
+    /// `SPECT` start and a `BEGIN_DATA` line with a number, so lintian skips it
+    /// (Argyll's `*.sp` profiles). `SPECT` with `DESCRIPTOR` alone is text.
+    #[test]
+    fn hpgl_spect_files_are_not_text() {
+        let long = "x".repeat(600);
+        let pass = vec![with_control(vec![file(
+            "profile/D50.sp",
+            format!("SPECT\n\nDESCRIPTOR \"x\"\nBEGIN_DATA\n0.0\n{long}\n"),
+        )])];
+        let fail = vec![
+            with_control(vec![file(
+                "profile/descriptor.sp",
+                format!("SPECT\n\nDESCRIPTOR \"x\"\n{long}\n"),
+            )]),
+            with_control(vec![file(
+                "profile/no-digit.sp",
+                format!("SPECT\nBEGIN_DATA\nX\n{long}\n"),
+            )]),
+        ];
         SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
     }
 

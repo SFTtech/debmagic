@@ -93,6 +93,17 @@ mod tests {
                 r#"<img src="http://tracker.example/a.png"><img src="http://tracker.example/b.png"><img src="http://other.example/b.png">"#,
             )]),
         ];
+        // lintian reads the raw bytes and lower-cases them as Latin-1: `Ä`
+        // (`C3 84`) is `ã` followed by the control character `0x84`, which
+        // its output shows as `?`.
+        let mut fail = fail;
+        let mut latin1 = b"<img src=\"http://tracker.example/".to_vec();
+        latin1.extend_from_slice("Ä".as_bytes());
+        latin1.extend_from_slice(b".png\">");
+        fail.push(BinaryPackageCase::from(vec![(
+            "usr/share/example/latin1.html".to_string(),
+            TestFile::from_bytes(latin1),
+        )]));
         BinaryPackageTester::new(PrivacyBreachGeneric, pass, fail).test_and_snapshot();
     }
 }

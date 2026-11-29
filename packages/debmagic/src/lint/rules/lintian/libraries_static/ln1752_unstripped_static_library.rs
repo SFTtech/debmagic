@@ -10,8 +10,10 @@ declare_rule! {
     ///
     /// A member with a `.debug_info` or `.zdebug_info` section was not
     /// stripped with `strip --strip-debug`. Walks the ELF members of each
-    /// archive of the Data files (regular files and hardlinks). An archive
-    /// whose name ends in `_g.a` is a debug library and is skipped. Reported
+    /// archive of the Data files (regular files and hardlinks) whose name
+    /// ends in `.a`, as lintian reads members for those names only, so an
+    /// `.rlib` is not checked. An archive whose name ends in `_g.a` is a debug
+    /// library and is skipped. Reported
     /// once per archive, with Extra `(<member> <member>)`, the member names
     /// sorted and unique and separated by spaces; the archive path is the
     /// Location. Udebs are checked too.
@@ -108,6 +110,14 @@ mod tests {
             BinaryPackageCase::from(vec![(
                 "usr/lib/libfoo.a",
                 archive(&[("foo.o", TestElf::executable().section(".comment").build())]),
+            )]),
+            // Only a `*.a` name has its members read: an `.rlib` is not checked.
+            BinaryPackageCase::from(vec![(
+                "usr/share/cargo/libfoo-1.rlib",
+                archive(&[(
+                    "code.o",
+                    TestElf::executable().sized_section(".debug_info").build(),
+                )]),
             )]),
             // A debug library is skipped.
             BinaryPackageCase::from(vec![(

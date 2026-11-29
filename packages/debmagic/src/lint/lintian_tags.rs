@@ -37,6 +37,47 @@ pub(crate) fn current_tag_name(name: &str) -> Option<&'static str> {
     KNOWN.get(name).copied()
 }
 
+/// The name-spaced Tags whose bare name another name-spaced Tag shares, with
+/// the one a Rule reports: debmagic's Rules for them are the pkg-perl team
+/// checks. A Rule's Tag is the bare name, which does not say its check, so an
+/// override of the same bare name under another check (`team/pkg-js/...`)
+/// must not take the Rule's Diagnostics.
+const RULE_CHECKS: &[(&str, &str)] = &[
+    ("no-git", "team/pkg-perl/vcs/no-git"),
+    ("no-team-url", "team/pkg-perl/vcs/no-team-url"),
+    ("no-team-tests", "team/pkg-perl/testsuite/no-team-tests"),
+    (
+        "no-testsuite-header",
+        "team/pkg-perl/testsuite/no-testsuite-header",
+    ),
+];
+
+/// The Tag a Rule reports under for the current lintian Tag `current` (as
+/// [`current_tag_name`] gives it), or `None` when no Rule can report it. A
+/// name-spaced Tag is reported under its bare name (`no-git` for
+/// `team/pkg-perl/vcs/no-git`); a bare name shared by two name-spaced Tags
+/// goes to the one in [`RULE_CHECKS`].
+pub(crate) fn rule_tag_of(current: &'static str) -> Option<&'static str> {
+    let Some((_, bare)) = current.rsplit_once('/') else {
+        return Some(current);
+    };
+    let owner = match RULE_CHECKS.iter().find(|(tag, _)| *tag == bare) {
+        Some((_, full)) => Some(*full),
+        None => unique_name_spaced(bare),
+    };
+    (owner == Some(current)).then_some(bare)
+}
+
+/// The one name-spaced Tag with the bare name `bare`, if there is exactly one.
+fn unique_name_spaced(bare: &str) -> Option<&'static str> {
+    let mut found = KNOWN
+        .iter()
+        .copied()
+        .filter(|known| known.rsplit_once('/').is_some_and(|(_, tail)| tail == bare));
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,6 +193,50 @@ mod tests {
                 "{tag} is not a known Tag"
             );
             assert!(!RENAMED.contains_key(tag), "{tag} is an old name");
+        }
+    }
+
+    #[test]
+    fn name_spaced_override_reaches_the_rule_of_its_bare_tag() {
+        assert_eq!(
+            rule_tag_of("team/pkg-perl/testsuite/no-team-tests"),
+            Some("no-team-tests")
+        );
+        assert_eq!(
+            rule_tag_of("team/pkg-js/deprecated/nodejs-bad-buffer-usage"),
+            Some("nodejs-bad-buffer-usage")
+        );
+        assert_eq!(rule_tag_of("cute-field"), Some("cute-field"));
+    }
+
+    /// A bare name shared with another check does not reach the Rule: the
+    /// pkg-js override of `no-team-tests` is not the pkg-perl Rule's Tag.
+    #[test]
+    fn name_spaced_override_of_another_check_does_not_reach_the_rule() {
+        assert_eq!(rule_tag_of("team/pkg-js/testsuite/no-team-tests"), None);
+        assert_eq!(rule_tag_of("team/pkg-js/vcs/no-git"), None);
+    }
+
+    /// Every bare name a Rule reports that names more than one name-spaced Tag is
+    /// in `RULE_CHECKS`, and every entry is a name-spaced Tag with that bare name.
+    #[test]
+    fn shared_bare_names_are_assigned_to_a_check() {
+        for rule in crate::lint::registry::all_rules() {
+            let tag = rule.tag().0;
+            let shared = KNOWN
+                .iter()
+                .filter(|known| known.rsplit_once('/').is_some_and(|(_, bare)| bare == tag))
+                .count();
+            if shared > 1 {
+                assert!(
+                    RULE_CHECKS.iter().any(|(bare, _)| *bare == tag),
+                    "{tag} names {shared} Tags and has no RULE_CHECKS entry"
+                );
+            }
+        }
+        for (bare, full) in RULE_CHECKS {
+            assert!(KNOWN.contains(full), "{full} is not a known Tag");
+            assert!(full.ends_with(&format!("/{bare}")), "{full} is not {bare}");
         }
     }
 

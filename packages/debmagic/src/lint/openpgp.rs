@@ -90,13 +90,19 @@ impl PublicKey {
 const PUBLIC_KEY_TAG: u8 = 6;
 const SIGNATURE_TAG: u8 = 2;
 
-/// The public key packets, each with the signatures that follow it. Signatures
-/// before the first key belong to no key and are dropped.
+/// The version 4 public key packets, each with the signatures that follow it.
+/// Signatures before the first key belong to no key and are dropped. A version
+/// 2 or 3 key packet starts no key: gpg lists it as `:key packet:`, which
+/// lintian does not split its listing on, so its signatures stay with the
+/// version 4 key before it.
 fn public_keys(packets: &[Packet]) -> Vec<PublicKey> {
     let mut keys: Vec<PublicKey> = Vec::new();
     for packet in packets {
         match packet.tag {
-            PUBLIC_KEY_TAG => keys.push(PublicKey::from_body(&packet.body)),
+            PUBLIC_KEY_TAG if packet.body.first() == Some(&4) => {
+                keys.push(PublicKey::from_body(&packet.body));
+            }
+            PUBLIC_KEY_TAG => {}
             SIGNATURE_TAG => {
                 if let Some(key) = keys.last_mut() {
                     key.signers.push(issuer_key_id(&packet.body));
@@ -109,11 +115,12 @@ fn public_keys(packets: &[Packet]) -> Vec<PublicKey> {
 }
 
 /// The key id of the issuer of a signature packet body (RFC 4880 section
-/// 5.2): the version 3 key id field, or the Issuer subpacket of a version 4
-/// signature, else the key id of its Issuer Fingerprint subpacket.
+/// 5.2): the version 2 or 3 key id field (gpg reads version 2 signatures the
+/// same way), or the Issuer subpacket of a version 4 signature, else the key id
+/// of its Issuer Fingerprint subpacket.
 fn issuer_key_id(body: &[u8]) -> Option<[u8; 8]> {
     match *body.first()? {
-        3 => <[u8; 8]>::try_from(body.get(7..15)?).ok(),
+        2 | 3 => <[u8; 8]>::try_from(body.get(7..15)?).ok(),
         4 => {
             let hashed = subpacket_area(body, 4)?;
             let unhashed = subpacket_area(body, 6 + hashed.len())?;
@@ -178,6 +185,10 @@ fn read(bytes: &[u8]) -> Result<Vec<Packet>, String> {
         let Some((tag, body, used)) = packet(rest)? else {
             break;
         };
+        // gpg reads a trust packet after another packet, but not as the first.
+        if tag == TRUST_TAG && packets.is_empty() {
+            return Err("invalid packet".to_string());
+        }
         packets.push(Packet { tag, body });
         rest = &rest[used..];
     }
@@ -264,10 +275,13 @@ fn packet(data: &[u8]) -> Result<Option<(u8, Vec<u8>, usize)>, String> {
     Ok(Some((tag, body, 1 + width + length)))
 }
 
-/// The tags gpg accepts: the RFC 4880 packets it knows, not the reserved ones
-/// and not the GnuPG trust packet (12).
+/// The GnuPG trust packet. gpg accepts it after another packet (see `read`).
+const TRUST_TAG: u8 = 12;
+
+/// The tags gpg accepts: the RFC 4880 packets it knows, the GnuPG trust
+/// packet, not the reserved ones.
 fn valid_tag(tag: u8) -> bool {
-    matches!(tag, 1..=11 | 13 | 14 | 17..=19 | 60..=63)
+    matches!(tag, 1..=14 | 17..=19 | 60..=63)
 }
 
 /// Fingerprint of a version 4 key: SHA-1 over `0x99`, the body's length and
@@ -514,6 +528,45 @@ mod tests {
         assert_eq!(file.error(), None);
         assert_eq!(file.public_keys()[0].signature_key_ids(), &[None]);
         Ok(())
+    }
+
+    #[test]
+    fn a_trust_packet_is_read_after_a_packet_but_not_first() -> Result<(), String> {
+        // gpg --list-packets accepts a key with a trust packet after it, as
+        // in the xapian-core signing key; a trust packet alone is refused.
+        let mut data = dearmor(TINY_KEY.as_bytes())?;
+        data.extend_from_slice(&[0xb0, 0x02, 0x00, 0x03]);
+        let file = OpenPgpFile::parse(&data);
+        assert_eq!(file.error(), None);
+        assert_eq!(file.public_keys().len(), 1);
+        assert_eq!(
+            OpenPgpFile::parse(&[0xb0, 0x02, 0x00, 0x03]).error(),
+            Some("invalid packet")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_3_key_packet_starts_no_key() -> Result<(), String> {
+        // Old-style key packet (tag 6, two-byte length) of version 3.
+        let body = [3, 0, 0, 0, 0, 0, 0, 1, 0x00, 0x40, 1, 2, 3, 4, 5, 6, 7, 8];
+        let mut v3 = vec![0x99, 0x00, u8::try_from(body.len()).unwrap_or(0)];
+        v3.extend(body);
+        assert!(OpenPgpFile::parse(&v3).public_keys().is_empty());
+        assert_eq!(OpenPgpFile::parse(&v3).error(), None);
+        // A version 4 key after it is still read.
+        let mut data = v3.clone();
+        data.extend(dearmor(TINY_KEY.as_bytes())?);
+        let file = OpenPgpFile::parse(&data);
+        assert_eq!(file.public_keys().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_2_signature_names_its_issuer_like_version_3() {
+        // Version, hashed-length 5, class, creation time, then the key id.
+        let body = [2, 5, 0x13, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 1, 1];
+        assert_eq!(issuer_key_id(&body), Some([1, 2, 3, 4, 5, 6, 7, 8]));
     }
 
     #[test]

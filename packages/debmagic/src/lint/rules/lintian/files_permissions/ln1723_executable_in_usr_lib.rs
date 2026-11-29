@@ -18,7 +18,8 @@ declare_rule! {
     /// udebs. Two lintian Screens mask the hint: files under
     /// `usr/lib/emacsen-common/packages/` when the binary's Pre-Depends and
     /// Depends satisfy `emacsen-common`, and scripts or ELF files under
-    /// `usr/lib/cgi-bin/`. Extra is empty; the Location is the file.
+    /// `usr/lib/cgi-bin/` (a hardlink is never masked). Extra is empty; the
+    /// Location is the file.
     ExecutableInUsrLib,
     code = "LN1723",
     tag = "executable-in-usr-lib",
@@ -68,9 +69,11 @@ fn is_emacsen_package_file(entry: &Entry) -> bool {
 
 /// lintian's `Screen/Web/Cgi/Scripts.pm`: a script or an ELF file under
 /// `usr/lib/cgi-bin/`. The content checks are lintian's `is_script` (`#!`, but
-/// not the lincity `#!#!#!` data) and `is_elf` (the `\x7fELF` magic).
+/// not the lincity `#!#!#!` data) and `is_elf` (the `\x7fELF` magic). lintian
+/// reads no magic from an item with a link target, so a hardlink is never
+/// masked.
 fn is_cgi_script_or_elf(files: &FileTree, entry: &Entry) -> bool {
-    if !entry.path().starts_with("usr/lib/cgi-bin/") {
+    if !entry.path().starts_with("usr/lib/cgi-bin/") || entry.is_hardlink() {
         return false;
     }
     let Ok(bytes) = files.read(entry) else {
@@ -215,6 +218,17 @@ mod tests {
             )]),
         ];
         let fail = vec![
+            // A hardlink to a script is reported: lintian reads no content
+            // from a link, so the screen does not mask it (man2html's manwhatis).
+            case(vec![
+                ("usr/lib/cgi-bin/mansec", exec_bytes(b"#!/usr/bin/perl\n")),
+                (
+                    "usr/lib/cgi-bin/manwhatis",
+                    TestFile::new("#!/usr/bin/perl\n")
+                        .mode(0o755)
+                        .hardlink_to("usr/lib/cgi-bin/mansec"),
+                ),
+            ]),
             // Neither a script nor ELF.
             case(vec![("usr/lib/cgi-bin/data", exec_bytes(b"plain data"))]),
             // lincity data files start with #!#!#! and are not scripts.

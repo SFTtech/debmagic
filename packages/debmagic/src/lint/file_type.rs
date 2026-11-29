@@ -3,7 +3,10 @@ use super::content_type::{TEXT_WINDOW, is_ascii_text_byte};
 /// Parsed binary classification of an Entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FileType {
-    /// ELF; `has_static_symbol_table` is whether `SHT_SYMTAB` is present.
+    /// ELF; `has_static_symbol_table` is whether `file(1)` does not say
+    /// "stripped": a `SHT_SYMTAB` is present, or a `.debug_info` section
+    /// (`file(1)` says "with debug_info, not stripped" for a file that has
+    /// the DWARF but no symbol table, as `dwz` leaves behind).
     Elf {
         has_static_symbol_table: bool,
         executable: bool,
@@ -32,6 +35,11 @@ impl FileType {
             };
         }
         if bytes.starts_with(b"MZ") {
+            // The ARM64 kernel magic comes before the PE header that an EFI stub
+            // carries at `e_lfanew`, as `file(1)` checks it first.
+            if is_arm64_kernel_image(bytes) {
+                return None;
+            }
             return match goblin::Object::parse(bytes) {
                 Ok(goblin::Object::PE(pe)) => Some(if pe.is_64 { Self::Pe64 } else { Self::Pe32 }),
                 _ => Some(Self::DosMz),
@@ -114,15 +122,27 @@ impl FileType {
         }
 
         elf.is_lib = elf.is_lib && !is_pie;
-        Some(Self::from_elf(&elf))
+        let has_debug_info = has_debug_info_section(file, len, &header, &elf.section_headers);
+        Some(Self::classify(&elf, has_debug_info))
     }
 
     fn from_elf(elf: &goblin::elf::Elf<'_>) -> Self {
+        let has_debug_info = elf
+            .section_headers
+            .iter()
+            .any(|header| elf.shdr_strtab.get_at(header.sh_name) == Some(DEBUG_INFO));
+        Self::classify(elf, has_debug_info)
+    }
+
+    /// The File type of an ELF file whose Section header names say whether it
+    /// has a `.debug_info` section.
+    fn classify(elf: &goblin::elf::Elf<'_>, has_debug_info: bool) -> Self {
         Self::Elf {
-            has_static_symbol_table: elf
-                .section_headers
-                .iter()
-                .any(|header| header.sh_type == goblin::elf::section_header::SHT_SYMTAB),
+            has_static_symbol_table: has_debug_info
+                || elf
+                    .section_headers
+                    .iter()
+                    .any(|header| header.sh_type == goblin::elf::section_header::SHT_SYMTAB),
             executable: elf.header.e_type == goblin::elf::header::ET_EXEC
                 || (elf.header.e_type == goblin::elf::header::ET_DYN && !elf.is_lib),
         }
@@ -131,6 +151,13 @@ impl FileType {
     pub fn is_windows_binary(self) -> bool {
         matches!(self, Self::Pe32 | Self::Pe64 | Self::DosMz)
     }
+}
+
+/// Whether `bytes` is a Linux ARM64 kernel `Image`: an MZ stub with the
+/// `ARM\x64` magic at offset 56. `file(1)` names it by that magic, so it is not
+/// an MS-DOS executable.
+fn is_arm64_kernel_image(bytes: &[u8]) -> bool {
+    bytes.get(0x38..0x3c) == Some(b"ARMd")
 }
 
 /// Whether `magic` starts with `LZ` and not with the lzip magic `LZIP`, which
@@ -164,6 +191,41 @@ fn read_at_most(file: &std::fs::File, buf: &mut [u8], offset: u64) -> std::io::R
         }
     }
     Ok(filled)
+}
+
+/// The Section header name that makes `file(1)` say "with debug_info, not
+/// stripped".
+const DEBUG_INFO: &str = ".debug_info";
+
+/// Whether a Section header is named `.debug_info`, read from the Section
+/// header string table in the file. False when that table cannot be read.
+fn has_debug_info_section(
+    file: &std::fs::File,
+    len: u64,
+    header: &goblin::elf::header::Header,
+    sections: &[goblin::elf::SectionHeader],
+) -> bool {
+    use goblin::elf::section_header::SHN_XINDEX;
+
+    let mut index = usize::from(header.e_shstrndx);
+    if index == SHN_XINDEX as usize {
+        // The index overflowed `e_shstrndx`; the null section links to it.
+        let Some(first) = sections.first() else {
+            return false;
+        };
+        index = first.sh_link as usize;
+    }
+    let Some(names) = sections.get(index) else {
+        return false;
+    };
+    let Some(bytes) = read_range(file, len, names.sh_offset, names.sh_size) else {
+        return false;
+    };
+    goblin::strtab::Strtab::parse(&bytes, 0, bytes.len(), 0x0).is_ok_and(|strtab| {
+        sections
+            .iter()
+            .any(|section| strtab.get_at(section.sh_name) == Some(DEBUG_INFO))
+    })
 }
 
 /// `size` bytes at `offset`, or `None` if the range is not inside a file of
@@ -220,6 +282,17 @@ mod tests {
         assert_eq!(FileType::from_bytes(b"MZ\0\0not pe"), Some(FileType::DosMz));
     }
 
+    /// A Linux ARM64 kernel `Image` starts with an MZ stub and carries the
+    /// `ARM\x64` magic at offset 56. `file(1)` names it `Linux kernel ARM64 boot
+    /// executable Image`, not MS-DOS, so it is no Windows binary.
+    #[test]
+    fn arm64_kernel_image_is_not_dos_mz() {
+        let mut image = b"MZ\0\0".to_vec();
+        image.resize(0x38, 0);
+        image.extend_from_slice(b"ARMd");
+        assert_eq!(FileType::from_bytes(&image), None);
+    }
+
     #[test]
     fn truncated_elf_is_unrecognized() {
         assert_eq!(FileType::from_bytes(b"\x7fELF"), None);
@@ -269,6 +342,33 @@ mod tests {
         for (name, keep) in [("tiny", 4), ("header", 64), ("half", bytes.len() / 2)] {
             let path = dir.path().join(name);
             std::fs::write(&path, &bytes[..keep])?;
+            assert_header_classification_matches(&path)?;
+        }
+        Ok(())
+    }
+
+    /// `file(1)` says "not stripped" for a `.debug_info` section with no symbol
+    /// table (`dwz` output), and "stripped" for other debug sections alone.
+    #[test]
+    fn debug_info_counts_as_not_stripped() -> anyhow::Result<()> {
+        use crate::lint::elf::TestElf;
+
+        let dir = tempfile::TempDir::new()?;
+        let cases = [
+            ("dwz", TestElf::relocatable().section(".debug_info"), true),
+            ("symtab", TestElf::relocatable().static_symbol_table(), true),
+            ("line", TestElf::relocatable().section(".debug_line"), false),
+            ("bare", TestElf::relocatable(), false),
+        ];
+        for (name, elf, has_static_symbol_table) in cases {
+            let bytes = elf.build();
+            let path = dir.path().join(name);
+            std::fs::write(&path, &bytes)?;
+            let expected = Some(FileType::Elf {
+                has_static_symbol_table,
+                executable: false,
+            });
+            assert_eq!(FileType::from_bytes(&bytes), expected, "{name}");
             assert_header_classification_matches(&path)?;
         }
         Ok(())

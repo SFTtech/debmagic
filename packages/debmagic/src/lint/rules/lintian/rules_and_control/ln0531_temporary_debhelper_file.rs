@@ -6,6 +6,7 @@ use regex::Regex;
 use crate::declare_rule;
 use crate::lint::context::SourceContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
+use crate::lint::file_tree::EntryKind;
 use crate::lint::rule::SourceRule;
 
 pub struct TemporaryDebhelperFile;
@@ -35,17 +36,26 @@ impl SourceRule for TemporaryDebhelperFile {
         let Some(files) = ctx.files() else {
             return;
         };
+        // lintian names a directory with a trailing `/`.
         let found: Vec<PathBuf> = files
             .entries()
             .iter()
-            .map(|entry| entry.path())
-            .filter(|path| path.parent() == Some(Path::new("debian")))
-            .filter(|path| {
-                path.file_name()
+            .filter(|entry| entry.path().parent() == Some(Path::new("debian")))
+            .filter(|entry| {
+                entry
+                    .path()
+                    .file_name()
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name != "debhelper" && TEMPORARY.is_match(name))
             })
-            .map(Path::to_path_buf)
+            .map(|entry| {
+                let path = entry.path();
+                if entry.kind() == EntryKind::Directory {
+                    PathBuf::from(format!("{}/", path.display()))
+                } else {
+                    path.to_path_buf()
+                }
+            })
             .collect();
         for path in found {
             ctx.diagnostic(Diagnostic::error("").with_location(Location {

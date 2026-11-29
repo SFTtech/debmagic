@@ -66,10 +66,36 @@ pub(crate) fn is_non_free(ctx: &SourceContext<'_>) -> bool {
     NON_FREE_SECTION.is_match(&section)
 }
 
-/// The Patched text files of `ctx`'s Subject, built once and shared by every
-/// Rule that matches them. Empty when the Patched files are unavailable.
+/// The Patched text files that lintian's `cruft` full-text check reaches past
+/// its first table entry, built once and shared by every Rule that matches
+/// them. Lintian checks the NVIDIA clause first and leaves its block loop at
+/// the first match (`last BLOCK`), so a file that carries it gets no other
+/// full-text tag: such files are left out here. The NVIDIA Rule reads
+/// [`text_files`] itself. Empty when the Patched files are unavailable.
 pub(crate) fn shared_text_files(ctx: &mut SourceContext<'_>) -> Arc<Vec<TextFile>> {
-    ctx.shared_once(|ctx| ctx.files().map_or_else(Vec::new, text_files))
+    ctx.shared_once(|ctx| {
+        ctx.files().map_or_else(Vec::new, |files| {
+            text_files(files)
+                .into_iter()
+                .filter(|file| !nvidia_clause(file))
+                .collect()
+        })
+    })
+}
+
+/// lintian's NVIDIA OpenCV clause, the first entry of the `cruft` table
+/// (`check_for_single_bad_license` on `%NVIDIA_LICENSE`).
+pub(crate) fn nvidia_clause(text: &TextFile) -> bool {
+    static NVIDIA: LazyLock<BadLicense> = LazyLock::new(|| {
+        BadLicense::new(
+            &["license", "intellectual", "retain", "property"],
+            &[
+                "retain all intellectual property and proprietary rights in and to this software and related documentation",
+            ],
+            None,
+        )
+    });
+    NVIDIA.matches(text)
 }
 
 /// The regular files of `files` outside `.pc/` that read as text, in tree

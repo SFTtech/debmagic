@@ -101,6 +101,17 @@ mod tests {
         SourceTreeTester::new(LicenseProblemOldUnicode, pass, fail).test();
     }
 
+    /// Lintian's cruft Check tries the NVIDIA clause first and leaves its block
+    /// loop at a match, so a file carrying both gets only the NVIDIA tag.
+    #[test]
+    fn nvidia_clause_suppresses_old_unicode() {
+        let both = format!(
+            "{CLAUSE}/* retain all intellectual property and proprietary rights in and to this software and related documentation */\n"
+        );
+        let pass = vec![TestCase::from(vec![("src/both.c", both.as_str())])];
+        SourceTreeTester::new(LicenseProblemOldUnicode, pass, vec![]).test();
+    }
+
     /// The first window is 32 KiB, so a clause that crosses the 16 KiB block
     /// edge but ends inside the window is matched.
     #[test]

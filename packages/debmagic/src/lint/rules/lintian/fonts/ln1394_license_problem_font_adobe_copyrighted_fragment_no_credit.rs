@@ -13,8 +13,9 @@ declare_rule! {
     /// identifier, without an Adobe copyright notice before it (Debian's
     /// type1nondfsg procedure). Reports the font's path with an empty extra.
     ///
-    /// Only Type 1 fonts among the regular files and hardlinks are checked; the
-    /// scan is the one of `license-problem-font-adobe-copyrighted-fragment`, so
+    /// Only binary PFB fonts (`file(1)`'s `font program data`) among the
+    /// regular files and hardlinks are checked; the scan is the one of
+    /// `license-problem-font-adobe-copyrighted-fragment`, so
     /// a font whose Adobe fragment completes first is reported there and not
     /// here. The text is lintian's `t1disasm` output (see that Rule for what
     /// differs).
@@ -48,11 +49,20 @@ impl BinaryPackageRule for LicenseProblemFontAdobeCopyrightedFragmentNoCredit {
 #[cfg(test)]
 mod tests {
     use crate::lint::tester::{BinaryPackageCase, BinaryPackageTester, TestFile};
+    use crate::lint::type1::pfb_font;
 
     use super::*;
 
     fn case(path: &str, text: &str) -> BinaryPackageCase {
         BinaryPackageCase::from(vec![(path, TestFile::from_bytes(text.as_bytes()))])
+    }
+
+    /// The text as a binary PFB font, the form lintian's Check reads.
+    fn pfb(path: &str, text: &str) -> BinaryPackageCase {
+        BinaryPackageCase::from(vec![(
+            path,
+            TestFile::from_bytes(pfb_font(text.as_bytes())),
+        )])
     }
 
     #[test]
@@ -72,14 +82,14 @@ mod tests {
             case("usr/share/doc/notes.txt", "trick { /UniqueID 6859 } def\n"),
         ];
         let fail = vec![
-            case(
-                "usr/share/fonts/type1/nocredit.pfa",
+            pfb(
+                "usr/share/fonts/type1/nocredit.pfb",
                 "%!FontType1-1.0: X\ntrick { /UniqueID 6859 } def\n",
             ),
             // A copyright line that is not followed by the fragment does not
             // stop the scan.
-            case(
-                "usr/share/fonts/type1/nocredit2.pfa",
+            pfb(
+                "usr/share/fonts/type1/nocredit2.pfb",
                 "%!PS-AdobeFont-1.0: X\n% Copyright (c) 1990-1991 Adobe Systems Incorporated\n% Other.\n/UniqueID 6859 def\n",
             ),
         ];

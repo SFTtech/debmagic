@@ -14,12 +14,14 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use goblin::container::{Container, Ctx};
 use goblin::elf::section_header::{
     SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERNEED, SHT_STRTAB, SHT_SYMTAB,
 };
+use goblin::elf::sym::STB_LOCAL;
 use goblin::elf::{Dynamic, Elf, ProgramHeader, dynamic, header, program_header};
 use goblin::options::ParseOptions;
 
@@ -203,7 +205,10 @@ impl ElfFacts {
             section_names,
             section_sizes,
             errors,
-            warnings: link_warnings(whole.as_ref()),
+            warnings: link_warnings(whole.as_ref())
+                .into_iter()
+                .chain(symbol_table_warnings(whole.as_ref()))
+                .collect(),
         };
 
         let mut is_pie = false;
@@ -413,8 +418,9 @@ impl ElfFacts {
     /// The warning lines lintian's ELF parser keeps from `readelf` (its
     /// `WARNINGS`), each prefixed with the `readelf` paragraph it came from
     /// (`In section headers: `), in the order `readelf` prints them. Only the
-    /// `Link field` warning is modelled, see [`link_warnings`]; other
-    /// `readelf` warnings are not.
+    /// `Link field` warning ([`link_warnings`]) and the `.dynsym` LOCAL symbol
+    /// index warning (`In symbol table: `) are modelled; other `readelf`
+    /// warnings are not.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
@@ -511,6 +517,37 @@ fn link_warnings(elf: Option<&Elf>) -> Vec<String> {
             format!(
                 "In section headers: [{index:>2}]: Link field ({}) should index a string section.",
                 section.sh_link
+            )
+        })
+        .collect()
+}
+
+/// The `readelf --dyn-syms` warning for each LOCAL symbol at an index at or
+/// past the `sh_info` of `.dynsym` (the first non-local symbol): `local symbol
+/// N found at index >= .dynsym's sh_info value of M`, which lintian keeps under
+/// the `symbol table` paragraph.
+fn symbol_table_warnings(elf: Option<&Elf>) -> Vec<String> {
+    let Some(elf) = elf else {
+        return Vec::new();
+    };
+    let Some(dynsym) = elf
+        .section_headers
+        .iter()
+        .find(|section| section.sh_type == SHT_DYNSYM)
+    else {
+        return Vec::new();
+    };
+    let name = elf.shdr_strtab.get_at(dynsym.sh_name).unwrap_or_default();
+    let info = dynsym.sh_info;
+    elf.dynsyms
+        .iter()
+        .enumerate()
+        .filter(|(index, symbol)| {
+            symbol.st_bind() == STB_LOCAL && u64::try_from(*index).is_ok_and(|i| i >= u64::from(info))
+        })
+        .map(|(index, _)| {
+            format!(
+                "In symbol table: local symbol {index} found at index >= {name}'s sh_info value of {info}"
             )
         })
         .collect()
@@ -661,8 +698,16 @@ impl ElfArchiveMember {
     }
 }
 
+/// Whether lintian reads the members of an archive at `path`: only a path
+/// ending in `.a` is indexed (`Lintian::Index::Elf::add_elf`). An `.rlib` or
+/// other `ar` file has no members as far as lintian is concerned.
+pub(crate) fn is_static_library_name(path: &Path) -> bool {
+    path.as_os_str().as_bytes().ends_with(b".a")
+}
+
 /// The ELF members of every `ar` archive among the regular files and
 /// hardlinks of a File tree, by archive path (lintian's `elf_by_member`).
+/// Only archives named `*.a` have members ([`is_static_library_name`]).
 /// Members that are not ELF are left out. A name that occurs twice keeps
 /// the last member's facts, as lintian's hash does, at the first position.
 #[derive(Debug, Default)]
@@ -677,6 +722,7 @@ impl ElfArchiveMembers {
             .query()
             .kinds([EntryKind::RegularFile, EntryKind::Hardlink])
             .into_iter()
+            .filter(|entry| is_static_library_name(entry.path()))
             .filter_map(|entry| {
                 let bytes = entry_bytes(files, entry)?;
                 if !ar::is_archive(&bytes) {
@@ -1272,6 +1318,19 @@ pub(crate) fn set_section_link(elf: &mut [u8], index: usize, link: u32) {
     elf[at..at + 4].copy_from_slice(&link.to_le_bytes());
 }
 
+/// Sets `sh_info` of the Section header at `index` of a 64-bit ELF object
+/// built by [`TestElf::build`].
+#[cfg(test)]
+pub(crate) fn set_section_info(elf: &mut [u8], index: usize, info: u32) {
+    let shoff = usize::try_from(u64::from_le_bytes(
+        elf[0x28..0x30].try_into().expect("e_shoff"),
+    ))
+    .expect("e_shoff fits");
+    // Elf64_Shdr is 64 bytes; sh_info is at offset 44.
+    let at = shoff + index * 64 + 44;
+    elf[at..at + 4].copy_from_slice(&info.to_le_bytes());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1741,5 +1800,23 @@ mod tests {
                 .any(|name| name == ".data")
         );
         assert!(members.get("usr/lib/libbar.so").is_none());
+    }
+
+    /// lintian reads archive members only for names ending in `.a`; an
+    /// `.rlib` is an `ar` archive with no members for it.
+    #[test]
+    fn archive_members_are_read_only_for_dot_a_names() {
+        let text = TestElf::executable().sized_section(".text").build();
+        let archive = archive_bytes(&[("code.o", text)]);
+        let tree = FileTree::from_entries(
+            None,
+            vec![
+                Entry::regular_file("usr/lib/libfoo.a", None, Some(archive.clone().into())),
+                Entry::regular_file("usr/share/cargo/libfoo-1.rlib", None, Some(archive.into())),
+            ],
+        );
+        let members = ElfArchiveMembers::from_tree(&tree);
+        assert!(members.get("usr/lib/libfoo.a").is_some());
+        assert!(members.get("usr/share/cargo/libfoo-1.rlib").is_none());
     }
 }

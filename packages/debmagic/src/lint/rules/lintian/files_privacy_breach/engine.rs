@@ -322,12 +322,45 @@ fn strip_delimited(text: &str, open: &str, forbidden: &str, close: &Regex) -> St
     out
 }
 
+/// lintian's `lc` on the raw bytes: Perl's `unicode_strings` (`use v5.20`)
+/// also lower-cases the Latin-1 capitals `0xC0..=0xDE`, except `0xD7`.
+fn latin1_lowercase(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            b'A'..=b'Z' | 0xC0..=0xD6 | 0xD8..=0xDE => byte + 0x20,
+            _ => byte,
+        })
+        .collect()
+}
+
+/// The bytes as Latin-1 characters, one per byte, as lintian's byte strings
+/// read.
+fn latin1(bytes: &[u8]) -> String {
+    bytes.iter().map(|&byte| char::from(byte)).collect()
+}
+
+/// The text of a hint as lintian prints it: `Check::stringify` escapes a
+/// newline as `\n`, then the output shows each other non-printable (a control
+/// character, C1 included) as `?` (`EWI::_quote_print`).
+fn printable(text: &str) -> String {
+    let mut printed = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\n' => printed.push_str("\\n"),
+            character if character.is_control() => printed.push('?'),
+            character => printed.push(character),
+        }
+    }
+    printed
+}
+
 fn detect(path: &Path, basename: &str, bytes: &[u8], hits: &mut Vec<Hit>) {
-    let lower = bytes.to_ascii_lowercase();
+    let lower = latin1_lowercase(bytes);
     let mut seen: HashSet<String> = HashSet::new();
     let tables = &*TABLES;
     for window in windows(&lower) {
-        let text = strip_comments(&String::from_utf8_lossy(&window));
+        let text = strip_comments(&latin1(&window));
         for fragment in &tables.fragments {
             if !text.contains(&fragment.keyword) {
                 continue;
@@ -338,7 +371,7 @@ fn detect(path: &Path, basename: &str, bytes: &[u8], hits: &mut Vec<Hit>) {
             if seen.insert(format!("tag-{}", fragment.tag)) {
                 hits.push(Hit {
                     tag: fragment.tag.clone(),
-                    extra: vec![format!("(choke on: {found})")],
+                    extra: vec![format!("(choke on: {})", printable(found))],
                     path: path.to_path_buf(),
                 });
             }
@@ -450,9 +483,9 @@ fn check_url(
             if seen.insert(format!("tag-{key}")) {
                 let mut extra = Vec::new();
                 if let Some(suggest) = value.suggest.as_ref().filter(|s| !s.is_empty()) {
-                    extra.push(suggest.clone());
+                    extra.push(printable(suggest));
                 }
-                extra.push(format!("({url})"));
+                extra.push(format!("({})", printable(url)));
                 hits.push(Hit {
                     tag: value.tag.clone(),
                     extra,
@@ -466,7 +499,10 @@ fn check_url(
     if seen.insert(format!("tag-generic-{website}")) {
         hits.push(Hit {
             tag: "privacy-breach-generic".to_string(),
-            extra: vec![format!("[{full}]"), format!("({url})")],
+            extra: vec![
+                format!("[{}]", printable(full)),
+                format!("({})", printable(url)),
+            ],
             path: path.to_path_buf(),
         });
     }

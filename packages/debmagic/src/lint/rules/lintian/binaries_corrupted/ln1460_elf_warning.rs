@@ -20,12 +20,13 @@ declare_rule! {
     /// path is the Location. Not skipped for udebs or `usr/lib/debug/`, like
     /// lintian.
     ///
-    /// Only the `Link field` warning is modelled: a section of a type that
-    /// names a string table in `sh_link` (`SYMTAB`, `DYNSYM`, `DYNAMIC`,
-    /// `GNU_verdef`, `GNU_verneed`) whose link does not index a `STRTAB`
-    /// section. Other `readelf` warnings, the warning for a link past the end
-    /// of the section table, and the static library members (lintian's
-    /// `elf_by_member`) are not reported.
+    /// Two `readelf` warnings are modelled. The `Link field` warning: a section
+    /// of a type that names a string table in `sh_link` (`SYMTAB`, `DYNSYM`,
+    /// `DYNAMIC`, `GNU_verdef`, `GNU_verneed`) whose link does not index a
+    /// `STRTAB` section. And the `.dynsym` warning for each LOCAL symbol at or
+    /// past its `sh_info`, under `In symbol table:`. Other `readelf` warnings,
+    /// the warning for a link past the end of the section table, and the
+    /// static library members (lintian's `elf_by_member`) are not reported.
     ElfWarning,
     code = "LN1460",
     tag = "elf-warning",
@@ -71,7 +72,7 @@ fn warnings(elf_files: &ElfFiles) -> Vec<(PathBuf, String)> {
 
 #[cfg(test)]
 mod tests {
-    use crate::lint::elf::{TestElf, set_section_link};
+    use crate::lint::elf::{TestElf, set_section_info, set_section_link};
     use crate::lint::tester::{BinaryPackageCase, BinaryPackageTester, TestFile};
 
     use super::*;
@@ -84,6 +85,13 @@ mod tests {
     fn linked(elf: TestElf, index: usize, link: u32) -> TestFile {
         let mut bytes = elf.build();
         set_section_link(&mut bytes, index, link);
+        TestFile::from_bytes(bytes)
+    }
+
+    /// An ELF object whose section `index` has `sh_info` set to `info`.
+    fn informed(elf: TestElf, index: usize, info: u32) -> TestFile {
+        let mut bytes = elf.build();
+        set_section_info(&mut bytes, index, info);
         TestFile::from_bytes(bytes)
     }
 
@@ -125,6 +133,12 @@ mod tests {
             BinaryPackageCase::from(vec![(
                 "usr/bin/hello-link",
                 linked(TestElf::executable().import("puts", None), 1, 0).hardlink(),
+            )]),
+            // A LOCAL symbol 0 at an index past `sh_info` 0 (`readelf` warns
+            // for each one, here the null symbol).
+            BinaryPackageCase::from(vec![(
+                "usr/bin/hello",
+                informed(TestElf::executable().import("puts", None), 1, 0),
             )]),
             // udebs are not skipped.
             BinaryPackageCase::from(vec![(

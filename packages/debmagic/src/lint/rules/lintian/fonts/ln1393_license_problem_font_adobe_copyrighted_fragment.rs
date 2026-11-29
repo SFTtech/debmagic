@@ -14,9 +14,11 @@ declare_rule! {
     /// in a later line, by `All Rights Reserved.` (Debian's type1nondfsg
     /// procedure). Reports the font's path with an empty extra.
     ///
-    /// Only Type 1 fonts (`%!PS-AdobeFont`, `%!FontType1`, or a PFB) among the
-    /// regular files and hardlinks are checked. The text is lintian's
-    /// `t1disasm` output: the cleartext, then the `eexec` section decrypted.
+    /// Only binary PFB fonts among the regular files and hardlinks are
+    /// checked: lintian checks what `file(1)` calls `PostScript Type 1 font
+    /// program data`, and a PFA text font is `font text`. The text is
+    /// lintian's `t1disasm` output: the cleartext, then the `eexec` section
+    /// decrypted.
     /// Fragments that appear only in charstrings are not seen.
     ///
     /// Differs from lintian: the decryption is in debmagic (no `t1disasm`), the
@@ -53,11 +55,20 @@ impl BinaryPackageRule for LicenseProblemFontAdobeCopyrightedFragment {
 #[cfg(test)]
 mod tests {
     use crate::lint::tester::{BinaryPackageCase, BinaryPackageTester, TestFile};
+    use crate::lint::type1::pfb_font;
 
     use super::*;
 
     fn case(path: &str, text: &str) -> BinaryPackageCase {
         BinaryPackageCase::from(vec![(path, TestFile::from_bytes(text.as_bytes()))])
+    }
+
+    /// The text as a binary PFB font, the form lintian's Check reads.
+    fn pfb(path: &str, text: &str) -> BinaryPackageCase {
+        BinaryPackageCase::from(vec![(
+            path,
+            TestFile::from_bytes(pfb_font(text.as_bytes())),
+        )])
     }
 
     #[test]
@@ -69,6 +80,9 @@ mod tests {
                 "usr/share/fonts/type1/a.pfa",
                 "%!FontType1-1.0: X\n% Copyright (c) 1987-1990 Adobe Systems Incorporated.\n",
             ),
+            // A PFA text font is `font text` to file(1), which lintian does
+            // not check.
+            case("usr/share/fonts/type1/text.pfa", copyright),
             // Not a Type 1 font: the text has no font header.
             case(
                 "usr/share/doc/notes.txt",
@@ -81,9 +95,9 @@ mod tests {
             ),
         ];
         let fail = vec![
-            case("usr/share/fonts/type1/bad.pfa", copyright),
-            case(
-                "usr/share/fonts/type1/bad2.pfa",
+            pfb("usr/share/fonts/type1/bad.pfb", copyright),
+            pfb(
+                "usr/share/fonts/type1/bad2.pfb",
                 "%!PS-AdobeFont-1.0: X\n% Copyright (c) 1990-1991 Adobe Systems Incorporated\n\n% All Rights Reserved\n",
             ),
         ];

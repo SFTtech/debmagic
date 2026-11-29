@@ -115,6 +115,11 @@ pub(crate) enum TextKind {
 /// A single byte is `very short file (no magic)` and an empty file is
 /// `empty`, so neither is text.
 pub(crate) fn text_kind(bytes: &[u8]) -> Option<TextKind> {
+    // Before the trailing NUL bytes go: the MIFF search is for binary content,
+    // and a MIFF header followed only by its NUL padding is binary.
+    if is_miff(bytes) {
+        return None;
+    }
     // `file(1)` drops trailing NUL bytes before it looks at the text.
     let end = bytes
         .iter()
@@ -266,9 +271,142 @@ fn is_other_magic(bytes: &[u8]) -> bool {
         || bytes.starts_with(b"From ")
         || bytes.starts_with(b"divert(-1)\n")
         || is_perl_script(bytes)
+        || is_hpgl(bytes)
+        || is_git_commit_log(bytes)
+        || bytes.starts_with(b"``")
+        || bytes.starts_with(b"PMEMPOOLSET")
+        || bytes.starts_with(b"[Flatpak Ref]")
+        || bytes.starts_with(b"#\n# Automatically generated make config")
+        || is_fits(bytes)
+        || is_svg_by_magic(bytes)
         || is_key_or_armor(bytes)
         || is_ini_config(bytes)
         || is_json(bytes)
+}
+
+/// Whether `file(1)` 5.47 names `bytes` `FITS image`: `SIMPLE  =` at offset 0
+/// and two spaces at offset 89, where the second card's value indicator is
+/// (`0 string SIMPLE\ \ =`, then `>89 ubeshort =0x2020`).
+fn is_fits(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"SIMPLE  =") && bytes.get(89..91) == Some(b"  ")
+}
+
+/// Whether `file(1)` 5.47 names `bytes` `MIFF image data`: `id=imagemagick`
+/// (case-insensitive) within the first 256 bytes, followed by a byte whose
+/// `& 0xD5` is zero (white space). Its search has the `/b` flag, so it applies
+/// to binary content only: a text MIFF header is `ASCII text`.
+fn is_miff(bytes: &[u8]) -> bool {
+    const MAGIC: &[u8] = b"id=imagemagick";
+    if !is_binary_content(bytes) {
+        return false;
+    }
+    (0..bytes.len().min(256)).any(|start| {
+        bytes
+            .get(start..start + MAGIC.len())
+            .is_some_and(|word| word.eq_ignore_ascii_case(MAGIC))
+            && bytes
+                .get(start + MAGIC.len())
+                .is_some_and(|&byte| byte & 0xD5 == 0)
+    })
+}
+
+/// Whether the content is not text to `file(1)`: an ASCII control that is not
+/// text (NUL included), or bytes that are not UTF-8.
+fn is_binary_content(bytes: &[u8]) -> bool {
+    bytes
+        .iter()
+        .any(|&byte| byte < 0x80 && !is_ascii_text_byte(byte))
+        || std::str::from_utf8(bytes).is_err()
+}
+
+/// Whether `file(1)` 5.47 names `bytes` an SVG by its magic: `<svg` at the
+/// start; an XML declaration `<?xml version=` with a version number at offset
+/// 14, and `<svg` searched from offset 19 within 4096 bytes; or `<!doctype svg`
+/// (case-insensitive, any white space) within the first 4096 bytes.
+fn is_svg_by_magic(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"<svg") {
+        return true;
+    }
+    if bytes.starts_with(b"<?xml version=") && has_version_number_at_14(bytes) {
+        let end = bytes.len().min(19 + 4096);
+        if bytes
+            .get(19..end)
+            .is_some_and(|rest| rest.windows(4).any(|w| w == b"<svg"))
+        {
+            return true;
+        }
+    }
+    let window = &bytes[..bytes.len().min(4096)];
+    doctype_svg(window)
+}
+
+/// Whether `file(1)`'s regex `['"\ \t]*[0-9.]+['"\ \t]*` matches at offset 14.
+fn has_version_number_at_14(bytes: &[u8]) -> bool {
+    let rest = &bytes[14..];
+    let after_quotes = rest
+        .iter()
+        .position(|&byte| !matches!(byte, b'\'' | b'"' | b' ' | b'\t'))
+        .unwrap_or(rest.len());
+    rest.get(after_quotes)
+        .is_some_and(|&byte| byte.is_ascii_digit() || byte == b'.')
+}
+
+/// Whether `<!doctype` (case-insensitive), at least one white space, and `svg`
+/// (case-insensitive) occur in `window`.
+fn doctype_svg(window: &[u8]) -> bool {
+    const DOCTYPE: &[u8] = b"<!doctype";
+    (0..window.len()).any(|start| {
+        window
+            .get(start..start + DOCTYPE.len())
+            .is_some_and(|word| word.eq_ignore_ascii_case(DOCTYPE))
+            && {
+                let after = &window[start + DOCTYPE.len()..];
+                let spaces = after
+                    .iter()
+                    .take_while(|byte| byte.is_ascii_whitespace())
+                    .count();
+                spaces > 0
+                    && after
+                        .get(spaces..spaces + 3)
+                        .is_some_and(|word| word.eq_ignore_ascii_case(b"svg"))
+            }
+    })
+}
+
+/// Whether `file(1)` 5.47 names `bytes` `Git commit <hex>`: a `commit ` at the
+/// start, with a lower-case hex digit among the next 40 bytes. Probed: `commit
+/// a`, `commit abcdefg` (`Git commit abcdef`), and `commit foo` (`Git commit f`)
+/// are all named so. Git log output (a `ChangeLog` from `git log`) is of this kind.
+fn is_git_commit_log(bytes: &[u8]) -> bool {
+    bytes.strip_prefix(b"commit ").is_some_and(|rest| {
+        rest.iter()
+            .take(40)
+            .any(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Whether `file(1)` 5.47 names `bytes` Hewlett-Packard Graphics Language: a
+/// file that starts `IN;` (probed: `IN;` then anything), or `SPECT` at offset 0
+/// with a `BEGIN_DATA` line whose number starts with a digit, with a byte after
+/// that digit, where `file(1)` searches (the first 8 KiB). Probed: `SPECT`
+/// alone, or with `DESCRIPTOR`, is `ASCII text`. The Argyll colour profiles
+/// (`*.sp`) are of the second kind.
+fn is_hpgl(bytes: &[u8]) -> bool {
+    const SEARCH_START: usize = 8192;
+    const MARKER: &[u8] = b"BEGIN_DATA\n";
+    if bytes.starts_with(b"IN;") {
+        return true;
+    }
+    if !bytes.starts_with(b"SPECT") {
+        return false;
+    }
+    (0..bytes.len().min(SEARCH_START)).any(|start| {
+        bytes[start..].starts_with(MARKER)
+            && bytes
+                .get(start + MARKER.len())
+                .is_some_and(u8::is_ascii_digit)
+            && bytes.len() > start + MARKER.len() + 1
+    })
 }
 
 /// Whether the first line is `#!` and a Perl interpreter (`file(1)` 5.47 names
@@ -297,17 +435,21 @@ fn is_perl_script(bytes: &[u8]) -> bool {
     }
 }
 
-/// Whether the first line is `#define <name>_width <n>`, which `file(1)` 5.47
-/// names `xbm image` (an X bitmap).
+/// Whether a line within the first 8 KiB is `#define <name>_width <n>`, which
+/// `file(1)` 5.47 names `xbm image` (an X bitmap). Probed: the line may follow
+/// other `#define` lines, or a comment, as in the `doom.xpm` test fixtures; a
+/// `#define` without `_width` is `C source`.
 fn is_xbm(bytes: &[u8]) -> bool {
-    let Some(rest) = bytes.strip_prefix(b"#define ") else {
-        return false;
-    };
-    let name_end = rest
-        .iter()
-        .position(u8::is_ascii_whitespace)
-        .unwrap_or(rest.len());
-    rest[..name_end].ends_with(b"_width") && rest.get(name_end) == Some(&b' ')
+    let window = &bytes[..bytes.len().min(8192)];
+    window.split(|&byte| byte == b'\n').any(|line| {
+        line.strip_prefix(b"#define ").is_some_and(|rest| {
+            let name_end = rest
+                .iter()
+                .position(u8::is_ascii_whitespace)
+                .unwrap_or(rest.len());
+            rest[..name_end].ends_with(b"_width") && rest.get(name_end) == Some(&b' ')
+        })
+    })
 }
 
 /// The PEM and PGP armour headers `file(1)` 5.47 names by magic (probed). The

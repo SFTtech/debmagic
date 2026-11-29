@@ -19,11 +19,12 @@ declare_rule! {
     /// is exempt, as is a binary package named `adduser`. The call is `adduser`
     /// followed by whitespace, after comments are stripped and shell
     /// continuations are joined. `which`, `type`, `command`, `|| true`, and
-    /// `-x` probes are ignored. The call is this Tag when neither `Depends` nor
-    /// `Pre-Depends` names `adduser`. A name anywhere in the field counts,
-    /// including an alternative and a version restriction; this is not lintian's
-    /// `satisfies`. Extra is `adduser (does not satisfy adduser)`. The Control
-    /// file and line are the Location.
+    /// `-x` probes are ignored. The call is this Tag unless the strong relation
+    /// (`Pre-Depends` and `Depends`) satisfies `adduser`, as lintian's
+    /// `satisfies`: a plain `adduser` (a version restriction is fine) does, an
+    /// alternative such as `adduser | other` or `systemd | adduser` does not.
+    /// Extra is `adduser (does not satisfy adduser)`. The Control file and line
+    /// are the Location.
     MaintainerScriptNeedsDependsOnAdduser,
     code = "LN0163",
     tag = "maintainer-script-needs-depends-on-adduser",
@@ -47,7 +48,9 @@ impl BinaryPackageRule for MaintainerScriptNeedsDependsOnAdduser {
         if ctx.package_name() == PRIMARY {
             return;
         }
-        if script::strong_relation_mentions(ctx.installation_control().fields(), &[PRIMARY]) {
+        // lintian: `relation('strong')->satisfies('adduser')`. An alternative
+        // (`adduser | other`, `systemd | adduser`) does not satisfy it.
+        if ctx.strong_relation().satisfies(PRIMARY) {
             return;
         }
         let hits = {
@@ -93,9 +96,6 @@ mod tests {
             postinst(CALLS).field("Depends", "adduser"),
             postinst(CALLS).field("Pre-Depends", "adduser"),
             postinst(CALLS).field("Depends", "adduser (>= 3.118)"),
-            postinst(CALLS).field("Depends", "adduser:any"),
-            // An alternative still counts: presence, not satisfies().
-            postinst(CALLS).field("Depends", "adduser | something-else"),
             postinst(CALLS).package("adduser"),
             named("postrm", CALLS),
             postinst("#!/bin/sh\nwhich adduser foo\n"),
@@ -114,6 +114,12 @@ mod tests {
         ];
         let fail = vec![
             postinst(CALLS),
+            // An alternative does not satisfy adduser, whichever branch it names
+            // first (lintian: `satisfies`).
+            postinst(CALLS).field("Depends", "adduser | something-else"),
+            postinst(CALLS).field("Depends", "systemd | adduser"),
+            // An architecture or `:any` qualifier is not the plain name.
+            postinst(CALLS).field("Depends", "adduser:any"),
             postinst("#!/bin/sh\nset -e\nadduser --system foo\n"),
             named("preinst", CALLS),
             named("prerm", CALLS),

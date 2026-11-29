@@ -29,11 +29,16 @@ static LIBC: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^libc[0-9.]+$").exp
 
 impl SourceRule for ExcessivePriorityForLibraryPackage {
     fn run(&self, ctx: &mut SourceContext<'_>) {
-        let Some(control) = ctx.debian_control() else {
-            return;
+        // lintian checks the source processable's own fields: the `.dsc` when
+        // there is one, else the source paragraph of `debian/control`.
+        let fields = match ctx.dsc() {
+            Some(dsc) => dsc.fields(),
+            None => match ctx.debian_control() {
+                Some(control) => control.source(),
+                None => return,
+            },
         };
-        let name = control
-            .source()
+        let name = fields
             .get("Source")
             .filter(|name| !name.is_empty())
             .map(str::to_string)
@@ -47,7 +52,7 @@ impl SourceRule for ExcessivePriorityForLibraryPackage {
                 })
             })
             .unwrap_or_default();
-        if let Some(priority) = excessive(&name, control.source()) {
+        if let Some(priority) = excessive(&name, fields) {
             ctx.diagnostic(Diagnostic::warn(priority));
         }
     }
@@ -82,7 +87,11 @@ fn excessive(name: &str, fields: &ControlParagraph) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use crate::lint::tester::{BinaryPackageCase, BinaryPackageTester, SourceTreeTester, TestFile};
+    use crate::lint::dsc::Dsc;
+    use crate::lint::tester::{
+        BinaryPackageCase, BinaryPackageTester, SourcePackageCase, SourcePackageTester,
+        SourceTreeTester, TestFile,
+    };
 
     use super::*;
 
@@ -118,6 +127,22 @@ mod tests {
             source("libfoo", "Section: libs\nPriority: required\n"),
         ];
         SourceTreeTester::new(ExcessivePriorityForLibraryPackage, pass, fail).test_and_snapshot();
+    }
+
+    #[test]
+    fn source_package_reads_the_dsc() {
+        // lintian checks the Dsc's fields for the source package, so a Priority
+        // only in debian/control does not count.
+        let dsc = |fields: &str| Dsc::parse(&format!("Source: libfoo\n{fields}")).expect("Dsc");
+        let control = || source("libfoo", "Section: libs\nPriority: important\n");
+        let pass = vec![
+            SourcePackageCase::from(control()).dsc(dsc("Section: libs\n")),
+            SourcePackageCase::from(control()).dsc(dsc("Section: libs\nPriority: optional\n")),
+        ];
+        let fail = vec![
+            SourcePackageCase::from(control()).dsc(dsc("Section: libs\nPriority: important\n")),
+        ];
+        SourcePackageTester::new(ExcessivePriorityForLibraryPackage, pass, fail).test();
     }
 
     #[test]

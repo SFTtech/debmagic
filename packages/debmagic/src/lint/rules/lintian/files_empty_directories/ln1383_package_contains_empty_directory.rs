@@ -63,7 +63,8 @@ fn is_skipped(path: &Path) -> bool {
     let Some(name) = path.to_str().map(|name| name.trim_end_matches('/')) else {
         return false;
     };
-    if name.starts_with("var/") || name.starts_with("etc/") {
+    // lintian's `^var/` and `^etc/` match the directory itself, `var/`, too.
+    if matches!(name, "var" | "etc") || name.starts_with("var/") || name.starts_with("etc/") {
         return true;
     }
     if name == "usr/share/perl5" {
@@ -101,7 +102,9 @@ mod tests {
             ]),
             // Skipped directories.
             BinaryPackageCase::from(vec![("var/lib/foo/", dir())]),
+            BinaryPackageCase::from(vec![("var/", dir())]),
             BinaryPackageCase::from(vec![("etc/foo/", dir())]),
+            BinaryPackageCase::from(vec![("etc/", dir())]),
             BinaryPackageCase::from(vec![("usr/lib/perl5/", dir())]),
             BinaryPackageCase::from(vec![("usr/lib/x86_64-linux-gnu/perl5/", dir())]),
             BinaryPackageCase::from(vec![("usr/share/perl5/", dir())]),

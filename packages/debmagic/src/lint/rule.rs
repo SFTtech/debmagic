@@ -135,7 +135,6 @@ pub trait RuleMeta {
     const TAG: Tag;
     const DEFAULT_SELECTED: bool;
     const EXPERIMENTAL: bool;
-    #[allow(dead_code)]
     const DOCUMENTATION: &'static str;
 }
 
@@ -144,6 +143,7 @@ pub trait RuleAccess: Send + Sync {
     fn code(&self) -> Code;
     fn tag(&self) -> Tag;
     fn default_selected(&self) -> bool;
+    #[allow(dead_code)]
     fn experimental(&self) -> bool;
     #[allow(dead_code)]
     fn documentation(&self) -> &'static str;

@@ -24,7 +24,6 @@ pub(crate) struct ChangesContext<'a> {
     sink: DiagnosticSink,
 }
 
-#[allow(dead_code)]
 impl<'a> ChangesContext<'a> {
     pub fn bind(data: &'a ChangesData, rule: &(impl RuleAccess + ?Sized)) -> Self {
         Self {
@@ -36,10 +35,6 @@ impl<'a> ChangesContext<'a> {
     /// The `.changes` path.
     pub fn path(&self) -> &Path {
         &self.data.path
-    }
-
-    pub fn package_name(&self) -> &str {
-        &self.data.package_name
     }
 
     pub fn changes(&self) -> &Changes {
@@ -76,7 +71,6 @@ pub(crate) struct BuildinfoContext<'a> {
     sink: DiagnosticSink,
 }
 
-#[allow(dead_code)]
 impl<'a> BuildinfoContext<'a> {
     pub fn bind(data: &'a BuildinfoData, rule: &(impl RuleAccess + ?Sized)) -> Self {
         Self {
@@ -90,21 +84,8 @@ impl<'a> BuildinfoContext<'a> {
         &self.data.path
     }
 
-    pub fn package_name(&self) -> &str {
-        &self.data.package_name
-    }
-
     pub fn buildinfo(&self) -> &Buildinfo {
         &self.data.buildinfo
-    }
-
-    /// The path of a file in the directory of the `.buildinfo`.
-    pub fn sibling(&self, name: &str) -> PathBuf {
-        self.data
-            .path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join(name)
     }
 
     /// Report a finding; see [`ChangesContext::diagnostic`].
@@ -125,7 +106,6 @@ pub(crate) struct GroupInstallable<'a> {
     index: usize,
 }
 
-#[allow(dead_code)]
 impl<'a> GroupInstallable<'a> {
     fn data(&self) -> &'a BinaryPackageData {
         &self.group.binaries[self.index]
@@ -209,7 +189,6 @@ pub(crate) struct GroupContext<'a> {
     runtime_error: Option<anyhow::Error>,
 }
 
-#[allow(dead_code)]
 impl<'a> GroupContext<'a> {
     pub fn bind(group: &'a Group, rule: &(impl RuleAccess + ?Sized)) -> Self {
         Self {
@@ -217,11 +196,6 @@ impl<'a> GroupContext<'a> {
             sink: DiagnosticSink::new(rule, ProcessableType::Source),
             runtime_error: None,
         }
-    }
-
-    /// The source package name of the Group.
-    pub fn source_name(&self) -> &str {
-        self.group.source_name()
     }
 
     pub fn changes(&self) -> Option<&'a Changes> {
@@ -305,17 +279,6 @@ impl<'a> GroupContext<'a> {
         }
     }
 
-    /// Control files of an installable; see [`Self::data_files`].
-    pub fn control_files(&mut self, installable: &GroupInstallable<'a>) -> Option<&'a FileTree> {
-        match installable.data().control_files() {
-            Ok(tree) => Some(tree),
-            Err(message) => {
-                self.fail(message);
-                None
-            }
-        }
-    }
-
     /// The Source package of the Group's `.dsc`, extracted once and shared
     /// with the Source-package Rules. `None` when the Group has no `.dsc`,
     /// and after an extract failure (returned from [`Self::finish`]).
@@ -340,18 +303,6 @@ impl<'a> GroupContext<'a> {
     /// Patched files of the source; see [`Self::debian_control`].
     pub fn patched_files(&mut self) -> Option<&'a FileTree> {
         match self.source_package()?.patched_files() {
-            Ok(tree) => Some(tree),
-            Err(message) => {
-                self.fail(message);
-                None
-            }
-        }
-    }
-
-    /// Orig files of the source (empty when Native); see
-    /// [`Self::debian_control`].
-    pub fn orig_files(&mut self) -> Option<&'a FileTree> {
-        match self.source_package()?.orig_files() {
             Ok(tree) => Some(tree),
             Err(message) => {
                 self.fail(message);

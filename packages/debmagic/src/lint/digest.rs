@@ -29,7 +29,7 @@ impl DigestAlgorithm {
     }
 
     /// The name as lintian spells it in hints and tables: `md5`, `sha1`, `sha256`.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Md5 => "md5",
@@ -40,7 +40,6 @@ impl DigestAlgorithm {
 }
 
 /// Lowercase hex digest of `bytes`.
-#[allow(dead_code)]
 pub(crate) fn hex_digest(algorithm: DigestAlgorithm, bytes: &[u8]) -> String {
     match algorithm {
         DigestAlgorithm::Md5 => hex(&md5::Md5::digest(bytes)),
@@ -51,7 +50,6 @@ pub(crate) fn hex_digest(algorithm: DigestAlgorithm, bytes: &[u8]) -> String {
 
 /// Lowercase hex digest of the file at `path`, read in chunks. `Err` when the
 /// file cannot be read.
-#[allow(dead_code)]
 pub(crate) fn file_digest(path: &Path, algorithm: DigestAlgorithm) -> anyhow::Result<String> {
     let mut file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     Ok(match algorithm {
@@ -64,7 +62,6 @@ pub(crate) fn file_digest(path: &Path, algorithm: DigestAlgorithm) -> anyhow::Re
 /// Digest of the file at `path` by algorithm name (`md5`, `sha1`, `sha256`),
 /// for the sibling files a `.changes` Checksums field names. `Err` for an
 /// unknown name or an unreadable file.
-#[allow(dead_code)]
 pub(crate) fn sibling_digest(path: &Path, algorithm: &str) -> anyhow::Result<String> {
     let Some(algorithm) = DigestAlgorithm::from_name(algorithm) else {
         bail!("unknown digest algorithm `{algorithm}`");

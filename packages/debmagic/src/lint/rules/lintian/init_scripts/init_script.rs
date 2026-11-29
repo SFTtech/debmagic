@@ -349,7 +349,6 @@ fn has_lsb_section(text: &str) -> bool {
 
 /// Known virtual facilities (`data/init.d/virtual_facilities`). The
 /// unknown-facility Tag consults this list; `$all` itself is matched literally.
-#[allow(dead_code)]
 pub(super) const VIRTUAL_FACILITIES: &[&str] = &[
     "$all",
     "$local_fs",

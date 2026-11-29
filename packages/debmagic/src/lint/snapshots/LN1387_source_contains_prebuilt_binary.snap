@@ -8,3 +8,4 @@ P: example (source): source-contains-prebuilt-binary (LN1387) [tests/invalid-elf
 P: example (source): source-contains-prebuilt-binary (LN1387) [tests/invalid-elf/bad-class]
 P: example (source): source-contains-prebuilt-binary (LN1387) [tests/invalid-elf/bad-order]
 P: example (source): source-contains-prebuilt-binary (LN1387) [debian/patches/link_all_deplibs.patch]
+P: example (source): source-contains-prebuilt-binary (LN1387) [gas/testsuite/gas/arm/mapshort-elf.d]

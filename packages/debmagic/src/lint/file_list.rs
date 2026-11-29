@@ -15,7 +15,6 @@ pub enum ChecksumAlgorithm {
 
 impl ChecksumAlgorithm {
     /// Lintian's name for the algorithm: `Md5`, `Sha1`, `Sha256`.
-    #[allow(dead_code)]
     pub fn name(self) -> &'static str {
         match self {
             Self::Md5 => "Md5",
@@ -27,19 +26,13 @@ impl ChecksumAlgorithm {
 
 /// One checksum line: the sum and the file size that line states.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct Checksum {
     algorithm: ChecksumAlgorithm,
     sum: String,
     size: Option<u64>,
 }
 
-#[allow(dead_code)]
 impl Checksum {
-    pub fn algorithm(&self) -> ChecksumAlgorithm {
-        self.algorithm
-    }
-
     pub fn sum(&self) -> &str {
         &self.sum
     }
@@ -54,7 +47,6 @@ impl Checksum {
 /// from the `Files` line, so a file only named in a `Checksums-*` field has
 /// none of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code)]
 pub struct ListedFile {
     name: String,
     size: Option<u64>,
@@ -63,7 +55,6 @@ pub struct ListedFile {
     checksums: Vec<Checksum>,
 }
 
-#[allow(dead_code)]
 impl ListedFile {
     fn new(name: &str) -> Self {
         Self {
@@ -91,10 +82,12 @@ impl ListedFile {
     }
 
     /// Priority from the `Files` line of a `.changes` or `.buildinfo`.
+    #[cfg(test)]
     pub fn priority(&self) -> Option<&str> {
         self.priority.as_deref()
     }
 
+    #[cfg(test)]
     pub fn checksums(&self) -> &[Checksum] {
         &self.checksums
     }
@@ -205,18 +198,17 @@ impl FileList {
         });
     }
 
-    #[allow(dead_code)]
     pub fn files(&self) -> &[ListedFile] {
         &self.files
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn get(&self, name: &str) -> Option<&ListedFile> {
         self.files.iter().find(|file| file.name == name)
     }
 
     /// Lines that did not have the expected shape.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn errors(&self) -> &[String] {
         &self.errors
     }

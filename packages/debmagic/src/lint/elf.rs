@@ -362,7 +362,6 @@ impl ElfFacts {
     /// Names of the Section headers in table order, the null section's empty
     /// name included (`readelf -S`: `Name`). Empty when the Section header
     /// table cannot be read; see [`ElfFacts::errors`].
-    #[allow(dead_code)] // seam API; not every Rule reads it yet
     pub fn section_names(&self) -> &[String] {
         &self.section_names
     }
@@ -387,19 +386,16 @@ impl ElfFacts {
 
     /// `e_machine`, the processor the object is for (an `EM_*` value, such
     /// as 62 for `EM_X86_64`).
-    #[allow(dead_code)] // seam API; no Rule reads it yet
     pub fn machine(&self) -> u16 {
         self.machine
     }
 
     /// `EI_CLASS`: 32-bit or 64-bit objects.
-    #[allow(dead_code)] // seam API; no Rule reads it yet
     pub fn class(&self) -> ElfClass {
         self.class
     }
 
     /// `EI_DATA`: the byte order of the object.
-    #[allow(dead_code)] // seam API; no Rule reads it yet
     pub fn endianness(&self) -> ElfEndianness {
         self.endianness
     }
@@ -410,7 +406,6 @@ impl ElfFacts {
     /// prints them. Only the conditions this module can see are reported:
     /// a Section header table that runs past the end of the file, and a
     /// `PT_INTERP` segment that is empty or not in the file.
-    #[allow(dead_code)] // seam API; no Rule reads it yet
     pub fn errors(&self) -> &[String] {
         &self.errors
     }
@@ -666,7 +661,6 @@ impl ElfFiles {
         Self { facts }
     }
 
-    #[allow(dead_code)] // seam API; no Rule reads it yet
     pub fn get(&self, path: impl AsRef<Path>) -> Option<&ElfFacts> {
         self.facts.get(path.as_ref())
     }
@@ -715,7 +709,6 @@ pub struct ElfArchiveMembers {
     archives: BTreeMap<PathBuf, Vec<ElfArchiveMember>>,
 }
 
-#[allow(dead_code)] // seam API; no Rule reads it yet
 impl ElfArchiveMembers {
     pub fn from_tree(files: &FileTree) -> Self {
         let archives = files
@@ -749,6 +742,7 @@ impl ElfArchiveMembers {
 
     /// The ELF members of the archive at `path`, in archive order. `None`
     /// when there is no archive there; empty when it has no ELF member.
+    #[cfg(test)]
     pub fn get(&self, path: impl AsRef<Path>) -> Option<&[ElfArchiveMember]> {
         self.archives.get(path.as_ref()).map(Vec::as_slice)
     }

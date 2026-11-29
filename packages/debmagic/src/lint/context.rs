@@ -483,7 +483,6 @@ impl<'a> BinaryPackageContext<'a> {
     /// The Type 1 font programs among the Data files, decoded once per Subject
     /// and shared by every Rule. `None` after a global File tree failure, as
     /// for [`Self::data_files`].
-    #[allow(dead_code)] // seam API; no Rule reads it yet
     pub fn data_type1_fonts(&mut self) -> Option<Arc<Type1Fonts>> {
         self.data_files()?;
         Some(self.shared_once(|ctx| {
@@ -533,7 +532,6 @@ impl<'a> BinaryPackageContext<'a> {
     /// AppStream metadata files of the Data files (`usr/share/metainfo`,
     /// `usr/share/appdata`), shared by every Rule on the Binary package. `None`
     /// after a global File tree failure, as for [`Self::data_files`].
-    #[allow(dead_code)]
     pub fn appstream_files(&mut self) -> Option<Arc<AppstreamFiles>> {
         self.data_files()?;
         Some(self.shared_once(|ctx| {
@@ -772,7 +770,6 @@ impl<'a> SourceContext<'a> {
 
     /// Source tree or Source package. Rules that care about Orig files or
     /// Dsc branch on this; debian/* and Patched files do not.
-    #[allow(dead_code)]
     pub fn kind(&self) -> SubjectKind {
         match self.inner {
             SourceInner::Tree(_) => SubjectKind::SourceTree,

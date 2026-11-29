@@ -7,7 +7,6 @@
 //! override suppressed and reports the overrides nothing matched. `run.rs` calls
 //! it once per processable after its Rules ran, then runs the `OverrideRule`s on
 //! an [`OverrideContext`].
-#![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;

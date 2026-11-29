@@ -226,6 +226,101 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
+    /// The indented-`#` cases of both callers, as `(name, text)`.
+    fn hash_cases() -> Vec<(&'static str, String)> {
+        let valid = "Source: example\nChanges:\n example (1.0-1) unstable; urgency=medium\n .\n   # not a comment\nFiles:\n 0123 1 misc optional example_1.0.dsc\n";
+        vec![
+            ("valid", valid.to_string()),
+            (
+                "error beyond the hash",
+                "Source: x\n  # ok\nnot a field\n".to_string(),
+            ),
+            (
+                "continuation line after the hash",
+                "Source: example\nChanges:\n example (1.0-1) unstable; urgency=medium\n  ref $foo\n  # is now:\n  is_arrayref($foo)\nFiles:\n 0123 1 misc optional example_1.0.dsc\n".to_string(),
+            ),
+            (
+                "marker character already present",
+                "Source: x\n  # ok\nnot a field\n\u{E000}\n".to_string(),
+            ),
+            (
+                "signed valid",
+                format!(
+                    "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n{valid}\n-----BEGIN PGP SIGNATURE-----\n\nfakesig\n-----END PGP SIGNATURE-----\n"
+                ),
+            ),
+            (
+                "plain valid with indented hash",
+                "Source: example\nChanges:\n  # not a comment\nVersion: 1.0-1\n".to_string(),
+            ),
+        ]
+    }
+
+    /// `read_changes` on the text, as the files of the changes (or the error).
+    fn changes_files_outcome(text: &str) -> String {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("example.changes");
+        std::fs::write(&path, text).expect("write changes");
+        match read_changes(&path) {
+            Ok(changes) => format!("files={:?}", changes.files().map(|files| files.len())),
+            Err(error) => format!(
+                "err {}",
+                first_line(&format!("{error:#}")).replace(&path.display().to_string(), "<path>")
+            ),
+        }
+    }
+
+    /// `parse_control` and `read_changes` on the indented-`#` cases, pinned to
+    /// what they do today with the locked deb822-lossless 0.5.21. There the
+    /// plain parse accepts every case but the ones that fail for another
+    /// reason, so the marked retry is not reached. With 0.5.20 (the Debian
+    /// build) the plain parse fails the valid cases too, and only
+    /// `parse_control` retries; `read_changes` never does.
+    #[test]
+    fn indented_hash_pinned_outcomes() {
+        let actual: Vec<(&str, String, String)> = hash_cases()
+            .into_iter()
+            .map(|(name, text)| (name, parse_outcome(&text), changes_files_outcome(&text)))
+            .collect();
+        let expected: Vec<(&str, &str, &str)> = vec![
+            (
+                "valid",
+                "ok Source=Some(\"example\") Version=None",
+                "files=Some(1)",
+            ),
+            (
+                "error beyond the hash",
+                "err invalid deb822: missing colon ':' after field name",
+                "err failed to parse <path>: missing colon ':' after field name",
+            ),
+            (
+                "continuation line after the hash",
+                "ok Source=Some(\"example\") Version=None",
+                "files=Some(1)",
+            ),
+            (
+                "marker character already present",
+                "err invalid deb822: missing colon ':' after field name",
+                "err failed to parse <path>: missing colon ':' after field name",
+            ),
+            (
+                "signed valid",
+                "ok Source=Some(\"example\") Version=None",
+                "files=Some(1)",
+            ),
+            (
+                "plain valid with indented hash",
+                "ok Source=Some(\"example\") Version=Some(\"1.0-1\")",
+                "files=None",
+            ),
+        ];
+        let expected: Vec<(&str, String, String)> = expected
+            .into_iter()
+            .map(|(name, parse, changes)| (name, parse.to_string(), changes.to_string()))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
     #[test]
     fn armour_pinned_read_changes() {
         let expected = [

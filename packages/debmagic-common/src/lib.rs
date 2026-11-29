@@ -7,3 +7,4 @@ pub mod compression;
 pub mod debian;
 pub mod distro;
 pub mod package;
+pub mod text;

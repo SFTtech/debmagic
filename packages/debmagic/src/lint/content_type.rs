@@ -115,6 +115,11 @@ pub(crate) enum TextKind {
 /// A single byte is `very short file (no magic)` and an empty file is
 /// `empty`, so neither is text.
 pub(crate) fn text_kind(bytes: &[u8]) -> Option<TextKind> {
+    // Before the trailing NUL bytes go: the MIFF search is for binary content,
+    // and a MIFF header followed only by its NUL padding is binary.
+    if is_miff(bytes) {
+        return None;
+    }
     // `file(1)` drops trailing NUL bytes before it looks at the text.
     let end = bytes
         .iter()
@@ -273,7 +278,6 @@ fn is_other_magic(bytes: &[u8]) -> bool {
         || bytes.starts_with(b"[Flatpak Ref]")
         || bytes.starts_with(b"#\n# Automatically generated make config")
         || is_fits(bytes)
-        || is_miff(bytes)
         || is_svg_by_magic(bytes)
         || is_key_or_armor(bytes)
         || is_ini_config(bytes)

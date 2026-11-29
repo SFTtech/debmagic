@@ -107,13 +107,11 @@ impl TestFile {
     }
 
     /// A character device node.
-    #[allow(dead_code)]
     pub fn char_device() -> Self {
         Self::special(EntryKind::CharDevice)
     }
 
     /// A block device node.
-    #[allow(dead_code)]
     pub fn block_device() -> Self {
         Self::special(EntryKind::BlockDevice)
     }
@@ -757,12 +755,6 @@ impl SourcePackageCase {
 
     pub fn dsc(mut self, dsc: Dsc) -> Self {
         self.dsc = Some(dsc);
-        self
-    }
-
-    #[allow(dead_code)]
-    pub fn package(mut self, name: impl Into<String>) -> Self {
-        self.package = name.into();
         self
     }
 

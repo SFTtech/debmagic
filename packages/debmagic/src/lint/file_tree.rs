@@ -8,7 +8,7 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context, bail};
 use bytes::Bytes;
-use globset::{Glob, GlobMatcher};
+use globset::GlobMatcher;
 use regex::Regex;
 
 use super::digest::{DigestAlgorithm, hex_digest};
@@ -71,13 +71,11 @@ impl Owner {
     }
 
     /// Lintian's `uid`.
-    #[allow(dead_code)]
     pub fn uid(&self) -> u64 {
         self.uid
     }
 
     /// Lintian's `gid`.
-    #[allow(dead_code)]
     pub fn gid(&self) -> u64 {
         self.gid
     }
@@ -415,25 +413,21 @@ impl Entry {
     }
 
     /// A regular file, a hardlink not included. Lintian's `is_regular_file`.
-    #[allow(dead_code)]
     pub fn is_regular_file(&self) -> bool {
         matches!(self, Self::RegularFile { .. })
     }
 
     /// Lintian's `is_dir`.
-    #[allow(dead_code)]
     pub fn is_dir(&self) -> bool {
         matches!(self, Self::Directory { .. })
     }
 
     /// Lintian's `is_symlink`.
-    #[allow(dead_code)]
     pub fn is_symlink(&self) -> bool {
         matches!(self, Self::Symlink { .. })
     }
 
     /// Lintian's `is_hardlink`.
-    #[allow(dead_code)]
     pub fn is_hardlink(&self) -> bool {
         matches!(self, Self::Hardlink { .. })
     }
@@ -482,11 +476,9 @@ impl Entry {
 
 /// Entries a Rule can walk as if they sat on disk.
 pub struct FileTree {
-    #[allow(dead_code)]
     root: Option<PathBuf>,
     entries: Vec<Entry>,
     /// The MD5 of each Entry, by index in `entries`, computed on first ask.
-    #[allow(dead_code)]
     md5sums: Vec<OnceLock<Option<String>>>,
 }
 
@@ -516,7 +508,6 @@ impl FileTree {
     /// hardlink's bytes. An Entry of this tree is digested once and the digest
     /// is shared by every Rule that asks. `None` for other kinds of Entry and
     /// for bytes that cannot be read.
-    #[allow(dead_code)]
     pub(crate) fn md5sum(&self, entry: &Entry) -> Option<String> {
         if !entry.is_file() {
             return None;
@@ -671,8 +662,10 @@ impl<'a, 'pat> Query<'a, 'pat> {
         self
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn glob(mut self, pattern: &str) -> anyhow::Result<Self> {
+        use globset::Glob;
+
         self.glob = Some(Glob::new(pattern)?.compile_matcher());
         Ok(self)
     }
@@ -958,7 +951,6 @@ fn classify_files(files: &[PendingFile], threads: usize) -> anyhow::Result<Vec<O
     Ok(classified)
 }
 
-#[allow(dead_code)]
 fn digest_md5(files: &FileTree, entry: &Entry) -> Option<String> {
     files
         .bytes(entry)

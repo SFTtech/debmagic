@@ -2,9 +2,11 @@ use std::path::Path;
 
 use anyhow::Context;
 
+#[cfg(test)]
+use crate::lint::package_relation::PackageRelation;
+
 use super::debian_control::ControlParagraph;
 use super::file_list::FileList;
-use super::package_relation::PackageRelation;
 
 /// Parsed first Deb822 paragraph of a `.buildinfo` file (deb-buildinfo(5)), and
 /// the files it names. Absent from every Subject but a Group's Buildinfo file.
@@ -14,9 +16,7 @@ pub struct Buildinfo {
     files: FileList,
 }
 
-// The Buildinfo file is an inspectable of its own; the Tags that read it are
-// follow-on work (see TODO-lint.md), so these accessors have no caller yet.
-#[allow(dead_code)]
+// The Buildinfo file is an inspectable of its own
 impl Buildinfo {
     /// Load from a `.buildinfo` path. A missing file or a file that is not a
     /// Deb822 paragraph is a runtime error.
@@ -32,15 +32,6 @@ impl Buildinfo {
         let fields = ControlParagraph::parse_first_signed(text, "Buildinfo")?;
         let files = FileList::parse(&fields, true);
         Ok(Self { fields, files })
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_fields(
-        fields: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
-    ) -> Self {
-        let fields = ControlParagraph::from_fields(fields);
-        let files = FileList::parse(&fields, true);
-        Self { fields, files }
     }
 
     pub fn fields(&self) -> &ControlParagraph {
@@ -64,11 +55,8 @@ impl Buildinfo {
         self.fields.get("Architecture").map(str::trim)
     }
 
-    pub fn format(&self) -> Option<&str> {
-        self.fields.get("Format").map(str::trim)
-    }
-
     /// The names in `Binary`.
+    #[cfg(test)]
     pub fn binaries(&self) -> Vec<&str> {
         self.fields
             .get("Binary")
@@ -76,15 +64,13 @@ impl Buildinfo {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub fn build_architecture(&self) -> Option<&str> {
         self.fields.get("Build-Architecture").map(str::trim)
     }
 
-    pub fn build_origin(&self) -> Option<&str> {
-        self.fields.get("Build-Origin").map(str::trim)
-    }
-
     /// `Installed-Build-Depends` as a Package relation.
+    #[cfg(test)]
     pub(crate) fn installed_build_depends(&self) -> Option<PackageRelation> {
         self.fields.relation("Installed-Build-Depends")
     }

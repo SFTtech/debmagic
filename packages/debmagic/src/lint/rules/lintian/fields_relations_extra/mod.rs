@@ -56,13 +56,11 @@ pub(crate) use ln0578_default_mta_dependency_not_listed_first::DefaultMtaDepende
 pub(crate) use ln0579_binary_package_depends_on_toolchain_package::BinaryPackageDependsOnToolchainPackage;
 
 /// The source fields lintian treats as dependencies, not conflicts.
-#[allow(dead_code)]
 pub(super) const SOURCE_DEPENDENCY_FIELDS: &[&str] =
     &["Build-Depends", "Build-Depends-Indep", "Build-Depends-Arch"];
 
 /// Every alternative of the named relation fields, with its field, in the
 /// order the fields are named and the alternatives occur.
-#[allow(dead_code)]
 pub(super) fn alternatives_of(
     fields: &ControlParagraph,
     names: &[&str],
@@ -86,7 +84,6 @@ static VIRTUAL_PACKAGES: LazyLock<std::collections::HashSet<String>> = LazyLock:
 });
 
 /// Whether `data/fields/virtual-packages` lists the package.
-#[allow(dead_code)]
 pub(super) fn is_virtual_package(package: &str) -> bool {
     VIRTUAL_PACKAGES.contains(package)
 }
@@ -94,7 +91,6 @@ pub(super) fn is_virtual_package(package: &str) -> bool {
 static COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*,\s*").expect("valid regex"));
 
 /// lintian's `trimmed_list($field, qr{\s*,\s*})` of the unfolded value.
-#[allow(dead_code)]
 pub(super) fn comma_list(fields: &ControlParagraph, field: &str) -> Vec<String> {
     let Some(value) = fields.unfolded_value(field) else {
         return Vec::new();
@@ -112,13 +108,11 @@ pub(super) fn comma_list(fields: &ControlParagraph, field: &str) -> Vec<String> 
 }
 
 /// Whether the installable's `Architecture` is exactly `all`.
-#[allow(dead_code)]
 pub(super) fn is_arch_all(fields: &ControlParagraph) -> bool {
     fields.get("Architecture").unwrap_or_default().trim() == "all"
 }
 
 #[cfg(test)]
-#[allow(dead_code)]
 pub(super) mod testing {
     use crate::lint::tester::{BinaryPackageCase, TestFile};
 

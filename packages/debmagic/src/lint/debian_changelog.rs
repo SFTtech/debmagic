@@ -42,9 +42,7 @@ pub struct ChangelogEntry {
     changes: String,
 }
 
-// The seam exposes every field of an entry; follow-on Tags (see
-// TODO-lint.md) read the ones no Rule reads yet.
-#[allow(dead_code)]
+// The seam exposes every field of an entry
 impl ChangelogEntry {
     /// Line of the heading (1-based); 0 for a synthesised entry.
     pub fn line(&self) -> u32 {

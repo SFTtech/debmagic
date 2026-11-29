@@ -33,7 +33,6 @@ static SOURCE_WITH_VERSION: LazyLock<Regex> =
 
 /// The `.changes` of a Group.
 pub(crate) struct ChangesData {
-    #[allow(dead_code)]
     pub path: PathBuf,
     /// `Source`, or the name guessed from the file name.
     pub package_name: String,

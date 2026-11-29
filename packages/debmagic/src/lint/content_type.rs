@@ -75,7 +75,6 @@ impl ContentType {
 
     /// Whether the content is a raster or vector image, as `file(1)` would say
     /// `image` or `bitmap` (the formats the `images/filenames` Check names).
-    #[allow(dead_code)]
     pub(crate) fn is_image(self) -> bool {
         !matches!(self, Self::Pdf | Self::PostScript | Self::Matlab { .. })
     }

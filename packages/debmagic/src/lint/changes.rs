@@ -16,10 +16,7 @@ pub struct Changes {
     signed: bool,
 }
 
-// The Changes file is an inspectable of its own; Rules for the Tags that read
-// the Distribution, Urgency, Changed-By, Binary and Description fields are
-// follow-on work (see TODO-lint.md), so those accessors have no caller yet.
-#[allow(dead_code)]
+// The Changes file is an inspectable of its own
 impl Changes {
     /// Load from a `.changes` path. A missing file or a file that is not a
     /// Deb822 paragraph is a runtime error.
@@ -45,19 +42,6 @@ impl Changes {
     /// `BEGIN PGP SIGNATURE.*END PGP SIGNATURE` over the raw contents.
     pub fn is_signed(&self) -> bool {
         self.signed
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_fields(
-        fields: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
-    ) -> Self {
-        let fields = ControlParagraph::from_fields(fields);
-        let files = FileList::parse(&fields, true);
-        Self {
-            fields,
-            files,
-            signed: false,
-        }
     }
 
     pub fn fields(&self) -> &ControlParagraph {
@@ -94,12 +78,9 @@ impl Changes {
             .unwrap_or_default()
     }
 
+    #[cfg(test)]
     pub fn urgency(&self) -> Option<&str> {
         self.fields.get("Urgency").map(str::trim)
-    }
-
-    pub fn maintainer(&self) -> Option<&str> {
-        self.fields.get("Maintainer").map(str::trim)
     }
 
     pub fn changed_by(&self) -> Option<&str> {
@@ -107,16 +88,12 @@ impl Changes {
     }
 
     /// The names in `Binary`.
+    #[cfg(test)]
     pub fn binaries(&self) -> Vec<&str> {
         self.fields
             .get("Binary")
             .map(|value| value.split_whitespace().collect())
             .unwrap_or_default()
-    }
-
-    /// `Description`, one line per binary, lines as written.
-    pub fn description(&self) -> Option<&str> {
-        self.fields.get("Description")
     }
 
     pub fn format(&self) -> Option<&str> {

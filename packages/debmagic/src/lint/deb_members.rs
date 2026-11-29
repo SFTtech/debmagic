@@ -11,7 +11,6 @@ use crate::lint::data;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct DebMember {
     name: String,
-    #[allow(dead_code)]
     size: u64,
     /// The member's content, kept only for the first `debian-binary` (the
     /// format version, read by `ar p`). `None` for other members and fixtures.
@@ -39,7 +38,7 @@ impl DebMember {
     }
 
     /// Size of the member's content in bytes.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn size(&self) -> u64 {
         self.size
     }

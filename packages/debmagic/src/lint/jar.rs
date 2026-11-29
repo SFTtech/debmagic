@@ -166,7 +166,6 @@ impl Jar {
 
     /// Member names with the major version of each class file; `None` for a
     /// member that is not a class file with the class magic.
-    #[allow(dead_code)] // seam API; Rules read `scan_classes`
     pub fn files(&self) -> &BTreeMap<String, Option<u16>> {
         &self.files
     }

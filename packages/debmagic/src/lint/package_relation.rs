@@ -94,7 +94,6 @@ impl PackageRelation {
         }
     }
 
-    #[allow(dead_code)]
     /// Dependencies in field order; an empty entry (`a, , b`) has no
     /// alternatives.
     pub(crate) fn dependencies(&self) -> &[Vec<Alternative>] {
@@ -187,9 +186,6 @@ impl PackageRelation {
     }
 }
 
-// The seam exposes every part of an alternative; follow-on Tags (see
-// TODO-lint.md) read the ones no Rule reads yet.
-#[allow(dead_code)]
 impl Alternative {
     fn parse(text: &str) -> Self {
         let mut alternative = Self {

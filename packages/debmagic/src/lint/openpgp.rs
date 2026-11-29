@@ -56,7 +56,6 @@ impl OpenPgpFile {
     }
 }
 
-#[allow(dead_code)]
 impl PublicKey {
     fn from_body(body: &[u8]) -> Self {
         let version = body.first().copied().unwrap_or(0);
@@ -69,6 +68,7 @@ impl PublicKey {
     }
 
     /// The key packet's version number.
+    #[cfg(test)]
     pub(crate) fn version(&self) -> u8 {
         self.version
     }

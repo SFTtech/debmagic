@@ -439,7 +439,6 @@ fn strip_word_edges(word: &str) -> &str {
 
 /// The words of `debian/<binary>` exceptions, `binaries/spelling-exceptions`:
 /// the first field of each line.
-#[allow(dead_code)] // seam API; no Rule reads it yet
 pub(crate) fn binary_exception_words() -> impl Iterator<Item = &'static str> {
     data::lines(include_str!("data/binaries/spelling-exceptions"))
         .filter_map(|line| line.split_whitespace().next())
@@ -451,7 +450,6 @@ pub(crate) fn binary_exception_words() -> impl Iterator<Item = &'static str> {
 /// `Maintainer`, `Uploaders` and `Changed-By` with their words. The group
 /// of a Binary package Subject is only the package, so the source's own
 /// people fields are not read.
-#[allow(dead_code)] // seam API; no Rule reads it yet
 pub(crate) fn group_exceptions(ctx: &BinaryPackageContext<'_>) -> Exceptions {
     let source = ctx.source_name();
     let mut names = vec![ctx.package_name().to_string(), source];

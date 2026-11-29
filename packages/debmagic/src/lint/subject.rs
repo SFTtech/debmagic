@@ -87,7 +87,6 @@ pub enum LintTarget {
 
 impl LintTarget {
     /// The Subject kind of a single path, or `None` for several artifacts.
-    #[allow(dead_code)]
     pub fn single_kind(&self) -> Option<SubjectKind> {
         match self {
             Self::SourceTree(_) => Some(SubjectKind::SourceTree),

@@ -1,7 +1,10 @@
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
+use crate::lint::context::SourceContext;
+use crate::lint::debian_control::ControlParagraph;
 use crate::lint::diagnostic::Diagnostic;
 use crate::lint::rule::BinaryPackageRule;
+use crate::lint::rule::SourceRule;
 
 pub struct FieldTooLong;
 
@@ -33,25 +36,39 @@ const ALLOWED_FIELDS: &[&str] = &[
 
 impl BinaryPackageRule for FieldTooLong {
     fn run(&self, ctx: &mut BinaryPackageContext<'_>) {
-        let messages: Vec<String> = {
-            let fields = ctx.installation_control().fields();
-            fields
-                .names()
-                .filter(|name| !ALLOWED_FIELDS.contains(name))
-                .filter_map(|name| {
-                    let untrimmed = fields.untrimmed_value(name)?;
-                    if untrimmed.chars().count() <= MAXIMUM_LENGTH {
-                        return None;
-                    }
-                    let length = untrimmed.trim().chars().count();
-                    Some(format!("{name} ({length} chars > {MAXIMUM_LENGTH})"))
-                })
-                .collect()
-        };
-        for message in messages {
+        for message in too_long(ctx.installation_control().fields()) {
             ctx.diagnostic(Diagnostic::warn(message));
         }
     }
+}
+
+impl SourceRule for FieldTooLong {
+    fn run(&self, ctx: &mut SourceContext<'_>) {
+        // lintian's `processable->fields` of a Source package: its `.dsc`, of a
+        // Source tree the source paragraph of `debian/control`.
+        let Some(fields) = ctx.relation_fields() else {
+            return;
+        };
+        for message in too_long(fields) {
+            ctx.diagnostic(Diagnostic::warn(message));
+        }
+    }
+}
+
+/// One message per field longer than the maximum that is not an allowed one.
+fn too_long(fields: &ControlParagraph) -> Vec<String> {
+    fields
+        .names()
+        .filter(|name| !ALLOWED_FIELDS.contains(name))
+        .filter_map(|name| {
+            let untrimmed = fields.untrimmed_value(name)?;
+            if untrimmed.chars().count() <= MAXIMUM_LENGTH {
+                return None;
+            }
+            let length = untrimmed.trim().chars().count();
+            Some(format!("{name} ({length} chars > {MAXIMUM_LENGTH})"))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -95,5 +112,33 @@ mod tests {
             fields(&[("Homepage", &over)]).udeb(),
         ];
         BinaryPackageTester::new(FieldTooLong, pass, fail).test_and_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod source_side_tests {
+    use crate::lint::tester::{SourceTreeTester, TestFile};
+
+    use super::*;
+
+    fn tree(source_paragraph: &str) -> Vec<(String, TestFile)> {
+        vec![(
+            "debian/control".to_string(),
+            TestFile::from(format!(
+                "{source_paragraph}\n\nPackage: example\nArchitecture: all\nDescription: example\n extra\n"
+            )),
+        )]
+    }
+
+    #[test]
+    fn source_tree_fields() {
+        let long = "x".repeat(MAXIMUM_LENGTH + 1);
+        let pass = vec![
+            tree("Source: example\nMaintainer: Example <ex@example.com>"),
+            // An allowed field may be long.
+            tree(&format!("Source: example\nDescription: {long}")),
+        ];
+        let fail = vec![tree(&format!("Source: example\nX-Long: {long}"))];
+        SourceTreeTester::new(FieldTooLong, pass, fail).test();
     }
 }

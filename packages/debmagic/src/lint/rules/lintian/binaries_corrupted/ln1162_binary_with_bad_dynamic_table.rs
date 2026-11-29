@@ -1,7 +1,10 @@
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
+use crate::lint::context::SourceContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
+use crate::lint::elf::ElfFiles;
 use crate::lint::rule::BinaryPackageRule;
+use crate::lint::rule::SourceRule;
 
 pub struct BinaryWithBadDynamicTable;
 
@@ -31,17 +34,42 @@ impl BinaryPackageRule for BinaryWithBadDynamicTable {
         let Some(elf_files) = ctx.data_elf_files() else {
             return;
         };
-        for (path, facts) in elf_files.iter() {
-            if !facts.has_bad_dynamic_table() || path.starts_with("usr/lib/debug") {
-                continue;
-            }
-            ctx.diagnostic(Diagnostic::error("").with_location(Location {
+        for diagnostic in bad_dynamic_tables(&elf_files, false) {
+            ctx.diagnostic(diagnostic);
+        }
+    }
+}
+
+impl SourceRule for BinaryWithBadDynamicTable {
+    fn run(&self, ctx: &mut SourceContext<'_>) {
+        // lintian's `visit_patched_files` pass: the patched files, not `.pc/`.
+        let Some(files) = ctx.files() else {
+            return;
+        };
+        for diagnostic in bad_dynamic_tables(&ElfFiles::from_tree(files), true) {
+            ctx.diagnostic(diagnostic);
+        }
+    }
+}
+
+/// One Diagnostic per file whose ELF dynamic table is bad, except files under
+/// `usr/lib/debug/` (and `.pc/` on a source tree).
+fn bad_dynamic_tables(elf_files: &ElfFiles, skip_quilt: bool) -> Vec<Diagnostic> {
+    elf_files
+        .iter()
+        .filter(|(path, facts)| {
+            facts.has_bad_dynamic_table()
+                && !path.starts_with("usr/lib/debug")
+                && !(skip_quilt && path.starts_with(".pc"))
+        })
+        .map(|(path, _)| {
+            Diagnostic::error("").with_location(Location {
                 path: path.to_path_buf(),
                 line: None,
                 column: None,
-            }));
-        }
-    }
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -108,5 +136,55 @@ mod tests {
             .udeb(),
         ];
         BinaryPackageTester::new(BinaryWithBadDynamicTable, pass, fail).test_and_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod source_side_tests {
+    use crate::lint::tester::{SourceTreeTester, TestFile};
+
+    use super::*;
+    use crate::lint::elf::TestElf;
+
+    const CONTROL: &str = "Source: example\n\
+         Maintainer: Example <ex@example.com>\n\
+         Standards-Version: 4.7.2\n\
+         \n\
+         Package: example\n\
+         Architecture: all\n\
+         Description: example\n extra\n";
+
+    fn elf_tree(files: Vec<(&str, TestFile)>) -> Vec<(String, TestFile)> {
+        let mut all = vec![("debian/control".to_string(), TestFile::from(CONTROL))];
+        all.extend(
+            files
+                .into_iter()
+                .map(|(path, file)| (path.to_string(), file)),
+        );
+        all
+    }
+
+    fn elf(elf: TestElf) -> TestFile {
+        TestFile::from_bytes(elf.build())
+    }
+
+    #[test]
+    fn source_tree_patched_files() {
+        let pass = vec![
+            elf_tree(vec![("src/static", elf(TestElf::executable()))]),
+            elf_tree(vec![(
+                ".pc/hello",
+                elf(TestElf::pie_executable().no_dynamic_content()),
+            )]),
+            elf_tree(vec![(
+                "usr/lib/debug/hello",
+                elf(TestElf::pie_executable().no_dynamic_content()),
+            )]),
+        ];
+        let fail = vec![elf_tree(vec![(
+            "src/hello",
+            elf(TestElf::pie_executable().no_dynamic_content()),
+        )])];
+        SourceTreeTester::new(BinaryWithBadDynamicTable, pass, fail).test();
     }
 }

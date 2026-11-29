@@ -2,8 +2,10 @@ use std::path::PathBuf;
 
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
+use crate::lint::context::SourceContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
 use crate::lint::elf::ElfFiles;
+use crate::lint::rule::SourceRule;
 use crate::lint::rule::{BinaryPackageRule, Severity};
 
 pub struct ElfWarning;
@@ -53,9 +55,32 @@ impl BinaryPackageRule for ElfWarning {
     }
 }
 
+impl SourceRule for ElfWarning {
+    fn run(&self, ctx: &mut SourceContext<'_>) {
+        // lintian's `visit_patched_files` pass: the patched files, not `.pc/`.
+        let Some(files) = ctx.files() else {
+            return;
+        };
+        for (path, warning) in warnings(&ElfFiles::from_tree(files)) {
+            if path.starts_with(".pc") {
+                continue;
+            }
+            ctx.diagnostic(
+                Diagnostic::warn(warning)
+                    .with_severity(Severity::Pedantic)
+                    .with_location(Location {
+                        path,
+                        line: None,
+                        column: None,
+                    }),
+            );
+        }
+    }
+}
+
 /// The `(path, warning)` hits, in path order, then in `readelf` order. A
 /// warning repeated in one file is reported once, like lintian's `uniq`.
-fn warnings(elf_files: &ElfFiles) -> Vec<(PathBuf, String)> {
+pub(crate) fn warnings(elf_files: &ElfFiles) -> Vec<(PathBuf, String)> {
     let mut hits = Vec::new();
     for (path, facts) in elf_files.iter() {
         let mut seen: Vec<&str> = Vec::new();
@@ -148,5 +173,52 @@ mod tests {
             .udeb(),
         ];
         BinaryPackageTester::new(ElfWarning, pass, fail).test_and_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod source_side_tests {
+    use crate::lint::tester::{SourceTreeTester, TestFile};
+
+    use super::*;
+    use crate::lint::elf::{TestElf, set_section_info};
+
+    const CONTROL: &str = "Source: example\n\
+         Maintainer: Example <ex@example.com>\n\
+         Standards-Version: 4.7.2\n\
+         \n\
+         Package: example\n\
+         Architecture: all\n\
+         Description: example\n extra\n";
+
+    fn elf_tree(files: Vec<(&str, TestFile)>) -> Vec<(String, TestFile)> {
+        let mut all = vec![("debian/control".to_string(), TestFile::from(CONTROL))];
+        all.extend(
+            files
+                .into_iter()
+                .map(|(path, file)| (path.to_string(), file)),
+        );
+        all
+    }
+
+    fn elf(elf: TestElf) -> TestFile {
+        TestFile::from_bytes(elf.build())
+    }
+
+    /// An ELF object whose section 1 has `sh_info` 0: its local symbols are past it.
+    fn informed_bytes() -> Vec<u8> {
+        let mut bytes = TestElf::executable().import("puts", None).build();
+        set_section_info(&mut bytes, 1, 0);
+        bytes
+    }
+
+    #[test]
+    fn source_tree_patched_files() {
+        let pass = vec![elf_tree(vec![("src/hello", elf(TestElf::executable()))])];
+        let fail = vec![elf_tree(vec![(
+            "src/hello",
+            TestFile::from_bytes(informed_bytes()),
+        )])];
+        SourceTreeTester::new(ElfWarning, pass, fail).test();
     }
 }

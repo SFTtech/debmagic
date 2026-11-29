@@ -1,8 +1,11 @@
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
+use crate::lint::context::SourceContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
+use crate::lint::lintian_overrides::LintianOverrides;
 use crate::lint::lintian_tags::current_tag_name;
 use crate::lint::rule::BinaryPackageRule;
+use crate::lint::rule::SourceRule;
 
 pub struct AlienTag;
 
@@ -27,17 +30,38 @@ impl BinaryPackageRule for AlienTag {
         let Some(overrides) = ctx.lintian_overrides() else {
             return;
         };
-        for entry in overrides.overrides() {
-            if current_tag_name(entry.tag()).is_some() {
-                continue;
-            }
-            ctx.diagnostic(Diagnostic::error(entry.tag()).with_location(Location {
+        for diagnostic in unknown(&overrides) {
+            ctx.diagnostic(diagnostic);
+        }
+    }
+}
+
+impl SourceRule for AlienTag {
+    fn run(&self, ctx: &mut SourceContext<'_>) {
+        let Some(overrides) = ctx.lintian_overrides() else {
+            return;
+        };
+        for diagnostic in unknown(&overrides) {
+            ctx.diagnostic(diagnostic);
+        }
+    }
+}
+
+/// One Diagnostic per override of a Tag lintian does not know, on the
+/// processable's own override file.
+fn unknown(overrides: &LintianOverrides) -> Vec<Diagnostic> {
+    overrides
+        .overrides()
+        .iter()
+        .filter(|entry| current_tag_name(entry.tag()).is_none())
+        .map(|entry| {
+            Diagnostic::error(entry.tag()).with_location(Location {
                 path: overrides.path().to_path_buf(),
                 line: Some(entry.line()),
                 column: None,
-            }));
-        }
-    }
+            })
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -89,5 +113,48 @@ mod tests {
             installed("no-git\nteam/pkg-perl/vcs/no-git\n"),
         ];
         BinaryPackageTester::new(AlienTag, pass, fail).test_and_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod source_side_tests {
+    use crate::lint::tester::{SourceTreeTester, TestFile};
+
+    use super::*;
+
+    const CONTROL: &str = "Source: example\n\
+         Maintainer: Example <ex@example.com>\n\
+         Standards-Version: 4.7.2\n\
+         \n\
+         Package: example\n\
+         Architecture: all\n\
+         Description: example\n extra\n";
+
+    fn tree(files: &[(&str, &str)]) -> Vec<(String, TestFile)> {
+        let mut all = vec![("debian/control".to_string(), TestFile::from(CONTROL))];
+        all.extend(
+            files
+                .iter()
+                .map(|(path, text)| (path.to_string(), TestFile::from(*text))),
+        );
+        all
+    }
+
+    fn overrides(text: &str) -> Vec<(String, TestFile)> {
+        tree(&[("debian/source/lintian-overrides", text)])
+    }
+
+    #[test]
+    fn source_tree_overrides() {
+        let pass = vec![
+            overrides("example: copyright-contains-dh_make-todo-boilerplate\n"),
+            // An old name is renamed-tag, not alien-tag.
+            overrides("package-install-apt-sources\n"),
+        ];
+        let fail = vec![
+            overrides("foo\n"),
+            overrides("example: copyright-contains-dh_make-todo-boilerplate\nlintian-override:\n"),
+        ];
+        SourceTreeTester::new(AlienTag, pass, fail).test();
     }
 }

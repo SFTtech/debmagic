@@ -1,9 +1,12 @@
 use std::collections::BTreeMap;
 
 use crate::declare_rule;
+use crate::lint::context::BinaryPackageContext;
 use crate::lint::context::SourceContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
+use crate::lint::lintian_overrides::LintianOverrides;
 use crate::lint::lintian_tags::current_tag_name;
+use crate::lint::rule::BinaryPackageRule;
 use crate::lint::rule::SourceRule;
 
 pub struct DuplicateOverrideContext;
@@ -28,20 +31,42 @@ impl SourceRule for DuplicateOverrideContext {
         let Some(overrides) = ctx.lintian_overrides() else {
             return;
         };
-        let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
-        for entry in overrides.overrides() {
-            let tag = current_tag_name(entry.tag()).unwrap_or(entry.tag());
-            groups
-                .entry((tag.to_string(), entry.context().to_string()))
-                .or_default()
-                .push(entry.line().to_string());
+        for diagnostic in duplicates(&overrides) {
+            ctx.diagnostic(diagnostic);
         }
-        for ((tag, _), mut lines) in groups {
+    }
+}
+
+impl BinaryPackageRule for DuplicateOverrideContext {
+    fn run(&self, ctx: &mut BinaryPackageContext<'_>) {
+        let Some(overrides) = ctx.lintian_overrides() else {
+            return;
+        };
+        for diagnostic in duplicates(&overrides) {
+            ctx.diagnostic(diagnostic);
+        }
+    }
+}
+
+/// One Diagnostic per (Tag, context) written by more than one override of the
+/// processable's own override file.
+fn duplicates(overrides: &LintianOverrides) -> Vec<Diagnostic> {
+    let mut groups: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+    for entry in overrides.overrides() {
+        let tag = current_tag_name(entry.tag()).unwrap_or(entry.tag());
+        groups
+            .entry((tag.to_string(), entry.context().to_string()))
+            .or_default()
+            .push(entry.line().to_string());
+    }
+    groups
+        .into_iter()
+        .filter_map(|((tag, _), mut lines)| {
             if lines.len() < 2 {
-                continue;
+                return None;
             }
             lines.sort();
-            ctx.diagnostic(
+            Some(
                 Diagnostic::warn(format!("{tag} (lines {})", lines.join(" "))).with_location(
                     Location {
                         path: overrides.path().to_path_buf(),
@@ -49,9 +74,9 @@ impl SourceRule for DuplicateOverrideContext {
                         column: None,
                     },
                 ),
-            );
-        }
-    }
+            )
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -105,5 +130,32 @@ mod tests {
         let pass = vec![SourcePackageCase::from(tree("foo a\nfoo b\n"))];
         let fail = vec![SourcePackageCase::from(tree("foo a\nfoo a\n"))];
         SourcePackageTester::new(DuplicateOverrideContext, pass, fail).test_and_snapshot();
+    }
+}
+
+#[cfg(test)]
+mod binary_side_tests {
+    use crate::lint::tester::{BinaryPackageCase, BinaryPackageTester, TestFile};
+
+    use super::*;
+
+    fn installed(text: &str) -> BinaryPackageCase {
+        BinaryPackageCase::from(vec![(
+            "usr/share/lintian/overrides/example".to_string(),
+            TestFile::new(text),
+        )])
+    }
+
+    #[test]
+    fn binary_overrides() {
+        let pass = vec![
+            installed("example: cute-field\n"),
+            installed("cute-field a\ncute-field b\n"),
+        ];
+        let fail = vec![
+            installed("cute-field a\ncute-field a\n"),
+            installed("cute-field a\ncute-field a\n").udeb(),
+        ];
+        BinaryPackageTester::new(DuplicateOverrideContext, pass, fail).test();
     }
 }

@@ -34,6 +34,13 @@ pub fn strip_signature(text: &str) -> Result<String, pgp::Error> {
     pgp::strip_pgp_signature(text).map(|(payload, _signature)| payload)
 }
 
+/// Is the text PGP clearsigned? Only a first line that is the
+/// `-----BEGIN PGP SIGNED MESSAGE-----` line counts, the rule
+/// [`strip_signature`] applies (debian-control's `strip_pgp_signature`).
+pub fn is_signed(text: &str) -> bool {
+    text.lines().next() == Some("-----BEGIN PGP SIGNED MESSAGE-----")
+}
+
 /// One Deb822 paragraph. Field names match case-insensitively; a repeated
 /// name answers with its first occurrence.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -145,44 +152,46 @@ impl Parsed {
 /// is continuation text (a Description line such as `  # is now:`).
 /// `deb822-lossless` lexes it as a comment, so a text with one fails to
 /// parse. When the plain parse has errors, this retries with those lines
-/// marked (see [`mark_indented_hashes`]) and keeps that result only when it
-/// parses cleanly. Otherwise the plain parse's errors are returned.
+/// marked (see [`parse_tree`]) and keeps that result only when it parses
+/// cleanly. Otherwise the plain parse's errors are returned.
+pub fn parse(text: &str) -> Parsed {
+    let attempt = attempt(text);
+    let paragraphs: Vec<Paragraph> = attempt
+        .tree
+        .paragraphs()
+        .map(|paragraph| Paragraph::from_lossless(&paragraph))
+        .collect();
+    Parsed {
+        paragraphs: if attempt.marked {
+            restore_hashes(paragraphs)
+        } else {
+            paragraphs
+        },
+        errors: attempt.errors,
+    }
+}
+
+/// The lossless tree of a Deb822 text, for a caller that writes it back. The
+/// same retry as [`parse`]: when the plain parse has errors and the text has
+/// indented `#` lines, the tree of the marked text is returned if that parses
+/// cleanly. Its fields keep the markers, so text written from it goes through
+/// [`restore_indented_hashes`]. Otherwise the plain parse's errors are returned.
 ///
 /// `deb822-lossless` 0.5.21 fixed the lexer; the retry stays until Debian
 /// testing ships it (testing has 0.5.20, whose lexer is that of 0.5.19), as
-/// the Debian package builds against `librust-deb822-lossless-dev`.
-pub fn parse(text: &str) -> Parsed {
-    let plain = parse_lossless(text);
-    if plain.errors.is_empty() || text.contains(HASH_MARK) {
-        return plain;
-    }
-    let Some(marked) = mark_indented_hashes(text) else {
-        return plain;
-    };
-    let retry = parse_lossless(&marked);
-    if !retry.errors.is_empty() {
-        return plain;
-    }
-    Parsed {
-        paragraphs: restore_hashes(retry.paragraphs),
-        errors: Vec::new(),
+/// the Debian package builds against `librust-deb822-lossless-dev`. With
+/// 0.5.21 no input tried so far reaches the retry's success, so only the
+/// 0.5.20 build takes that path in practice.
+pub fn parse_tree(text: &str) -> Result<Deb822, ParseError> {
+    let attempt = attempt(text);
+    if attempt.errors.is_empty() {
+        Ok(attempt.tree)
+    } else {
+        Err(ParseError(attempt.errors))
     }
 }
 
-/// `text` with its indented `#` lines marked as continuation text (see
-/// [`mark_indented_hashes`]), when the marked text parses cleanly; `None`
-/// otherwise, or when it has no such line. For callers that keep a
-/// `deb822-lossless` tree: the marked text keeps every field intact, where the
-/// original's tree loses the fields after such a line. Text written from that
-/// tree goes through [`restore_indented_hashes`].
-pub fn with_indented_hashes_marked(text: &str) -> Option<String> {
-    if text.contains(HASH_MARK) {
-        return None;
-    }
-    mark_indented_hashes(text).filter(|marked| Deb822::parse(marked).errors().is_empty())
-}
-
-/// `text` with the marks of [`with_indented_hashes_marked`] turned back into `#`.
+/// `text` with the markers of [`parse_tree`] turned back into `#`.
 pub fn restore_indented_hashes(text: &str) -> String {
     text.replace(HASH_MARK, "#")
 }
@@ -192,15 +201,39 @@ pub fn restore_indented_hashes(text: &str) -> String {
 /// in the text itself: a text that already has it is not marked.
 const HASH_MARK: char = '\u{E000}';
 
-fn parse_lossless(text: &str) -> Parsed {
-    let parse = Deb822::parse(text);
-    let errors = parse.errors().to_vec();
-    let paragraphs = parse
-        .tree()
-        .paragraphs()
-        .map(|paragraph| Paragraph::from_lossless(&paragraph))
-        .collect();
-    Parsed { paragraphs, errors }
+/// One parse of a text with the indented-`#` retry: the tree (of the marked
+/// text when `marked`), and the plain parse's errors, empty when the tree is
+/// clean.
+struct Attempt {
+    tree: Deb822,
+    errors: Vec<String>,
+    marked: bool,
+}
+
+fn attempt(text: &str) -> Attempt {
+    let plain = Deb822::parse(text);
+    if plain.errors().is_empty() || text.contains(HASH_MARK) {
+        return plain_attempt(plain);
+    }
+    if let Some(marked) = mark_indented_hashes(text) {
+        let retry = Deb822::parse(&marked);
+        if retry.errors().is_empty() {
+            return Attempt {
+                tree: retry.tree(),
+                errors: Vec::new(),
+                marked: true,
+            };
+        }
+    }
+    plain_attempt(plain)
+}
+
+fn plain_attempt(plain: deb822_lossless::Parse<Deb822>) -> Attempt {
+    Attempt {
+        tree: plain.tree(),
+        errors: plain.errors().to_vec(),
+        marked: false,
+    }
 }
 
 /// `text` with the `#` of every indented line that starts with one replaced
@@ -352,15 +385,18 @@ Description: set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayr
     #[test]
     fn marking_is_offered_only_for_that_difference() {
         let text = "Package: a\nDescription: s\n  # is now:\n  more\n";
-        let marked = with_indented_hashes_marked(text).expect("marked");
+        let marked = mark_indented_hashes(text).expect("marked");
         assert_eq!(restore_indented_hashes(&marked), text);
         assert_eq!(
-            with_indented_hashes_marked("Package: a\nDescription: s\n more\n"),
+            mark_indented_hashes("Package: a\nDescription: s\n more\n"),
             None
         );
+        // A marked text that still has errors is not used by parse_tree.
         assert_eq!(
-            with_indented_hashes_marked("Source: x\n  # ok\nnot a field\n"),
-            None
+            parse_tree("Source: x\n  # ok\nnot a field\n")
+                .unwrap_err()
+                .0,
+            parse("Source: x\n  # ok\nnot a field\n").errors
         );
     }
 
@@ -373,6 +409,55 @@ Description: set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayr
         // Column-0 hash lines were always comments and still are.
         let parsed = parse("Source: x\n# comment\nBuild-Depends: a\n");
         assert!(parsed.errors.is_empty());
+    }
+
+    /// `parse` on the indented-`#` cases the callers pin: the errors, and
+    /// every paragraph's fields with their values.
+    #[test]
+    fn indented_hash_pinned_parse() {
+        let valid = "Source: example\nChanges:\n example (1.0-1) unstable; urgency=medium\n .\n   # not a comment\nFiles:\n 0123 1 misc optional example_1.0.dsc\n";
+        let cases = [
+            ("valid", valid.to_string()),
+            ("error beyond the hash", "Source: x\n  # ok\nnot a field\n".to_string()),
+            (
+                "continuation line after the hash",
+                "Source: example\nChanges:\n example (1.0-1) unstable; urgency=medium\n  ref $foo\n  # is now:\n  is_arrayref($foo)\nFiles:\n 0123 1 misc optional example_1.0.dsc\n".to_string(),
+            ),
+            (
+                "marker character already present",
+                "Source: x\n  # ok\nnot a field\n\u{E000}\n".to_string(),
+            ),
+            (
+                "plain valid with indented hash",
+                "Source: example\nChanges:\n  # not a comment\nVersion: 1.0-1\n".to_string(),
+            ),
+        ];
+        let mut dump = Vec::new();
+        for (name, text) in &cases {
+            let parsed = parse(text);
+            let paragraphs: Vec<Vec<(&str, Option<&str>)>> = parsed
+                .paragraphs
+                .iter()
+                .map(|paragraph| {
+                    paragraph
+                        .names()
+                        .map(|field| (field, paragraph.get(field)))
+                        .collect()
+                })
+                .collect();
+            dump.push(format!(
+                "{name}: errors={:?} paragraphs={paragraphs:?}",
+                parsed.errors
+            ));
+        }
+        assert_eq!(
+            dump.join("\n"),
+            r##"valid: errors=[] paragraphs=[[("Source", Some("example")), ("Changes", Some("example (1.0-1) unstable; urgency=medium\n.\n# not a comment")), ("Files", Some("0123 1 misc optional example_1.0.dsc"))]]
+error beyond the hash: errors=["missing colon ':' after field name"] paragraphs=[[("Source", Some("x\n# ok")), ("not", Some("a field"))]]
+continuation line after the hash: errors=[] paragraphs=[[("Source", Some("example")), ("Changes", Some("example (1.0-1) unstable; urgency=medium\nref $foo\n# is now:\nis_arrayref($foo)")), ("Files", Some("0123 1 misc optional example_1.0.dsc"))]]
+marker character already present: errors=["missing colon ':' after field name"] paragraphs=[[("Source", Some("x\n# ok")), ("not", Some("a field"))]]
+plain valid with indented hash: errors=[] paragraphs=[[("Source", Some("example")), ("Changes", Some("# not a comment")), ("Version", Some("1.0-1"))]]"##
+        );
     }
 
     #[test]
@@ -442,6 +527,25 @@ Description: set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayr
             strip_signature(&format!("{SIGNED}junk\n")),
             Err(JunkAfterPgpSignature)
         );
+    }
+
+    #[test]
+    fn is_signed_follows_the_first_line_rule_of_strip_signature() {
+        assert!(is_signed(SIGNED));
+        assert!(is_signed(&SIGNED.replace('\n', "\r\n")));
+        assert!(!is_signed(PAYLOAD));
+        assert!(!is_signed(""));
+        assert!(!is_signed(&format!("\n{SIGNED}")));
+        assert!(!is_signed(&format!("   {SIGNED}")));
+        assert!(!is_signed(&SIGNED.replacen(
+            "MESSAGE-----\n",
+            "MESSAGE----- x\n",
+            1
+        )));
+        // A signed text that is malformed is still signed.
+        assert!(is_signed(
+            "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n"
+        ));
     }
 
     #[test]

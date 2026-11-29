@@ -27,14 +27,18 @@ static OLD_FSF: LazyLock<Regex> = LazyLock::new(|| {
 static LATER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:any|or)\s+later(?:\s+version)?\b").expect("valid regex")
 });
+static AS_PERL_ITSELF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)as Perl itself").expect("valid regex"));
 static LICENSE_ALIAS_PERL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)License-Alias:\s+Perl").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"License-Alias:\s+Perl").expect("valid regex"));
 static LICENSE_PERL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)License:\s+Perl").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"License:\s+Perl").expect("valid regex"));
 static LICENSE_PLUS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)License:\s+(L?GPL|GFDL)-[\d.]+\+").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"(?i)License: (L?GPL|GFDL)-[\d.]+\+").expect("valid regex"));
+// Lintian matches the word "version" case-sensitively, unlike the
+// reference and "or later" patterns around it.
 static VERSION_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)\bversion\b").expect("valid regex"));
+    LazyLock::new(|| Regex::new(r"\bversion\b").expect("valid regex"));
 
 #[derive(Debug, Default)]
 pub(super) struct InstalledCopyright {
@@ -127,10 +131,11 @@ fn scan_contents(contents: &str, found: &mut InstalledCopyright) {
     if let Some(captures) = VERSIONLESS_REF.captures(contents) {
         let reference = captures[1].to_string();
         let separator = captures[3].to_string();
+        // Lintian's `[\d\w]`: word characters, which include the underscore.
         if separator
             .chars()
             .next()
-            .is_some_and(|character| character.is_ascii_alphanumeric())
+            .is_some_and(|character| character.is_alphanumeric() || character == '_')
         {
             found.nonexistent.push(format!("{reference}{separator}"));
         } else if later_version(contents, &captures[2]) {
@@ -159,7 +164,7 @@ fn scan_contents(contents: &str, found: &mut InstalledCopyright) {
 }
 
 fn later_version(contents: &str, license: &str) -> bool {
-    if LATER.is_match(contents) || contents.contains("as Perl itself") {
+    if LATER.is_match(contents) || AS_PERL_ITSELF.is_match(contents) {
         return true;
     }
     if LICENSE_ALIAS_PERL.is_match(contents) || LICENSE_PERL.is_match(contents) {

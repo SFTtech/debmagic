@@ -60,6 +60,18 @@ mod tests {
                 TestFile::new("usr/share/common-licenses/GPL or later"),
             ),
         ])];
+        // Lintian matches the lowercase word "version" only, so a copyright
+        // file that says just "Version 2" stays silent.
+        let mut pass = pass;
+        pass.push(case(vec![
+            ("usr/share/doc/example", TestFile::directory()),
+            (
+                "usr/share/doc/example/copyright",
+                TestFile::new(
+                    "License: LGPL\n On Debian systems see usr/share/common-licenses/LGPL\n Version 2, June 1991\n",
+                ),
+            ),
+        ]));
         let fail = vec![case(vec![
             ("usr/share/doc/example", TestFile::directory()),
             (

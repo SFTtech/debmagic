@@ -1,9 +1,9 @@
 use crate::declare_rule;
 use crate::lint::diagnostic::Diagnostic;
-use crate::lint::digest::sibling_digest;
 use crate::lint::file_list::ChecksumAlgorithm;
 use crate::lint::group_context::ChangesContext;
 use crate::lint::rule::ChangesRule;
+use debmagic_common::checksums::Hash;
 
 pub struct ChecksumMismatchInChangesFile;
 
@@ -41,7 +41,10 @@ impl ChangesRule for ChecksumMismatchInChangesFile {
                 let Some(checksum) = file.checksum(algorithm) else {
                     continue;
                 };
-                let Ok(actual) = sibling_digest(&path, algorithm.name()) else {
+                let Some(hash) = Hash::from_name(algorithm.name()) else {
+                    continue;
+                };
+                let Ok(actual) = hash.hex_file(&path) else {
                     continue;
                 };
                 if checksum.sum() != actual {

@@ -5,44 +5,10 @@ use deb822_lossless::Paragraph;
 use debian_control::lossless::changes::Changes;
 use debian_control::pgp;
 use debmagic_common::debian::deb822;
-use sha2::Digest;
 
 pub use debmagic_common::checksums::{
     CHECKSUM_FIELDS, Digests, Hash, child_filename, fixup_checksums, verify_checksums,
 };
-
-/// Digest `path` streaming, with every algorithm a control file's
-/// checksum fields may use.
-pub(crate) fn digest_file(path: &Path) -> anyhow::Result<Digests> {
-    let mut sha256 = sha2::Sha256::new();
-    let mut sha1 = sha1::Sha1::new();
-    let mut md5 = md5::Md5::new();
-    let mut file =
-        std::fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))?;
-    let mut buffer = [0u8; 64 * 1024];
-    loop {
-        let read = std::io::Read::read(&mut file, &mut buffer)
-            .with_context(|| format!("failed to read {}", path.display()))?;
-        if read == 0 {
-            break;
-        }
-        let chunk = &buffer[..read];
-        sha256.update(chunk);
-        sha1.update(chunk);
-        md5.update(chunk);
-    }
-    let to_hex = |digest: &[u8]| {
-        digest
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect::<String>()
-    };
-    Ok(Digests {
-        md5: to_hex(&md5.finalize()),
-        sha1: to_hex(&sha1.finalize()),
-        sha256: to_hex(&sha256.finalize()),
-    })
-}
 
 /// Read the single deb822 paragraph of a `.changes`/`.dsc`/`.buildinfo`
 /// control file, losslessly, so checksum rewrites preserve the original

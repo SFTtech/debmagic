@@ -1,7 +1,11 @@
 //! The `Files:`/`Checksums-*:` fields of `.dsc`, `.changes` and
 //! `.buildinfo` files: child-file lookup, verification and rewriting.
 
+use std::path::Path;
+
+use anyhow::Context;
 use deb822_lossless::Paragraph;
+use sha2::Digest;
 
 /// Filenames ending in `.<ext>` listed under `Files:` or any
 /// `Checksums-*:` field.
@@ -26,8 +30,11 @@ pub fn child_filename(paragraph: &Paragraph, ext: &str) -> Option<String> {
     None
 }
 
-/// The hash algorithms used by the checksum fields of a control file.
-#[derive(Clone, Copy)]
+/// The hash algorithms used by the checksum fields of a control file: the
+/// `Files` field is MD5, `Checksums-Sha1` and `Checksums-Sha256` are SHA-1 and
+/// SHA-256. Lintian's names for them (`md5`, `sha1`, `sha256`) are accepted in
+/// any letter case, as lintian's `Check` tables do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hash {
     Md5,
     Sha1,
@@ -35,21 +42,75 @@ pub enum Hash {
 }
 
 impl Hash {
-    pub fn hex(self, data: &[u8]) -> String {
-        fn hex<D: sha2::Digest>(mut hasher: D, data: &[u8]) -> String {
-            hasher.update(data);
-            hasher
-                .finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
-        }
-        match self {
-            Hash::Md5 => hex(md5::Md5::default(), data),
-            Hash::Sha1 => hex(sha1::Sha1::default(), data),
-            Hash::Sha256 => hex(sha2::Sha256::default(), data),
+    /// The algorithm named `name` (`md5`, `sha1`, `sha256`), in any letter case.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_lowercase().as_str() {
+            "md5" => Some(Self::Md5),
+            "sha1" => Some(Self::Sha1),
+            "sha256" => Some(Self::Sha256),
+            _ => None,
         }
     }
+
+    /// The name as lintian spells it in hints and tables: `md5`, `sha1`, `sha256`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Md5 => "md5",
+            Self::Sha1 => "sha1",
+            Self::Sha256 => "sha256",
+        }
+    }
+
+    /// Lowercase hex digest of `data`.
+    pub fn hex(self, data: &[u8]) -> String {
+        match self {
+            Hash::Md5 => hex_of(md5::Md5::default(), data),
+            Hash::Sha1 => hex_of(sha1::Sha1::default(), data),
+            Hash::Sha256 => hex_of(sha2::Sha256::default(), data),
+        }
+    }
+
+    /// Lowercase hex digest of the file at `path`, read in chunks. `Err` when
+    /// the file cannot be opened or read.
+    pub fn hex_file(self, path: &Path) -> anyhow::Result<String> {
+        let mut file = open(path)?;
+        match self {
+            Hash::Md5 => stream(&mut file, md5::Md5::default(), path),
+            Hash::Sha1 => stream(&mut file, sha1::Sha1::default(), path),
+            Hash::Sha256 => stream(&mut file, sha2::Sha256::default(), path),
+        }
+    }
+}
+
+fn hex_of<D: sha2::Digest>(mut hasher: D, data: &[u8]) -> String {
+    hasher.update(data);
+    to_hex(&hasher.finalize())
+}
+
+fn stream<D: sha2::Digest>(
+    reader: &mut impl std::io::Read,
+    mut hasher: D,
+    path: &Path,
+) -> anyhow::Result<String> {
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .with_context(|| format!("failed to read {}", path.display()))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(to_hex(&hasher.finalize()))
+}
+
+fn open(path: &Path) -> anyhow::Result<std::fs::File> {
+    std::fs::File::open(path).with_context(|| format!("failed to open {}", path.display()))
+}
+
+fn to_hex(sum: &[u8]) -> String {
+    sum.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The checksum fields debmagic understands, mapped to their hash.
@@ -149,6 +210,33 @@ impl Digests {
         }
     }
 
+    /// Digest the file at `path` with every checksum-field algorithm in one
+    /// streaming pass, so a large tarball is read once. `Err` when the file
+    /// cannot be opened or read.
+    pub fn of_file(path: &Path) -> anyhow::Result<Self> {
+        let mut sha256 = sha2::Sha256::default();
+        let mut sha1 = sha1::Sha1::default();
+        let mut md5 = md5::Md5::default();
+        let mut file = open(path)?;
+        let mut buffer = [0u8; 64 * 1024];
+        loop {
+            let read = std::io::Read::read(&mut file, &mut buffer)
+                .with_context(|| format!("failed to read {}", path.display()))?;
+            if read == 0 {
+                break;
+            }
+            let chunk = &buffer[..read];
+            sha256.update(chunk);
+            sha1.update(chunk);
+            md5.update(chunk);
+        }
+        Ok(Self {
+            md5: to_hex(&md5.finalize()),
+            sha1: to_hex(&sha1.finalize()),
+            sha256: to_hex(&sha256.finalize()),
+        })
+    }
+
     fn for_hash(&self, hash: Hash) -> &str {
         match hash {
             Hash::Md5 => &self.md5,
@@ -192,6 +280,64 @@ pub fn verify_checksums(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const EMPTY_MD5: &str = "d41d8cd98f00b204e9800998ecf8427e";
+    const EMPTY_SHA1: &str = "da39a3ee5e6b4b0d3255bfef95601890afd80709";
+    const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    #[test]
+    fn names_resolve_in_any_case() {
+        assert_eq!(Hash::from_name("MD5"), Some(Hash::Md5));
+        assert_eq!(Hash::from_name("sha1"), Some(Hash::Sha1));
+        assert_eq!(Hash::from_name("Sha256"), Some(Hash::Sha256));
+        assert_eq!(Hash::from_name("sha512"), None);
+        assert_eq!(Hash::Sha256.name(), "sha256");
+    }
+
+    #[test]
+    fn hex_digests_of_empty_input() {
+        assert_eq!(Hash::Md5.hex(b""), EMPTY_MD5);
+        assert_eq!(Hash::Sha1.hex(b""), EMPTY_SHA1);
+        assert_eq!(Hash::Sha256.hex(b""), EMPTY_SHA256);
+    }
+
+    #[test]
+    fn file_digests_by_name() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("empty.bin");
+        std::fs::write(&path, b"").expect("write");
+
+        let by_name = |name: &str| {
+            Hash::from_name(name)
+                .expect("known name")
+                .hex_file(&path)
+                .expect("digest")
+        };
+        assert_eq!(by_name("md5"), EMPTY_MD5);
+        assert_eq!(by_name("SHA1"), EMPTY_SHA1);
+        assert_eq!(by_name("sha256"), EMPTY_SHA256);
+        assert!(Hash::from_name("sha512").is_none());
+        assert!(Hash::Md5.hex_file(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn chunked_file_digests_match_in_memory_digests() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("big.bin");
+        let content: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+        std::fs::write(&path, &content).expect("write");
+
+        assert_eq!(
+            Hash::Sha256.hex_file(&path).expect("digest"),
+            Hash::Sha256.hex(&content)
+        );
+        let digests = Digests::of_file(&path).expect("digests");
+        let in_memory = Digests::of(&content);
+        assert_eq!(digests.md5, in_memory.md5);
+        assert_eq!(digests.sha1, in_memory.sha1);
+        assert_eq!(digests.sha256, in_memory.sha256);
+        assert!(Digests::of_file(&dir.path().join("missing")).is_err());
+    }
 
     #[test]
     fn verify_checksums_matches_and_mismatches() {

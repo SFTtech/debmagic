@@ -11,8 +11,8 @@ use bytes::Bytes;
 use globset::GlobMatcher;
 use regex::Regex;
 
-use super::digest::{DigestAlgorithm, hex_digest};
 use super::file_type::FileType;
+use debmagic_common::checksums::Hash;
 
 /// Which variant an [`Entry`] is, without its data. For filtering and matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -952,10 +952,7 @@ fn classify_files(files: &[PendingFile], threads: usize) -> anyhow::Result<Vec<O
 }
 
 fn digest_md5(files: &FileTree, entry: &Entry) -> Option<String> {
-    files
-        .bytes(entry)
-        .ok()
-        .map(|bytes| hex_digest(DigestAlgorithm::Md5, &bytes))
+    files.bytes(entry).ok().map(|bytes| Hash::Md5.hex(&bytes))
 }
 
 fn set_file_type(entry: &mut Entry, classified: Option<FileType>) {
@@ -1473,7 +1470,7 @@ mod tests {
 #[cfg(test)]
 mod md5_tests {
     use super::*;
-    use crate::lint::digest::{DigestAlgorithm, hex_digest};
+    use debmagic_common::checksums::Hash;
 
     #[test]
     fn md5sum_of_entries_is_digest_of_their_bytes() {
@@ -1486,7 +1483,7 @@ mod md5_tests {
                 Entry::symlink("link", "a.bin"),
             ],
         );
-        let expected = hex_digest(DigestAlgorithm::Md5, b"same");
+        let expected = Hash::Md5.hex(b"same");
         assert_eq!(
             tree.md5sum(tree.get("a.bin").expect("a")),
             Some(expected.clone())
@@ -1542,10 +1539,7 @@ mod md5_tests {
             )],
         );
         let foreign = Entry::regular_file("a.bin", None, Some(b"x".to_vec().into()));
-        assert_eq!(
-            tree.md5sum(&foreign),
-            Some(hex_digest(DigestAlgorithm::Md5, b"x"))
-        );
+        assert_eq!(tree.md5sum(&foreign), Some(Hash::Md5.hex(b"x")));
         assert!(tree.md5sums[0].get().is_none());
     }
 

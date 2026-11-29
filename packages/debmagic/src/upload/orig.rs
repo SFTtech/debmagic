@@ -2,6 +2,7 @@ use std::path::Path;
 
 use anyhow::Context;
 
+use debmagic_common::checksums::Digests;
 use debmagic_common::package::SourcePackage;
 
 /// Whether an upload should include the `orig` tarball.
@@ -138,7 +139,7 @@ fn verify_against_dsc(tarball: &Path, changes_file: &Path) -> anyhow::Result<()>
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    let digests = crate::control::digest_file(tarball)?;
+    let digests = Digests::of_file(tarball)?;
 
     debmagic_common::checksums::verify_checksums(&dsc, &tarball_name, &digests).map_err(
         |error| {

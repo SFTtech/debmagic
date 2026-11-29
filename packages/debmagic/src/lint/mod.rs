@@ -15,7 +15,6 @@ mod debian_copyright;
 mod derivative;
 mod diagnostic;
 mod diffstat;
-mod digest;
 mod diversion;
 mod dsc;
 mod elf;

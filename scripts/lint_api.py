@@ -3,8 +3,10 @@
 
 Generated from the source on every run, so it cannot go stale: public items of the
 inspectable modules (with the first sentence of their doc comment), the testers, and the
-shared helper modules that live inside `rules/`. Meant as the one read an agent or a person
-needs before writing a Rule, instead of grepping `pub fn` across `src/lint/`.
+shared helper modules that live inside `rules/`. Items that a lint module re-exports from
+debmagic-common (`pub(crate) use debmagic_common::...`) are listed under that module, with
+the common file they live in. Meant as the one read an agent or a person needs before
+writing a Rule, instead of grepping `pub fn` across `src/lint/`.
 
     just lint-api              # everything
     just lint-api file_tree    # only modules whose path contains "file_tree"
@@ -18,7 +20,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from lintlib.paths import LINT_SRC
+from lintlib.paths import COMMON_SRC, LINT_SRC, repo_relative
 
 # Plumbing a Rule never calls.
 SKIP_MODULES = {
@@ -43,6 +45,8 @@ IMPL = re.compile(r"^impl(?:<[^>]*>)?\s+(?:(?P<trait>[\w:<>, ']+?)\s+for\s+)?(?P
 METHOD = re.compile(r"^    pub(?:\([a-z]+\))?\s+(?:const\s+)?fn\s+(\w+)")
 HELPER_FN = re.compile(r"^pub(?:\((?:crate|super)\))?\s+fn\s+(\w+)")
 MACRO = re.compile(r"^macro_rules!\s+(\w+)")
+# `pub(crate) use debmagic_common::<module>::{A, B};` (or `::A;`): a lint module re-exporting debmagic-common items.
+REEXPORT = re.compile(r"^pub\(crate\)\s+use\s+debmagic_common::((?:\w+::)*?\w+)::(\{[^}]*\}|\w+)\s*;", re.MULTILINE)
 
 
 def first_sentence(doc: list[str]) -> str:
@@ -89,8 +93,44 @@ def production_lines(lines: list[str]) -> Iterator[tuple[int, str | None]]:
             yield number, line
 
 
-def index_module(path: Path) -> list[str]:
-    """The public items of one module: free items, and the pub methods of its non-trait impls, one per line."""
+def reexports(path: Path) -> dict[Path, set[str]]:
+    """The debmagic-common modules a lint module re-exports, with the names it takes from each."""
+    found: dict[Path, set[str]] = {}
+    for module, items in REEXPORT.findall(path.read_text(encoding="utf-8")):
+        source = COMMON_SRC / (module.replace("::", "/") + ".rs")
+        found.setdefault(source, set()).update(re.findall(r"\w+", items))
+    return found
+
+
+def rule_facing_sources() -> list[Path]:
+    """Every lint source file, plus the debmagic-common modules the lint modules re-export."""
+    lint_files = sorted(LINT_SRC.rglob("*.rs"))
+    common = {source for path in lint_files for source in reexports(path)}
+    return sorted(set(lint_files) | common)
+
+
+def exported_names(source: Path, names: set[str]) -> set[str]:
+    """`names`, plus the items of `source` their signatures name, so a re-exported type keeps its own types."""
+    items = {
+        match[1]
+        for _number, line in production_lines(source.read_text(encoding="utf-8").splitlines())
+        if (match := ITEM.match(line or "") or MACRO.match(line or ""))
+    }
+    keep = set(names)
+    while True:
+        shown = index_module(source, keep)
+        mentioned = {word for line in shown for word in re.findall(r"\w+", line.split("  // ")[0])}
+        grown = keep | (mentioned & items)
+        if grown == keep:
+            return keep
+        keep = grown
+
+
+def index_module(path: Path, keep: set[str] | None = None) -> list[str]:
+    """The public items of one module: free items, and the pub methods of its non-trait impls, one per line.
+
+    With `keep`, only the free items and impls whose names are in it.
+    """
     lines = path.read_text(encoding="utf-8").splitlines()
     out: list[str] = []
     doc: list[str] = []
@@ -111,6 +151,7 @@ def index_module(path: Path) -> list[str]:
             impl = impl_match["type"]
             trait = impl_match["trait"]
             skip_impl = impl in SKIP_IMPLS or (trait is not None and trait.split("<")[0] not in {"Default"})
+            skip_impl = skip_impl or (keep is not None and impl not in keep)
             if not skip_impl:
                 out.append(f"  impl {impl}:")
             doc = []
@@ -130,7 +171,7 @@ def index_module(path: Path) -> list[str]:
                     doc = [] if not line.startswith("    #") else doc
             continue
         item = ITEM.match(line) or MACRO.match(line)
-        if item:
+        if item and (keep is None or item[1] in keep):
             summary = first_sentence(doc)
             bare = re.sub(r"^pub(\([a-z]+\))?\s+", "", stripped)
             head = signature(lines, number) if " fn " in f" {line}" else re.sub(r"\s*(\{|\(|;|=).*$", "", bare)
@@ -178,9 +219,14 @@ def main(argv: list[str] | None = None) -> int:
     print("# Rules: `impl SourceRule` (Source tree + Source package) / `impl BinaryPackageRule`; see rule.rs.")
     for path in modules:
         rel = path.relative_to(lint).as_posix()
-        if args.filter not in rel:
+        exports = reexports(path)
+        homes = [repo_relative(source) for source in exports]
+        if args.filter not in rel and not any(args.filter in home for home in homes):
             continue
-        body = index_module(path)
+        own = index_module(path)
+        body = own + [
+            line for source, names in exports.items() for line in index_module(source, exported_names(source, names))
+        ]
         body = [
             line
             for i, line in enumerate(body)
@@ -188,8 +234,11 @@ def main(argv: list[str] | None = None) -> int:
         ]
         if not body:
             continue
-        doc = module_doc(path.read_text(encoding="utf-8").splitlines())
-        print(f"\n## {rel}" + (f" — {doc}" if doc else ""))
+        # A pure re-export shim has no doc of its own worth printing: the moved module's doc describes the items.
+        doc_source = next(iter(exports)) if exports and not own else path
+        doc = module_doc(doc_source.read_text(encoding="utf-8").splitlines())
+        where = f" → {', '.join(homes)}" if homes else ""
+        print(f"\n## {rel}{where}" + (f" — {doc}" if doc else ""))
         print("\n".join(body))
     if args.filter in "rules/":
         print("\n## rules/lintian helper modules (reuse before writing a new scanner)")

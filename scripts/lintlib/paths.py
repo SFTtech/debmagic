@@ -7,6 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 LINT_SRC = ROOT / "packages/debmagic/src/lint"
+COMMON_SRC = ROOT / "packages/debmagic-common/src"
 LINT_DATA = LINT_SRC / "data"
 REGISTRY = LINT_SRC / "registry.rs"
 LN_RULES = LINT_SRC / "rules/lintian"

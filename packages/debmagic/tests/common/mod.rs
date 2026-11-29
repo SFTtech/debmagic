@@ -468,8 +468,19 @@ fn applies_to_binary_package(processable_type: &str) -> bool {
 /// that run on a lone `.deb` (`runs_without_dsc`): a deb recipe is
 /// linted as a Group of one installable.
 pub fn catalogued_binary_package_tags() -> HashSet<String> {
-    catalogued_tags_with_impl(&["impl BinaryPackageRule for", "fn runs_without_dsc"])
+    let mut tags =
+        catalogued_tags_with_impl(&["impl BinaryPackageRule for", "fn runs_without_dsc"]);
+    for tag in BINARY_HINTS_NEEDING_A_SOURCE {
+        tags.remove(*tag);
+    }
+    tags
 }
+
+/// Tags a Group Rule reports only with the source package present. Their
+/// binary recipe hints come from lintian's run with the `.dsc`; a lone `.deb`
+/// subject gets `cannot-check-...` instead, which its Rule reports. The group
+/// case checks these hints.
+const BINARY_HINTS_NEEDING_A_SOURCE: &[&str] = &["usr-share-doc-symlink-to-foreign-package"];
 
 /// Tags of LN Rules that implement `SourceRule` or `OverrideRule` (the override
 /// pass runs on the Source package too).

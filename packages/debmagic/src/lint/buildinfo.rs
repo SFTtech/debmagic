@@ -79,6 +79,7 @@ impl Buildinfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use debmagic_common::checksums::Hash;
 
     const SAMPLE: &str = "Format: 1.0\n\
         Source: example\n\
@@ -105,5 +106,40 @@ mod tests {
     #[test]
     fn empty_is_not_a_paragraph() {
         assert!(Buildinfo::parse("").is_err());
+    }
+
+    #[test]
+    fn files_carry_their_sha256_and_size() -> anyhow::Result<()> {
+        let buildinfo = Buildinfo::parse(SAMPLE)?;
+        let file = buildinfo.files().get("example_1.0-1.dsc").expect("listed");
+        assert_eq!(file.size(), None);
+        assert!(file.checksum(Hash::Sha256).is_some());
+        assert_eq!(file.checksums().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn installed_build_depends_absent_is_none() -> anyhow::Result<()> {
+        let buildinfo = Buildinfo::parse("Source: example\n")?;
+        assert!(buildinfo.installed_build_depends().is_none());
+        assert!(buildinfo.binaries().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn load_strips_pgp_and_names_the_file_on_failure() -> anyhow::Result<()> {
+        let dir = tempfile::TempDir::new()?;
+        let path = dir.path().join("example_1.0-1_amd64.buildinfo");
+        std::fs::write(
+            &path,
+            format!(
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n{SAMPLE}-----BEGIN PGP SIGNATURE-----\n\nfake\n-----END PGP SIGNATURE-----\n"
+            ),
+        )?;
+        let buildinfo = Buildinfo::load(&path)?;
+        assert_eq!(buildinfo.source(), Some("example"));
+        let error = Buildinfo::load(std::path::Path::new("/nonexistent/x.buildinfo")).unwrap_err();
+        assert!(error.to_string().contains("x.buildinfo"), "{error}");
+        Ok(())
     }
 }

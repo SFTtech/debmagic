@@ -75,6 +75,38 @@ mod tests {
     }
 
     #[test]
+    fn files_read_sha1_by_third_word_and_files_by_last_word() {
+        let dsc = Dsc::parse(
+            "Source: example\n\
+             Files:\n 0 1 a_1.0.orig.tar.gz\n 0 1 a_1.0-1.debian.tar.xz extra\n\
+             Checksums-Sha1:\n 0 1 c.asc\n 0 1 a_1.0.orig.tar.gz\n\
+             Checksums-Sha256:\n 0 1 ../up.tar\n",
+        )
+        .expect("dsc");
+        // Sorted and deduplicated; a name with `/` is left out. A `Files`
+        // line gives its last word (`extra`), a Checksums line its third.
+        assert_eq!(dsc.files(), ["a_1.0.orig.tar.gz", "c.asc", "extra"]);
+    }
+
+    #[test]
+    fn parse_reads_only_the_first_paragraph() {
+        let dsc = Dsc::parse("Source: first\n\nSource: second\n").expect("dsc");
+        assert_eq!(dsc.fields().get("Source"), Some("first"));
+    }
+
+    #[test]
+    fn parse_rejects_a_truncated_signature() {
+        let text = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\n";
+        assert!(Dsc::parse(text).is_err());
+    }
+
+    #[test]
+    fn load_names_the_file_on_failure() {
+        let error = Dsc::load(Path::new("/nonexistent/x.dsc")).unwrap_err();
+        assert!(error.to_string().contains("x.dsc"), "{error}");
+    }
+
+    #[test]
     fn load_strips_pgp() -> anyhow::Result<()> {
         let dir = TempDir::new()?;
         let path = dir.path().join("example.dsc");

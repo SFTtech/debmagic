@@ -173,6 +173,37 @@ mod tests {
     }
 
     #[test]
+    fn short_files_line_stays_readable_and_is_an_error() -> anyhow::Result<()> {
+        let changes = Changes::parse(
+            "Source: example\n\
+             Files:\n d41d8cd98f00b204e9800998ecf8427e 0 doc optional example_1.0-1.dsc\n\
+             \x20d41d8cd98f00b204e9800998ecf8427e 0 example_1.0-1.tar.xz\n",
+        )?;
+        let file = changes.files().get("example_1.0-1.tar.xz").expect("listed");
+        assert_eq!(file.size(), Some(0));
+        assert_eq!(file.priority(), None);
+        assert_eq!(
+            changes.files().errors(),
+            ["Files line has 3 fields: d41d8cd98f00b204e9800998ecf8427e 0 example_1.0-1.tar.xz"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_distribution_is_no_distributions() -> anyhow::Result<()> {
+        let changes = Changes::parse("Source: example\n")?;
+        assert_eq!(changes.distribution(), None);
+        assert!(changes.distributions().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn armour_after_a_blank_line_is_not_stripped() {
+        let text = "\n-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\n\n-----BEGIN PGP SIGNATURE-----\n\nfake\n-----END PGP SIGNATURE-----\n";
+        assert!(Changes::parse(text).is_err());
+    }
+
+    #[test]
     fn load_strips_pgp_and_reads_national_encoding() -> anyhow::Result<()> {
         let dir = TempDir::new()?;
         let path = dir.path().join("example_1.0-1_source.changes");

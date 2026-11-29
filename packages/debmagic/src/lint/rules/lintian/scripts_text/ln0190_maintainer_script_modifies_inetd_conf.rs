@@ -17,8 +17,9 @@ declare_rule! {
     /// A `>` redirect onto that path, or a whole line that is `cp` or `mv`
     /// whose last argument is that path. Both can match one line, redirect
     /// first. Extra is empty. Copying the file somewhere else does not
-    /// match. `Provides: inet-superserver` is not consulted. Other
-    /// interpreters are not scanned.
+    /// match. A package whose `Provides` satisfies `inet-superserver` is
+    /// exempt, as lintian's `Provides` check is. Other interpreters are not
+    /// scanned.
     MaintainerScriptModifiesInetdConf,
     code = "LN0190",
     tag = "maintainer-script-modifies-inetd-conf",
@@ -34,6 +35,15 @@ static COPY: LazyLock<Regex> = LazyLock::new(|| {
 
 impl BinaryPackageRule for MaintainerScriptModifiesInetdConf {
     fn run(&self, ctx: &mut BinaryPackageContext<'_>) {
+        let provides_superserver = ctx
+            .installation_control()
+            .fields()
+            .relation("Provides")
+            .unwrap_or_default()
+            .satisfies("inet-superserver");
+        if provides_superserver {
+            return;
+        }
         let Some(files) = ctx.control_files() else {
             return;
         };
@@ -93,6 +103,12 @@ mod tests {
             control("postinst", "echo 'broken' > /etc/inetd.conf\n"),
             control("triggers", "#!/bin/sh\necho 'broken' > /etc/inetd.conf\n"),
         ];
+        // A package that provides the inet superserver is exempt.
+        let mut pass = pass;
+        pass.push(
+            control("postinst", "#!/bin/sh\necho 'broken' > /etc/inetd.conf\n")
+                .field("Provides", "inet-superserver"),
+        );
         let fail = vec![
             control(
                 "postinst",

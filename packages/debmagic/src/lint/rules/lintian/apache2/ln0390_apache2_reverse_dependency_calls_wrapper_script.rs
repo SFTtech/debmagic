@@ -17,9 +17,10 @@ declare_rule! {
     ///
     /// The package ships a module under `usr/lib/apache2/modules/`, a file in
     /// `etc/apache2/{conf,site}-{available,enabled}/`, or
-    /// `etc/apache2/conf.d/`. The web server packages themselves are exempt.
-    /// A line that starts with `#` is a comment. Extra is the command. The
-    /// Location is that physical line.
+    /// `etc/apache2/conf.d/`. The web server packages are not exempt: lintian's
+    /// web-server exemption covers its installed-files hook only, and this
+    /// check runs on the maintainer scripts. A line that starts with `#` is a
+    /// comment. Extra is the command. The Location is that physical line.
     Apache2ReverseDependencyCallsWrapperScript,
     code = "LN0390",
     tag = "apache2-reverse-dependency-calls-wrapper-script",
@@ -32,9 +33,6 @@ static WRAPPER: LazyLock<Regex> =
 
 impl BinaryPackageRule for Apache2ReverseDependencyCallsWrapperScript {
     fn run(&self, ctx: &mut BinaryPackageContext<'_>) {
-        if scan::is_web_server(ctx.package_name()) {
-            return;
-        }
         let Some(data) = ctx.data_files() else {
             return;
         };
@@ -100,13 +98,15 @@ mod tests {
                 &[("etc/apache2/conf-available/foo.conf", "")],
                 &[("postinst", "#!/usr/bin/perl\na2enconf foo\n")],
             ),
+        ];
+        let fail = vec![
+            // The web server packages are not exempt (lintian's exemption is
+            // for the installed-files hook).
             case(
                 &[("etc/apache2/conf-available/foo.conf", "")],
                 &[("postinst", "#!/bin/sh\na2enmod foo\n")],
             )
             .package("apache2"),
-        ];
-        let fail = vec![
             case(
                 &[("etc/apache2/conf-available/foo.conf", "")],
                 &[

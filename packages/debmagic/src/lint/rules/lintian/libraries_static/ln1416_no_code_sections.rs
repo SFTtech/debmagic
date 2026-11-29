@@ -2,7 +2,7 @@ use crate::declare_rule;
 use crate::lint::ar;
 use crate::lint::context::BinaryPackageContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
-use crate::lint::elf::{ElfFacts, entry_bytes};
+use crate::lint::elf::{ElfFacts, entry_bytes, is_static_library_name};
 use crate::lint::file_tree::{EntryKind, FileTree};
 use crate::lint::rule::BinaryPackageRule;
 
@@ -20,7 +20,9 @@ declare_rule! {
     /// magic, skipping paths under `usr/lib/ghc/` as lintian does. Members are
     /// read with the shared archive parser and each ELF member's sections
     /// with their sizes ([`ElfFacts::sized_section_names`]). A member that is
-    /// not ELF has no code. Extra is empty; the archive path is the Location.
+    /// not ELF has no code, and neither does an archive whose name does not
+    /// end in `.a` (lintian reads members for `*.a` names only). Extra is
+    /// empty; the archive path is the Location.
     /// Not skipped for udebs, like lintian. `file(1)`'s "current ar archive"
     /// test is replaced by the `ar` magic.
     NoCodeSections,
@@ -60,9 +62,12 @@ fn archives_without_code(files: &FileTree) -> Vec<std::path::PathBuf> {
             if !ar::is_archive(&bytes) {
                 return None;
             }
-            let has_code = ar::members(&bytes).iter().any(|member| {
-                ElfFacts::from_bytes(member.data).is_some_and(|facts| member_has_code(&facts))
-            });
+            // lintian reads the members of a `*.a` name only, so an archive
+            // with another name (an `.rlib`) has no code to find.
+            let has_code = is_static_library_name(entry.path())
+                && ar::members(&bytes).iter().any(|member| {
+                    ElfFacts::from_bytes(member.data).is_some_and(|facts| member_has_code(&facts))
+                });
             (!has_code).then(|| entry.path().to_path_buf())
         })
         .collect()
@@ -162,6 +167,12 @@ mod tests {
             BinaryPackageCase::from(vec![(
                 "usr/lib/text.a",
                 archive(&[("notes.txt", b"text".to_vec())]),
+            )]),
+            // lintian indexes the members of `*.a` names only, so an `.rlib`
+            // with code still has none.
+            BinaryPackageCase::from(vec![(
+                "usr/share/cargo/libfoo-1.rlib",
+                archive(&[("foo.o", elf(TestElf::executable().sized_section(".text")))]),
             )]),
             // A hardlink counts as a file, like lintian's `is_file`.
             BinaryPackageCase::from(vec![(

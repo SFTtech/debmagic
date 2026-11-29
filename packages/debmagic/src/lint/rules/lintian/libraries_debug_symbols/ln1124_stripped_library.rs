@@ -64,6 +64,7 @@ fn in_debug_or_profile(path: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use crate::lint::elf::TestElf;
     use crate::lint::file_type::FileType;
     use crate::lint::tester::{BinaryPackageCase, BinaryPackageTester, TestFile};
 
@@ -77,11 +78,24 @@ mod tests {
         })
     }
 
+    /// A `dwz` supplementary file: DWARF in a `.debug_info` section and no
+    /// symbol table, which `file(1)` still calls "not stripped".
+    fn dwz_file() -> TestFile {
+        let bytes = TestElf::relocatable().section(".debug_info").build();
+        let file_type = FileType::from_bytes(&bytes);
+        TestFile::from_bytes(bytes).file_type(file_type.expect("an ELF file"))
+    }
+
     #[test]
     fn binary() {
         let pass = vec![
             // Not stripped: the symbol table is kept.
             BinaryPackageCase::from(vec![("usr/lib/debug/usr/share/foo/basic", elf(true))]),
+            // Not stripped: `.debug_info` without a symbol table (`dwz`).
+            BinaryPackageCase::from(vec![(
+                "usr/lib/debug/.dwz/x86_64-linux-gnu/foo.debug",
+                dwz_file(),
+            )]),
             // Stripped, but empty.
             BinaryPackageCase::from(vec![(
                 "usr/lib/debug/usr/share/foo/empty",

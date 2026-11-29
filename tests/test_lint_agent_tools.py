@@ -19,12 +19,12 @@ from lintlib.catalogue import rule_struct_name
 from lintlib.lintian import LintianTag
 
 ROOT = Path(__file__).resolve().parent.parent
-LINT_SRC = ROOT / "packages/debmagic/src/lint"
 API_MAP = ROOT / "docs/develop/lintian-api-map.md"
 
 
 def rust_sources() -> str:
-    return "\n".join(path.read_text(encoding="utf-8") for path in LINT_SRC.rglob("*.rs"))
+    """src/lint plus the debmagic-common modules it re-exports: the same set `just lint-api` indexes."""
+    return "\n".join(path.read_text(encoding="utf-8") for path in lint_api.rule_facing_sources())
 
 
 def test_api_index_lists_the_core_rule_facing_items(capsys: pytest.CaptureFixture[str]) -> None:

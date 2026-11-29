@@ -81,6 +81,8 @@ mod tests {
             OverrideCase::new("cute-field\n"),
             // Another architecture: the override is dropped, not unused.
             OverrideCase::new("[amd64]: cute-field\n").ran(&["cute-field"]),
+            // Another check's name-spaced Tag with the same bare name: not this Rule's Tag.
+            OverrideCase::new("team/pkg-js/testsuite/no-team-tests\n").ran(&["no-team-tests"]),
             // Show-Always Tags cannot be overridden, so their overrides are not unused.
             OverrideCase::new("malformed-override\n").ran(&["malformed-override"]),
             // A Tag that produced a Diagnostic that the context missed is mismatched, not unused.
@@ -97,6 +99,9 @@ mod tests {
             OverrideCase::new("cute-field\n")
                 .binary("amd64")
                 .ran(&["cute-field"]),
+            // A name-spaced Tag reaches its Rule under the bare name.
+            OverrideCase::new("team/pkg-perl/testsuite/no-team-tests autopkgtest\n")
+                .ran(&["no-team-tests"]),
         ];
         OverrideTester::new(UnusedOverride, pass, fail).test();
     }

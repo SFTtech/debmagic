@@ -6,12 +6,14 @@ use anyhow::bail;
 
 /// A decoder for `reader`, picked by the extension of `name`: `.gz`, `.bz2`,
 /// `.xz`, `.lzma` (legacy LZMA-alone), `.zst`, or a plain `.tar`. Each decoder reads one stream (no
-/// multi-member gzip, no concatenated xz). `Err` for any other name.
+/// multi-member gzip, no concatenated xz); `.bz2` reads every stream of the
+/// file, as bzip2 does (a `.bz2` may be several streams back to back). `Err`
+/// for any other name.
 pub fn decoder<'a>(name: &str, reader: impl Read + 'a) -> anyhow::Result<Box<dyn Read + 'a>> {
     if name.ends_with(".gz") {
         Ok(Box::new(flate2::read::GzDecoder::new(reader)))
     } else if name.ends_with(".bz2") {
-        Ok(Box::new(bzip2::read::BzDecoder::new(reader)))
+        Ok(Box::new(bzip2::read::MultiBzDecoder::new(reader)))
     } else if name.ends_with(".xz") {
         Ok(Box::new(xz2::read::XzDecoder::new(reader)))
     } else if name.ends_with(".lzma") {
@@ -84,6 +86,50 @@ mod tests {
             b"lzma payload"
         );
         assert!(decompress_by_name("a.tar.lz", b"").is_err());
+    }
+
+    fn bzip2(data: &[u8]) -> Vec<u8> {
+        let mut encoder = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn bz2_reads_every_concatenated_stream() {
+        let mut bytes = bzip2(b"first ");
+        bytes.extend(bzip2(b"second"));
+        assert_eq!(
+            decompress_by_name("a.tar.bz2", &bytes).unwrap(),
+            b"first second"
+        );
+    }
+
+    /// mingw-w64's orig tarball is several bzip2 streams back to back: the
+    /// members after the first stream must still be read by tar.
+    #[test]
+    fn tar_reads_members_past_the_first_bz2_stream() {
+        let mut builder = tar::Builder::new(Vec::new());
+        for (name, data) in [("pkg-1.0/a.txt", &b"alpha"[..]), ("pkg-1.0/b.txt", b"beta")] {
+            let mut header = tar::Header::new_ustar();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append_data(&mut header, name, data).unwrap();
+        }
+        let tar_bytes = builder.into_inner().unwrap();
+        // The first stream holds only the first member (a header and one data block).
+        let mut bytes = bzip2(&tar_bytes[..1024]);
+        bytes.extend(bzip2(&tar_bytes[1024..]));
+
+        let mut archive = tar::Archive::new(decoder("a.tar.bz2", Cursor::new(bytes)).unwrap());
+        let mut contents = Vec::new();
+        for entry in archive.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            let mut text = String::new();
+            entry.read_to_string(&mut text).unwrap();
+            contents.push(text);
+        }
+        assert_eq!(contents, ["alpha", "beta"]);
     }
 
     #[test]

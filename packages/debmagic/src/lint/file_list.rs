@@ -278,6 +278,69 @@ mod tests {
         assert_eq!(file.section(), None);
     }
 
+    /// One `.dsc` paragraph read three ways. The readings differ on purpose
+    /// (order, which word is the name, and `/` names); each row below pins one
+    /// of them, so moving the code cannot merge them by accident.
+    #[test]
+    fn one_paragraph_three_readings() {
+        use crate::lint::dsc::Dsc;
+
+        let dsc = Dsc::parse(
+            r#"Format: 3.0 (quilt)
+Source: example
+Files:
+ aaaa 1 first.tar.xz
+ bbbb 2 sub/ignored.tar.xz
+ cccc 3 zzz.dsc
+Checksums-Sha1:
+ dddd 1 first.tar.xz
+ eeee 2 ../escape.tar.xz
+ ffff 3 aaa.asc extra
+Checksums-Sha256:
+ 1111 1 zzz.dsc
+ 2222 2 mid/path.asc
+ 3333 3 bbb.buildinfo
+"#,
+        )
+        .expect("dsc");
+
+        // FileList: first-seen order; a `/` name is dropped; the Checksums
+        // line with four words keeps its third word as the name and records
+        // an error.
+        let list = FileList::parse(dsc.fields(), false);
+        let names: Vec<&str> = list.files().iter().map(ListedFile::name).collect();
+        assert_eq!(
+            names,
+            ["first.tar.xz", "zzz.dsc", "aaa.asc", "bbb.buildinfo"]
+        );
+        assert_eq!(
+            list.errors(),
+            ["Checksums-Sha1 line has 4 fields: ffff 3 aaa.asc extra"]
+        );
+
+        // lintian's `Dsc::files`: sorted; the third word of Checksums lines;
+        // a `/` name is dropped.
+        assert_eq!(
+            dsc.files(),
+            ["aaa.asc", "bbb.buildinfo", "first.tar.xz", "zzz.dsc"]
+        );
+
+        // dpkg-source's `checksums::filenames`: first-seen order; the last
+        // word of every line; `/` names are kept.
+        assert_eq!(
+            debmagic_common::checksums::filenames(dsc.fields().paragraph()),
+            [
+                "first.tar.xz",
+                "sub/ignored.tar.xz",
+                "zzz.dsc",
+                "../escape.tar.xz",
+                "extra",
+                "mid/path.asc",
+                "bbb.buildinfo",
+            ]
+        );
+    }
+
     #[test]
     fn traversal_names_are_dropped_and_bad_lines_recorded() {
         let fields = paragraph(&[(

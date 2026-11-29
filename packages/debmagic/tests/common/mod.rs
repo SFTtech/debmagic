@@ -1612,6 +1612,10 @@ fn assemble_binary_packages(recipe: &Path, work: &Path) -> Vec<PathBuf> {
 /// Rules have native tests; Parity needs a host that can build the recipe.
 const RECIPES_THE_HOST_CANNOT_BUILD: &[(&str, &str)] = &[
     (
+        "checks/cruft/cruft-general-upstream",
+        "the vendored expectation predates file 5.47's CPython 3.8+ wording: it expects `__pycache__/fake.cpython-38.pyc` as python-object, which file 5.47 names `Byte-compiled Python module for CPython 3.8` and lintian 2.144.0 does not match",
+    ),
+    (
         "checks/deb-format/deb-format-malformed",
         "the recipe's `tar-data` script runs `tar -Z`, which needs the `compress` tool, and the host does not have it",
     ),

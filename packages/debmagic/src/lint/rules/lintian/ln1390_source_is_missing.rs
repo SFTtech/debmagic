@@ -91,7 +91,9 @@ mod tests {
         has_static_symbol_table: false,
         executable: true,
     };
-    const PYTHON38: &[u8] = b"U\x0d\r\n\0\0\0\0rest";
+    /// Python 3.7 (`file(1)`: `python 3.7 byte-compiled`). Python 3.8 is not
+    /// described that way, so it is not byte code for this Tag.
+    const PYTHON37: &[u8] = b">\x0d\r\n\0\0\0\0rest";
     /// A pcapng Section Header Block, which is not Python byte code.
     const PCAPNG: &[u8] = b"\x0a\x0d\x0d\x0a\x1c\0\0\0\x4d\x3c\x2b\x1a\x01\0\0\0rest";
     /// A patch whose leading comment says ELF: `file(1)` quotes its first three
@@ -182,12 +184,12 @@ mod tests {
             tree(vec![
                 (
                     "__pycache__/fake.cpython-38.pyc",
-                    TestFile::from_bytes(PYTHON38.to_vec()),
+                    TestFile::from_bytes(PYTHON37.to_vec()),
                 ),
                 ("fake.py", TestFile::new("import fake")),
             ]),
             tree(vec![
-                ("fake.pyc", TestFile::from_bytes(PYTHON38.to_vec())),
+                ("fake.pyc", TestFile::from_bytes(PYTHON37.to_vec())),
                 (
                     "debian/missing-sources/fake.py",
                     TestFile::new("import fake"),
@@ -279,11 +281,11 @@ mod tests {
                 ("tool", TestFile::new("elf").file_type(ELF)),
                 ("tool.bak", TestFile::new("not a source")),
             ]),
-            tree(vec![("fake2.pyc", TestFile::from_bytes(PYTHON38.to_vec()))]),
+            tree(vec![("fake2.pyc", TestFile::from_bytes(PYTHON37.to_vec()))]),
             tree(vec![
                 (
                     "__pycache__/fake.cpython-38.pyc",
-                    TestFile::from_bytes(PYTHON38.to_vec()),
+                    TestFile::from_bytes(PYTHON37.to_vec()),
                 ),
                 ("other/fake.py", TestFile::new("import fake")),
             ]),

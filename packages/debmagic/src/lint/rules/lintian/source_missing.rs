@@ -67,12 +67,27 @@ fn base_name(entry: &Entry) -> String {
         .unwrap_or_default()
 }
 
-/// lintian's `file_type =~ m{^python \s \d(\.\d+)? \s byte-compiled}x`: a
-/// CPython code object file, which starts with a 16-bit magic number and
-/// `\r\n`. The numbers are those of CPython 1.5 to 3.14 as `file(1)` knows
-/// them; a file of another release reads as data there. A pcapng capture file
-/// is not Python: its Section Header Block starts `0A 0D 0D 0A`, which reads as
-/// the magic 3338 with `\r\n`, but `file(1)` names it by its own magic.
+/// The 16-bit magic numbers (little-endian, then `\r\n`) that `file(1)` 5.47
+/// describes as `python N[.N] byte-compiled`, which is lintian's
+/// `file_type =~ m{^python \s \d(\.\d+)? \s byte-compiled}x`. Probed against
+/// file 5.47 for every magic from 0 to 63499. The CPython 3.8 and later magics
+/// are described as `Byte-compiled Python module for CPython N.N`, which the
+/// Check does not match, so they are not listed (a file of such a release reads
+/// as data for this Tag). Also not listed: the pcapng Section Header Block,
+/// which starts `0A 0D 0D 0A`, reads as the magic 3338 with `\r\n`, and is named
+/// by its own magic.
+const PYTHON_BYTE_COMPILED_MAGICS: [u16; 81] = [
+    3000, 3010, 3020, 3030, 3040, 3050, 3060, 3061, 3071, 3081, 3091, 3101, 3103, 3111, 3131, 3141,
+    3151, 3160, 3170, 3180, 3190, 3200, 3210, 3220, 3230, 3250, 3260, 3270, 3280, 3290, 3300, 3310,
+    3360, 3361, 3370, 3371, 3372, 3373, 3375, 3376, 3377, 3378, 3379, 3390, 3391,
+    // 1.3 to 2.x
+    5892, 11913, 20121, 50428, 50429, 50823, 50824, 60202, 60203, 60717, 60718, 62011, 62012, 62021,
+    62041, 62051, 62061, 62062, 62071, 62081, 62091, 62092, 62101, 62111, 62121, 62131, 62132,
+    62151, 62161, 62162, 62171, 62181, 62191, 62201, 62211, 62212,
+];
+
+/// Whether `prefix` starts with a CPython code object magic that `file(1)`
+/// describes as `python N byte-compiled` (see [`PYTHON_BYTE_COMPILED_MAGICS`]).
 pub(super) fn is_python_byte_code(prefix: &[u8]) -> bool {
     let [low, high, b'\r', b'\n', ..] = *prefix else {
         return false;
@@ -81,14 +96,7 @@ pub(super) fn is_python_byte_code(prefix: &[u8]) -> bool {
         return false;
     }
     let magic = u16::from_le_bytes([low, high]);
-    matches!(
-        magic,
-        // 1.5, 1.6, 2.0, 2.1, 2.2, 2.3, 2.4, 2.5, 2.6, 2.7
-        20121 | 50428 | 50823 | 60202 | 60717 | 62011..=62021 | 62041..=62061
-            | 62071..=62131 | 62151..=62161 | 62171..=62211
-            // 3.0 to 3.14
-            | 3000..=3999
-    )
+    PYTHON_BYTE_COMPILED_MAGICS.contains(&magic)
 }
 
 /// Whether `file(1)` says `ELF` for the file: its File type, or else the ELF

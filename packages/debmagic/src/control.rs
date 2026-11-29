@@ -130,4 +130,208 @@ mod tests {
     fn other_errors_still_fail() {
         assert!(parse_control("Source: x\n  # ok\nnot a field\n").is_err());
     }
+
+    const SIGNED: &str = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\nVersion: 1.0-1\n\n-----BEGIN PGP SIGNATURE-----\n\nfakesig\n-----END PGP SIGNATURE-----\n";
+
+    /// The inputs whose armour handling is pinned, as `(name, text)`.
+    fn armour_cases() -> Vec<(&'static str, String)> {
+        vec![
+            ("signed", SIGNED.to_string()),
+            (
+                "unsigned",
+                "Source: example\nVersion: 1.0-1\n".to_string(),
+            ),
+            ("leading newline", format!("\n{SIGNED}")),
+            ("leading blank lines", format!("\n\n{SIGNED}")),
+            ("leading spaces", format!("   {SIGNED}")),
+            ("crlf signed", SIGNED.replace('\n', "\r\n")),
+            (
+                "begin line with trailing text",
+                SIGNED.replacen("MESSAGE-----\n", "MESSAGE----- x\n", 1),
+            ),
+            (
+                "missing payload",
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n".to_string(),
+            ),
+            (
+                "missing signature",
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\n"
+                    .to_string(),
+            ),
+            (
+                "truncated signature",
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\n-----BEGIN PGP SIGNATURE-----\nfake\n"
+                    .to_string(),
+            ),
+            ("junk after signature", format!("{SIGNED}junk\n")),
+            (
+                "signed with empty payload",
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n\n-----BEGIN PGP SIGNATURE-----\nx\n-----END PGP SIGNATURE-----\n"
+                    .to_string(),
+            ),
+            ("empty", String::new()),
+        ]
+    }
+
+    /// The first line of an error chain: the failure and the caller's
+    /// wrapping. The Deb822 parser's further lines are its own detail.
+    fn first_line(error: &str) -> &str {
+        error.lines().next().unwrap_or_default()
+    }
+
+    fn parse_outcome(text: &str) -> String {
+        match parse_control(text) {
+            Ok(paragraph) => format!(
+                "ok Source={:?} Version={:?}",
+                paragraph.get("Source"),
+                paragraph.get("Version")
+            ),
+            Err(error) => format!("err {}", first_line(&format!("{error:#}"))),
+        }
+    }
+
+    fn changes_outcome(text: &str) -> String {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let path = dir.path().join("example.changes");
+        std::fs::write(&path, text).expect("write changes");
+        match read_changes(&path) {
+            Ok(changes) => format!(
+                "ok source={:?} version={:?}",
+                changes.source(),
+                changes.version().map(|version| version.to_string())
+            ),
+            Err(error) => format!(
+                "err {}",
+                first_line(&format!("{error:#}")).replace(&path.display().to_string(), "<path>")
+            ),
+        }
+    }
+
+    /// `parse_control` and `read_changes` on every armour case, pinned to
+    /// what they do today (the signed text is stripped only when its first
+    /// line is the BEGIN line).
+    #[test]
+    fn armour_pinned_parse_control() {
+        let expected = [
+            (
+                "signed",
+                r#"ok Source=Some("example") Version=Some("1.0-1")"#,
+            ),
+            (
+                "unsigned",
+                r#"ok Source=Some("example") Version=Some("1.0-1")"#,
+            ),
+            (
+                "leading newline",
+                "err invalid deb822: unexpected token at paragraph level: Some(ERROR)",
+            ),
+            (
+                "leading blank lines",
+                "err invalid deb822: unexpected token at paragraph level: Some(ERROR)",
+            ),
+            (
+                "leading spaces",
+                "err invalid deb822: unexpected indentation without field",
+            ),
+            (
+                "crlf signed",
+                r#"ok Source=Some("example") Version=Some("1.0-1")"#,
+            ),
+            (
+                "begin line with trailing text",
+                "err invalid deb822: unexpected token at paragraph level: Some(ERROR)",
+            ),
+            (
+                "missing payload",
+                "err failed to strip the signature: missing payload",
+            ),
+            (
+                "missing signature",
+                "err failed to strip the signature: missing PGP signature",
+            ),
+            (
+                "truncated signature",
+                "err failed to strip the signature: truncated PGP signature",
+            ),
+            (
+                "junk after signature",
+                "err failed to strip the signature: junk after PGP signature",
+            ),
+            ("signed with empty payload", "err no paragraph"),
+            ("empty", "err no paragraph"),
+        ];
+        let actual: Vec<(&str, String)> = armour_cases()
+            .into_iter()
+            .map(|(name, text)| (name, parse_outcome(&text)))
+            .collect();
+        let expected: Vec<(&str, String)> = expected
+            .into_iter()
+            .map(|(name, outcome)| (name, outcome.to_string()))
+            .collect();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn armour_pinned_read_changes() {
+        let expected = [
+            (
+                "signed",
+                r#"ok source=Some("example") version=Some("1.0-1")"#,
+            ),
+            (
+                "unsigned",
+                r#"ok source=Some("example") version=Some("1.0-1")"#,
+            ),
+            (
+                "leading newline",
+                "err failed to parse <path>: unexpected token at paragraph level: Some(ERROR)",
+            ),
+            (
+                "leading blank lines",
+                "err failed to parse <path>: unexpected token at paragraph level: Some(ERROR)",
+            ),
+            (
+                "leading spaces",
+                "err failed to parse <path>: unexpected indentation without field",
+            ),
+            (
+                "crlf signed",
+                r#"ok source=Some("example") version=Some("1.0-1")"#,
+            ),
+            (
+                "begin line with trailing text",
+                "err failed to parse <path>: unexpected token at paragraph level: Some(ERROR)",
+            ),
+            (
+                "missing payload",
+                "err failed to parse <path>: failed to strip the signature: missing payload",
+            ),
+            (
+                "missing signature",
+                "err failed to parse <path>: failed to strip the signature: missing PGP signature",
+            ),
+            (
+                "truncated signature",
+                "err failed to parse <path>: failed to strip the signature: truncated PGP signature",
+            ),
+            (
+                "junk after signature",
+                "err failed to parse <path>: failed to strip the signature: junk after PGP signature",
+            ),
+            (
+                "signed with empty payload",
+                "err failed to parse <path>: no paragraphs found",
+            ),
+            ("empty", "err failed to parse <path>: no paragraphs found"),
+        ];
+        let actual: Vec<(&str, String)> = armour_cases()
+            .into_iter()
+            .map(|(name, text)| (name, changes_outcome(&text)))
+            .collect();
+        let expected: Vec<(&str, String)> = expected
+            .into_iter()
+            .map(|(name, outcome)| (name, outcome.to_string()))
+            .collect();
+        assert_eq!(actual, expected);
+    }
 }

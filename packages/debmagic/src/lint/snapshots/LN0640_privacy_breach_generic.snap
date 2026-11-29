@@ -9,3 +9,4 @@ W: example (binary): privacy-breach-generic (LN0640) [<link href="http://tracker
 W: example (binary): privacy-breach-generic (LN0640) [<img src="http://tracker.example/a.png">] (http://tracker.example/a.png) [usr/share/example/e.html]
 W: example (binary): privacy-breach-generic (LN0640) [<img src="http://tracker.example/b.png">] (http://tracker.example/b.png) [usr/share/example/e.html]
 W: example (binary): privacy-breach-generic (LN0640) [<img src="http://other.example/b.png">] (http://other.example/b.png) [usr/share/example/e.html]
+W: example (binary): privacy-breach-generic (LN0640) [<img src="http://tracker.example/ã?.png">] (http://tracker.example/ã?.png) [usr/share/example/latin1.html]

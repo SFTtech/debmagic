@@ -14,6 +14,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use goblin::container::{Container, Ctx};
@@ -661,8 +662,16 @@ impl ElfArchiveMember {
     }
 }
 
+/// Whether lintian reads the members of an archive at `path`: only a path
+/// ending in `.a` is indexed (`Lintian::Index::Elf::add_elf`). An `.rlib` or
+/// other `ar` file has no members as far as lintian is concerned.
+pub(crate) fn is_static_library_name(path: &Path) -> bool {
+    path.as_os_str().as_bytes().ends_with(b".a")
+}
+
 /// The ELF members of every `ar` archive among the regular files and
 /// hardlinks of a File tree, by archive path (lintian's `elf_by_member`).
+/// Only archives named `*.a` have members ([`is_static_library_name`]).
 /// Members that are not ELF are left out. A name that occurs twice keeps
 /// the last member's facts, as lintian's hash does, at the first position.
 #[derive(Debug, Default)]
@@ -677,6 +686,7 @@ impl ElfArchiveMembers {
             .query()
             .kinds([EntryKind::RegularFile, EntryKind::Hardlink])
             .into_iter()
+            .filter(|entry| is_static_library_name(entry.path()))
             .filter_map(|entry| {
                 let bytes = entry_bytes(files, entry)?;
                 if !ar::is_archive(&bytes) {
@@ -1741,5 +1751,23 @@ mod tests {
                 .any(|name| name == ".data")
         );
         assert!(members.get("usr/lib/libbar.so").is_none());
+    }
+
+    /// lintian reads archive members only for names ending in `.a`; an
+    /// `.rlib` is an `ar` archive with no members for it.
+    #[test]
+    fn archive_members_are_read_only_for_dot_a_names() {
+        let text = TestElf::executable().sized_section(".text").build();
+        let archive = archive_bytes(&[("code.o", text)]);
+        let tree = FileTree::from_entries(
+            None,
+            vec![
+                Entry::regular_file("usr/lib/libfoo.a", None, Some(archive.clone().into())),
+                Entry::regular_file("usr/share/cargo/libfoo-1.rlib", None, Some(archive.into())),
+            ],
+        );
+        let members = ElfArchiveMembers::from_tree(&tree);
+        assert!(members.get("usr/lib/libfoo.a").is_some());
+        assert!(members.get("usr/share/cargo/libfoo-1.rlib").is_none());
     }
 }

@@ -212,7 +212,12 @@ impl Type1Fonts {
             .kinds([EntryKind::RegularFile, EntryKind::Hardlink])
             .into_iter()
             .filter_map(|entry| {
-                let font = Type1Font::read(&entry_bytes(files, entry)?)?;
+                // lintian's Check runs only on what `file(1)` calls `PostScript
+                // Type 1 font program data`: the binary PFB form. A PFA is
+                // `font text`, and is not checked.
+                let bytes =
+                    entry_bytes(files, entry).filter(|bytes| bytes.first() == Some(&0x80))?;
+                let font = Type1Font::read(&bytes)?;
                 Some((entry.path().to_path_buf(), font))
             })
             .collect();
@@ -229,6 +234,17 @@ impl Type1Fonts {
     pub fn iter(&self) -> impl Iterator<Item = (&Path, &Type1Font)> {
         self.fonts.iter().map(|(path, font)| (path.as_path(), font))
     }
+}
+
+/// A PFB font whose cleartext is `clear` and which has no `eexec` section,
+/// for the tests of the Rules that read these fonts.
+#[cfg(test)]
+pub(crate) fn pfb_font(clear: &[u8]) -> Vec<u8> {
+    let mut font = vec![0x80, 1];
+    font.extend_from_slice(&(clear.len() as u32).to_le_bytes());
+    font.extend_from_slice(clear);
+    font.extend_from_slice(&[0x80, 3]);
+    font
 }
 
 #[cfg(test)]
@@ -391,10 +407,12 @@ mod tests {
         let tree = FileTree::from_entries(
             None,
             vec![
-                Entry::regular_file("usr/share/fonts/a.pfa", None, Some(CLEAR.to_vec().into())),
-                Entry::hardlink("usr/share/fonts/b.pfa", None, Some(CLEAR.to_vec().into())),
+                Entry::regular_file("usr/share/fonts/a.pfb", None, Some(pfb_font(CLEAR).into())),
+                Entry::hardlink("usr/share/fonts/b.pfb", None, Some(pfb_font(CLEAR).into())),
+                // A PFA is `font text` to file(1), so it is not indexed.
+                Entry::regular_file("usr/share/fonts/d.pfa", None, Some(CLEAR.to_vec().into())),
                 Entry::regular_file("usr/share/doc/README", None, Some(b"text".to_vec().into())),
-                Entry::symlink("usr/share/fonts/c.pfa", "a.pfa"),
+                Entry::symlink("usr/share/fonts/c.pfb", "a.pfb"),
             ],
         );
         let fonts = Type1Fonts::from_tree(&tree);
@@ -402,8 +420,8 @@ mod tests {
         assert_eq!(
             paths,
             [
-                Path::new("usr/share/fonts/a.pfa"),
-                Path::new("usr/share/fonts/b.pfa"),
+                Path::new("usr/share/fonts/a.pfb"),
+                Path::new("usr/share/fonts/b.pfb"),
             ]
         );
     }

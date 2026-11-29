@@ -266,9 +266,51 @@ fn is_other_magic(bytes: &[u8]) -> bool {
         || bytes.starts_with(b"From ")
         || bytes.starts_with(b"divert(-1)\n")
         || is_perl_script(bytes)
+        || is_hpgl(bytes)
+        || is_git_commit_log(bytes)
+        || bytes.starts_with(b"``")
+        || bytes.starts_with(b"PMEMPOOLSET")
+        || bytes.starts_with(b"[Flatpak Ref]")
+        || bytes.starts_with(b"#\n# Automatically generated make config")
         || is_key_or_armor(bytes)
         || is_ini_config(bytes)
         || is_json(bytes)
+}
+
+/// Whether `file(1)` 5.47 names `bytes` `Git commit <hex>`: a `commit ` at the
+/// start, with a lower-case hex digit among the next 40 bytes. Probed: `commit
+/// a`, `commit abcdefg` (`Git commit abcdef`), and `commit foo` (`Git commit f`)
+/// are all named so. Git log output (a `ChangeLog` from `git log`) is of this kind.
+fn is_git_commit_log(bytes: &[u8]) -> bool {
+    bytes.strip_prefix(b"commit ").is_some_and(|rest| {
+        rest.iter()
+            .take(40)
+            .any(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Whether `file(1)` 5.47 names `bytes` Hewlett-Packard Graphics Language: a
+/// file that starts `IN;` (probed: `IN;` then anything), or `SPECT` at offset 0
+/// with a `BEGIN_DATA` line whose number starts with a digit, with a byte after
+/// that digit, where `file(1)` searches (the first 8 KiB). Probed: `SPECT`
+/// alone, or with `DESCRIPTOR`, is `ASCII text`. The Argyll colour profiles
+/// (`*.sp`) are of the second kind.
+fn is_hpgl(bytes: &[u8]) -> bool {
+    const SEARCH_START: usize = 8192;
+    const MARKER: &[u8] = b"BEGIN_DATA\n";
+    if bytes.starts_with(b"IN;") {
+        return true;
+    }
+    if !bytes.starts_with(b"SPECT") {
+        return false;
+    }
+    (0..bytes.len().min(SEARCH_START)).any(|start| {
+        bytes[start..].starts_with(MARKER)
+            && bytes
+                .get(start + MARKER.len())
+                .is_some_and(u8::is_ascii_digit)
+            && bytes.len() > start + MARKER.len() + 1
+    })
 }
 
 /// Whether the first line is `#!` and a Perl interpreter (`file(1)` 5.47 names
@@ -297,17 +339,21 @@ fn is_perl_script(bytes: &[u8]) -> bool {
     }
 }
 
-/// Whether the first line is `#define <name>_width <n>`, which `file(1)` 5.47
-/// names `xbm image` (an X bitmap).
+/// Whether a line within the first 8 KiB is `#define <name>_width <n>`, which
+/// `file(1)` 5.47 names `xbm image` (an X bitmap). Probed: the line may follow
+/// other `#define` lines, or a comment, as in the `doom.xpm` test fixtures; a
+/// `#define` without `_width` is `C source`.
 fn is_xbm(bytes: &[u8]) -> bool {
-    let Some(rest) = bytes.strip_prefix(b"#define ") else {
-        return false;
-    };
-    let name_end = rest
-        .iter()
-        .position(u8::is_ascii_whitespace)
-        .unwrap_or(rest.len());
-    rest[..name_end].ends_with(b"_width") && rest.get(name_end) == Some(&b' ')
+    let window = &bytes[..bytes.len().min(8192)];
+    window.split(|&byte| byte == b'\n').any(|line| {
+        line.strip_prefix(b"#define ").is_some_and(|rest| {
+            let name_end = rest
+                .iter()
+                .position(u8::is_ascii_whitespace)
+                .unwrap_or(rest.len());
+            rest[..name_end].ends_with(b"_width") && rest.get(name_end) == Some(&b' ')
+        })
+    })
 }
 
 /// The PEM and PGP armour headers `file(1)` 5.47 names by magic (probed). The

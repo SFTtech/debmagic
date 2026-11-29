@@ -6,7 +6,7 @@ use anyhow::Context;
 use crate::lint::package_relation::PackageRelation;
 
 use super::debian_control::ControlParagraph;
-use super::file_list::FileList;
+use debmagic_common::checksums::FileList;
 
 /// Parsed first Deb822 paragraph of a `.buildinfo` file (deb-buildinfo(5)), and
 /// the files it names. Absent from every Subject but a Group's Buildinfo file.
@@ -30,7 +30,7 @@ impl Buildinfo {
     /// `Err` on PGP/Deb822 failure or a missing paragraph.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         let fields = ControlParagraph::parse_first_signed(text, "Buildinfo")?;
-        let files = FileList::parse(&fields, true);
+        let files = FileList::parse(fields.paragraph(), true);
         Ok(Self { fields, files })
     }
 

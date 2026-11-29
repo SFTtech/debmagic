@@ -106,11 +106,11 @@ fn known_files<'table>(
 mod tests {
     use std::path::Path;
 
-    use crate::lint::digest::{DigestAlgorithm, hex_digest};
     use crate::lint::file_tree::Entry;
     use crate::lint::tester::{
         SourcePackageCase, SourcePackageTester, SourceTreeTester, TestCase, TestFile,
     };
+    use debmagic_common::checksums::Hash;
 
     use super::*;
 
@@ -119,7 +119,7 @@ mod tests {
     fn table_for(content: &[u8]) -> HashMap<String, Known> {
         parse(&format!(
             "{} ~~ sha1 ~~ sha256 ~~ data.bin ~~ Reason text. ~~ https://example.org",
-            hex_digest(DigestAlgorithm::Md5, content)
+            Hash::Md5.hex(content)
         ))
     }
 

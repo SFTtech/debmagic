@@ -1,6 +1,5 @@
 use crate::declare_rule;
 use crate::lint::diagnostic::Diagnostic;
-use crate::lint::file_list::ChecksumAlgorithm;
 use crate::lint::group_context::ChangesContext;
 use crate::lint::rule::ChangesRule;
 use debmagic_common::checksums::Hash;
@@ -33,22 +32,15 @@ impl ChangesRule for ChecksumMismatchInChangesFile {
         for file in ctx.changes().files().files() {
             let name = file.name();
             let path = ctx.sibling(name);
-            for algorithm in [
-                ChecksumAlgorithm::Md5,
-                ChecksumAlgorithm::Sha1,
-                ChecksumAlgorithm::Sha256,
-            ] {
+            for algorithm in [Hash::Md5, Hash::Sha1, Hash::Sha256] {
                 let Some(checksum) = file.checksum(algorithm) else {
                     continue;
                 };
-                let Some(hash) = Hash::from_name(algorithm.name()) else {
-                    continue;
-                };
-                let Ok(actual) = hash.hex_file(&path) else {
+                let Ok(actual) = algorithm.hex_file(&path) else {
                     continue;
                 };
                 if checksum.sum() != actual {
-                    mismatches.push(format!("Checksum-{} {name}", algorithm.name()));
+                    mismatches.push(format!("Checksum-{} {name}", algorithm.lintian_name()));
                 }
             }
         }

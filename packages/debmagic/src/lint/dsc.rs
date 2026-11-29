@@ -1,7 +1,7 @@
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::Context;
+use debmagic_common::checksums;
 
 use super::debian_control::ControlParagraph;
 
@@ -31,30 +31,9 @@ impl Dsc {
         &self.fields
     }
 
-    /// lintian's `files` keys (`Processable::Fields::Files`), sorted: the last
-    /// word of each `Files` line and the third word of each `Checksums-Sha1`
-    /// and `Checksums-Sha256` line, blank lines skipped, any name with a `/`
-    /// left out. Not every file `dpkg-source` needs; see
-    /// `debmagic_common::checksums::filenames`.
+    /// lintian's `files` keys, sorted; see `debmagic_common::checksums::lintian_files`.
     pub fn files(&self) -> Vec<String> {
-        let mut names = BTreeSet::new();
-        for line in self.fields.get("Files").unwrap_or_default().lines() {
-            if let Some(name) = line.split_whitespace().last() {
-                names.insert(name);
-            }
-        }
-        for field in ["Checksums-Sha1", "Checksums-Sha256"] {
-            for line in self.fields.get(field).unwrap_or_default().lines() {
-                if let Some(name) = line.split_whitespace().nth(2) {
-                    names.insert(name);
-                }
-            }
-        }
-        names
-            .into_iter()
-            .filter(|name| !name.contains('/'))
-            .map(str::to_string)
-            .collect()
+        checksums::lintian_files(self.fields.paragraph())
     }
 }
 

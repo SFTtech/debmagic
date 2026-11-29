@@ -22,9 +22,9 @@ use super::changes::Changes;
 use super::context::{BinaryPackageData, SourcePackageData, processable_type_for_binary};
 use super::diagnostic::ProcessableType;
 use super::dsc::Dsc;
-use super::file_list::FileList;
 use super::subject::Subject;
 use super::timing;
+use debmagic_common::checksums::FileList;
 
 /// `Source: name (version)` of a binary package whose version differs from its
 /// source's.
@@ -439,7 +439,7 @@ fn open_member(path: &Path, subject: &Subject) -> anyhow::Result<(Member, Identi
                     .map(str::trim)
                     .unwrap_or_default()
                     .to_string(),
-                files: Some(FileList::parse(dsc.fields(), false)),
+                files: Some(FileList::parse(dsc.fields().paragraph(), false)),
             };
             Ok((
                 Member::Source(Box::new(DscData::new(path.to_path_buf(), dsc))),

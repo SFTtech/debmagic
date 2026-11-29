@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::Context;
 
 use super::debian_control::ControlParagraph;
-use super::file_list::FileList;
+use debmagic_common::checksums::FileList;
 
 /// Parsed first Deb822 paragraph of a `.changes` file (Policy 5.5), and the
 /// files it names. A national-encoding file is read lossily, as the text of a
@@ -30,7 +30,7 @@ impl Changes {
     /// `Err` on PGP/Deb822 failure or a missing paragraph.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         let fields = ControlParagraph::parse_first_signed(text, "Changes")?;
-        let files = FileList::parse(&fields, true);
+        let files = FileList::parse(fields.paragraph(), true);
         Ok(Self {
             fields,
             files,

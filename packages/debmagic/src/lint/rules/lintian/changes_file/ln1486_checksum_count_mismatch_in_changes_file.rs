@@ -1,8 +1,8 @@
 use crate::declare_rule;
 use crate::lint::diagnostic::Diagnostic;
-use crate::lint::file_list::ChecksumAlgorithm;
 use crate::lint::group_context::ChangesContext;
 use crate::lint::rule::ChangesRule;
+use debmagic_common::checksums::Hash;
 
 pub struct ChecksumCountMismatchInChangesFile;
 
@@ -25,11 +25,7 @@ impl ChangesRule for ChecksumCountMismatchInChangesFile {
         let files = ctx.changes().files().files();
         let expected = files.len();
         let mut bad = Vec::new();
-        for algorithm in [
-            ChecksumAlgorithm::Md5,
-            ChecksumAlgorithm::Sha1,
-            ChecksumAlgorithm::Sha256,
-        ] {
+        for algorithm in [Hash::Md5, Hash::Sha1, Hash::Sha256] {
             let actual = files
                 .iter()
                 .filter(|file| file.checksum(algorithm).is_some())
@@ -37,7 +33,7 @@ impl ChangesRule for ChecksumCountMismatchInChangesFile {
             if actual > 0 && actual != expected {
                 bad.push(format!(
                     "{actual} Checksum-{} checksums != {expected} files",
-                    algorithm.name()
+                    algorithm.lintian_name()
                 ));
             }
         }

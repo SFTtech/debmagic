@@ -16,8 +16,9 @@ declare_rule! {
     /// `sysinit`).
     ///
     /// Units are `*.service` under `usr/lib/systemd/system` or
-    /// `etc/systemd/system`, read as regular files and hardlinks; a symbolic
-    /// link (the masked `/dev/null` form) is skipped. The package `systemd` is
+    /// `etc/systemd/system`, read through symbolic links that stay in the tree
+    /// (lintian's `is_open_ok`); a link that opens nowhere, such as the masked
+    /// `/dev/null` form, is skipped. The package `systemd` is
     /// exempt. One finding per unusual word, in order, duplicates included.
     /// Extra is the target. The unit path is the Location. Udebs are checked.
     SystemdServiceFileRefersToUnusualWantedbyTarget,
@@ -98,6 +99,17 @@ mod tests {
             )]),
         ];
         let fail = vec![
+            // A symlink is read as its target (dracut-initqueue.service).
+            BinaryPackageCase::from(vec![
+                (
+                    "usr/lib/systemd/system/dracut-initqueue.service",
+                    TestFile::symlink("../../dracut/dracut-initqueue.service"),
+                ),
+                (
+                    "usr/lib/dracut/dracut-initqueue.service",
+                    TestFile::new("[Install]\nWantedBy=initrd.target\n"),
+                ),
+            ]),
             unit(
                 "usr/lib/systemd/system/odd.service",
                 "[Install]\nWantedBy=unusual.target\n",

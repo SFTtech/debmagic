@@ -268,16 +268,26 @@ fn extract_orig_tree(
 /// each once, as `<tarball> . <message>`.
 fn extract_orig(identity: &DscIdentity, orig_root: &Path) -> anyhow::Result<Vec<String>> {
     let components = identity.orig_components();
-    let stderr =
-        source_extract::extract_orig_components(identity.directory(), &components, orig_root)?;
+    let extracted = source_extract::extract_orig_components_checked(
+        identity.directory(),
+        &components,
+        orig_root,
+    )?;
     let mut messages = Vec::new();
-    for ((filename, _), stderr) in components.iter().zip(stderr) {
+    for ((filename, _), extracted) in components.iter().zip(extracted) {
         let mut tarball_messages = Vec::<String>::new();
-        for line in unpack_message_lines(&stderr) {
+        for line in unpack_message_lines(&extracted.stderr) {
             if !tarball_messages.contains(&line) {
                 tarball_messages.push(line);
             }
         }
+        // lintian's Index::Ar: a static library that `ar t` rejects.
+        tarball_messages.extend(
+            extracted
+                .malformed_archives
+                .iter()
+                .map(|path| format!("ar failed for {}", path.display())),
+        );
         messages.extend(
             tarball_messages
                 .into_iter()

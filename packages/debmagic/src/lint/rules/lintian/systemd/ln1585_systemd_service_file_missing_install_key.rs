@@ -6,7 +6,7 @@ use regex::Regex;
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
-use crate::lint::file_tree::{EntryKind, FileTree};
+use crate::lint::file_tree::FileTree;
 use crate::lint::rule::{BinaryPackageRule, Severity};
 use crate::lint::rules::lintian::init_scripts::systemd_unit;
 
@@ -16,8 +16,10 @@ declare_rule! {
     /// A standalone service unit has no `[Install]` key that enables it.
     ///
     /// Reported as an info hint with no Extra; the unit path is the Location.
-    /// The unit must be a regular file or hardlink at
-    /// `lib/systemd/system/<name>.service` (optionally under `usr/`), and not a
+    /// The unit is a path `lib/systemd/system/<name>.service` (optionally under
+    /// `usr/`) whose content is read through symlinks that stay in the tree, as
+    /// lintian's `is_open_ok` does (a masked unit, linked to `/dev/null`, is not
+    /// read). It is not a
     /// template (`@.service`). Units in other folders, such as
     /// `lib/systemd/user/`, are not checked: lintian only visits
     /// `/systemd/system/` service files. It is
@@ -69,10 +71,12 @@ fn missing_install_key(files: &FileTree) -> Vec<PathBuf> {
         if !UNIT_PATH.is_match(&name) || name.ends_with("@.service") {
             continue;
         }
-        if !matches!(entry.kind(), EntryKind::RegularFile | EntryKind::Hardlink) {
+        // lintian reads the unit through its symlinks, as `is_open_ok` does
+        // (`gdm3.service` links to `gdm.service`); a masked unit opens nowhere.
+        let Some(target) = files.open_target(entry) else {
             continue;
-        }
-        let Ok(bytes) = files.read(entry) else {
+        };
+        let Ok(bytes) = files.read(target) else {
             continue;
         };
         let Ok(text) = String::from_utf8(bytes) else {
@@ -182,6 +186,17 @@ mod tests {
                 "[Service]\nExecStart=/bin/true\n",
             ),
             unit("lib/systemd/system/foo.service", "[Unit]\nDescription=x\n"),
+            // A symlink to a unit is read as that unit (gdm3.service -> gdm.service).
+            BinaryPackageCase::from(vec![
+                (
+                    "usr/lib/systemd/system/foo.service",
+                    TestFile::new("[Service]\nExecStart=/bin/true\n"),
+                ),
+                (
+                    "usr/lib/systemd/system/bar.service",
+                    TestFile::symlink("foo.service"),
+                ),
+            ]),
             // An empty assignment clears a WantedBy line before it.
             unit(
                 "usr/lib/systemd/system/foo.service",

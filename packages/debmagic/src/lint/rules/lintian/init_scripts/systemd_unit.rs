@@ -21,14 +21,18 @@ static SECTION: LazyLock<Regex> =
 static ASSIGNMENT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(.*?)(\s*)=\s*(.*)$").expect("valid regex"));
 
+/// The text of each `*.service` unit under `/systemd/system/`. lintian's
+/// `check_systemd_service_file` gates every unit on `is_open_ok`, which follows
+/// a symlink that stays in the tree; a unit that opens nowhere (a `/dev/null`
+/// mask) is skipped.
 pub(in crate::lint::rules::lintian) fn service_texts(files: &FileTree) -> Vec<(PathBuf, String)> {
     files
         .query()
-        .kinds([EntryKind::RegularFile, EntryKind::Hardlink])
         .path(&SERVICE)
         .into_iter()
         .filter_map(|entry| {
-            let text = read_text(files, entry)?;
+            let target = files.open_target(entry)?;
+            let text = read_text(files, target)?;
             Some((entry.path().to_path_buf(), text))
         })
         .collect()

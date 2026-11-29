@@ -1,6 +1,7 @@
 ---
 source: packages/debmagic/src/lint/tester.rs
 ---
+W: apache2 (binary): apache2-reverse-dependency-calls-invoke-rc.d (LN0848) [postinst:2]
 W: example (binary): apache2-reverse-dependency-calls-invoke-rc.d (LN0848) [postinst:3]
 W: example (binary): apache2-reverse-dependency-calls-invoke-rc.d (LN0848) [postrm:3]
 W: example (binary): apache2-reverse-dependency-calls-invoke-rc.d (LN0848) [prerm:2]

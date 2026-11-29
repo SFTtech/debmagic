@@ -146,13 +146,17 @@ impl BinaryPackageReader {
     /// the tarball is missing or cannot be read: its failure is reported by the
     /// Files trees, not here.
     pub(crate) fn unpack_messages(&self, tarball: Tarball) -> Vec<String> {
-        let index = match tarball {
-            Tarball::Data => self.data_index(),
-            Tarball::Control => self.control_index(),
-        };
-        index
-            .map(|index| index.unpack_messages.clone())
-            .unwrap_or_default()
+        match tarball {
+            Tarball::Data => self.data_index().map(|index| {
+                let mut messages = index.unpack_messages.clone();
+                messages.extend(malformed_archive_messages(index));
+                messages
+            }),
+            Tarball::Control => self
+                .control_index()
+                .map(|index| index.unpack_messages.clone()),
+        }
+        .unwrap_or_default()
     }
 
     pub(crate) fn data_file_tree(&self) -> anyhow::Result<super::file_tree::FileTree> {
@@ -177,6 +181,26 @@ impl BinaryPackageReader {
         };
         init_index(&self.data_index, name, bytes, self.path.as_path())
     }
+}
+
+/// lintian's `Index::Ar` on the installed files: `ar failed for <path>` for
+/// each static library (`*.a`, not empty) that `ar t` rejects, in path order.
+fn malformed_archive_messages(index: &TarballIndex) -> Vec<String> {
+    let mut paths: Vec<&PathBuf> = index
+        .files
+        .iter()
+        .filter(|(path, file)| {
+            path.to_str().is_some_and(|name| name.ends_with(".a"))
+                && !file.bytes.is_empty()
+                && debmagic_common::debian::binary::ar_is_malformed(&file.bytes)
+        })
+        .map(|(path, _)| path)
+        .collect();
+    paths.sort();
+    paths
+        .into_iter()
+        .map(|path| format!("ar failed for {}", path.display()))
+        .collect()
 }
 
 fn file_tree(index: &TarballIndex) -> super::file_tree::FileTree {

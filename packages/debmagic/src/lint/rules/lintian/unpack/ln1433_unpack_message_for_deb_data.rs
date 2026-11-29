@@ -91,4 +91,28 @@ mod tests {
         UnpackMessageForDebData.run(&mut ctx);
         assert!(ctx.finish().expect("no runtime error").is_empty());
     }
+
+    /// An ar archive with one member; `terminator` is the header's last two
+    /// bytes, which GNU `ar t` requires to be a backquote and a newline.
+    fn static_library(terminator: &[u8; 2]) -> Vec<u8> {
+        let mut bytes = b"!<arch>\n".to_vec();
+        bytes.extend(
+            format!("{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}", "a.o/", 0, 0, 0, 644, 4).into_bytes(),
+        );
+        bytes.extend_from_slice(terminator);
+        bytes.extend_from_slice(b"abcd");
+        bytes
+    }
+
+    #[test]
+    fn static_library_that_ar_rejects_is_reported() {
+        let found = messages(
+            "pkg_1.0_all.deb",
+            &[
+                ("usr/lib/libbad.a", &static_library(b"  ")),
+                ("usr/lib/libok.a", &static_library(b"`\n")),
+            ],
+        );
+        assert_eq!(found, ["ar failed for usr/lib/libbad.a"]);
+    }
 }

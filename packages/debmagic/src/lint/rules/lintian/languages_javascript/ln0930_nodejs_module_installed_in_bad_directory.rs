@@ -6,7 +6,7 @@ use regex::Regex;
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;
 use crate::lint::diagnostic::{Diagnostic, Location};
-use crate::lint::file_tree::{Entry, EntryKind, FileTree};
+use crate::lint::file_tree::{Entry, FileTree};
 use crate::lint::rule::BinaryPackageRule;
 
 pub struct NodejsModuleInstalledInBadDirectory;
@@ -21,8 +21,9 @@ declare_rule! {
     /// component after the root, or `@scope/name` for a scoped module. When the
     /// file's JSON `name` is a non-empty string different from that directory,
     /// the Rule reports with extra `<name> <directory>` and the path as the
-    /// Location. Only regular files and hardlinks are read: a symlinked
-    /// `package.json` is not followed, and an unparsable file or one with no
+    /// Location. The file is read as lintian opens it: a symlink to a regular
+    /// file or hardlink inside the tree is followed (`lodash-es` links to
+    /// `lodash`), and one that leaves the tree is not. An unparsable file or one with no
     /// `name` is skipped. Packages named `*-dbg` are skipped. Udebs are checked
     /// too. Other nodejs Tags are not part of this Rule.
     NodejsModuleInstalledInBadDirectory,
@@ -64,12 +65,13 @@ fn bad_directories(files: &FileTree) -> Vec<(PathBuf, String, String)> {
     files
         .entries()
         .iter()
-        .filter(|entry| matches!(entry.kind(), EntryKind::RegularFile | EntryKind::Hardlink))
         .filter_map(|entry| {
             let path = entry.path().to_str()?;
             let captures = TOP_PACKAGE_JSON.captures(path)?;
             let directory = captures.get(1)?.as_str().to_string();
-            let name = module_name(files, entry)?;
+            // lintian's `is_open_ok`: what the path opens as, a symlink included.
+            let target = files.open_target(entry)?;
+            let name = module_name(files, target)?;
             (name != directory).then(|| (entry.path().to_path_buf(), name, directory))
         })
         .collect()
@@ -133,7 +135,7 @@ mod tests {
                 r#"{"name": "bson"}"#,
             )
             .package("bson-dbg"),
-            // Udeb-free check of the non-regular case: a symlink is not read.
+            // A symlink that leaves the tree is not read.
             BinaryPackageCase::from(vec![(
                 "usr/share/nodejs/badname/package.json",
                 TestFile::symlink("/elsewhere"),
@@ -144,6 +146,17 @@ mod tests {
                 "usr/share/nodejs/badname/package.json",
                 r#"{"name": "bson"}"#,
             ),
+            // A symlink inside the tree is read as its target (lodash-es).
+            BinaryPackageCase::from(vec![
+                (
+                    "usr/share/nodejs/lodash-es/package.json",
+                    TestFile::symlink("../lodash/package.json"),
+                ),
+                (
+                    "usr/share/nodejs/lodash/package.json",
+                    TestFile::new(r#"{"name": "lodash"}"#),
+                ),
+            ]),
             json("usr/lib/nodejs/badname/package.json", r#"{"name": "bson"}"#),
             json(
                 "usr/lib/x86_64-linux-gnu/nodejs/badname/package.json",

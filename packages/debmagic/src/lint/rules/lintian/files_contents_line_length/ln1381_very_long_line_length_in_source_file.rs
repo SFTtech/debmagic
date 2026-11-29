@@ -23,9 +23,12 @@ declare_rule! {
     /// `content_type::text_kind`). Skipped: names ending in a
     /// binary or compressed extension (`files/binary-file-extensions`,
     /// `files/compressed-file-extensions`, or `xml`, `sgml`, `svg`, `json`,
-    /// `jsonl`), `LICENSES/**.txt`, and, for names containing `sql`, lines
-    /// starting `INSERT ` or `SELECT `. The length of a line is its character
-    /// count with the newline, or its byte count when it is not UTF-8. The
+    /// `jsonl`), `LICENSES/**.txt`, a file whose `file(1)` description says
+    /// `image`, `bitmap` or `JSON` (including a unified diff whose quoted
+    /// `Subject:` does, such as a patch titled `Remove image ...`), and, for
+    /// names containing `sql`, lines starting `INSERT ` or `SELECT `. The
+    /// length of a line is its character count with the newline, or its byte
+    /// count when it is not UTF-8. The
     /// first longest line is the Location; Extra is `<length> > 512`. The
     /// autotools screen masks the hint for generated `configure`,
     /// `Makefile.in` and `m4/` files beside their sources (lintian's
@@ -148,12 +151,52 @@ fn line_length(line: &[u8]) -> usize {
 
 /// `file(1)` describes it as `(ASCII|Unicode) text` (see
 /// [`content_type::is_text`]), and not as an image: lintian skips a description
-/// that says `image`, such as `Netpbm image data, ... ASCII text` or `xbm
-/// image (16x16), ASCII text`. A unified diff is described as `unified diff
-/// output text, 1st line ...`, and then the charset, so lintian's regex still
-/// matches it: such a patch is checked like any text.
+/// that says `image`, `bitmap` or `JSON`, such as `Netpbm image data, ... ASCII
+/// text` or `xbm image (16x16), ASCII text`. The test reads the whole
+/// description, so it also sees the lines `file(1)` quotes for a unified diff
+/// (see [`diff_quotes_name_image`]).
 fn is_text(bytes: &[u8]) -> bool {
-    content_type::is_text(bytes) && !content_type::is_ascii_image(bytes)
+    content_type::is_text(bytes)
+        && !content_type::is_ascii_image(bytes)
+        && !diff_quotes_name_image(bytes)
+}
+
+/// The words of lintian's `m{image|bitmap|JSON}` test on a file type. It is
+/// case-sensitive and matches anywhere in the description.
+const IMAGE_WORDS: [&[u8]; 3] = [b"image", b"bitmap", b"JSON"];
+
+/// The bytes of a string that `file(1)` 5.47 quotes: its 128-byte buffer less
+/// the NUL that ends it.
+const QUOTED_STRING_BYTES: usize = 127;
+
+/// Whether `file(1)` 5.47 describes a unified diff with a quoted line that
+/// holds one of [`IMAGE_WORDS`], so that lintian skips the patch as an image.
+/// A patch whose first lines are mail headers, such as a Debian patch whose
+/// `Subject:` says `Remove image ...`, is the case.
+///
+/// The magic (`diff`, `1st line "%s"`, `2nd line` and `3rd line` with `&1`)
+/// reads three strings. Each is cut at a carriage return or line feed, or
+/// after [`QUOTED_STRING_BYTES`], and the next one starts one byte past where
+/// the last one ended. So a quote cut by the length misses the byte it ended
+/// on, and the next quote starts after it.
+fn diff_quotes_name_image(bytes: &[u8]) -> bool {
+    if content_type::unified_diff_quoted_lines(bytes).is_none() {
+        return false;
+    }
+    let mut offset = 0;
+    (0..3).any(|_| {
+        let rest = bytes.get(offset..).unwrap_or_default();
+        let field = &rest[..rest.len().min(QUOTED_STRING_BYTES)];
+        let end = field
+            .iter()
+            .position(|&byte| byte == b'\r' || byte == b'\n')
+            .unwrap_or(field.len());
+        offset += end + 1;
+        let quoted = &field[..end];
+        IMAGE_WORDS
+            .iter()
+            .any(|word| quoted.windows(word.len()).any(|window| window == *word))
+    })
 }
 
 #[cfg(test)]
@@ -272,6 +315,46 @@ mod tests {
         SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
     }
 
+    /// `file(1)` quotes the first three lines of a unified diff that does not
+    /// begin with `--- `: `unified diff output text, 1st line "...", ...`. The
+    /// words lintian's `image|bitmap|JSON` test finds in those quotes skip the
+    /// patch, as in Debian patches titled `Remove image ...`. A quote is cut at
+    /// a line end or after 127 bytes, and the next one starts a byte past where
+    /// the last one ended, so a word past byte 127 is not quoted. Probed against
+    /// `file -b` 5.47.
+    #[test]
+    fn diff_quotes_naming_an_image_skip_the_patch() {
+        let long = "x".repeat(600);
+        let patch = |head: &str| {
+            with_control(vec![file(
+                "debian/patches/fix.patch",
+                format!("{head}--- a/x.txt\n+++ b/x.txt\n@@ -1 +1 @@\n-a\n+{long}\n"),
+            )])
+        };
+        let subject = |text: &str| format!("From: A <a@b>\nDate: x\nSubject: {text}\n\n");
+        let pass = vec![
+            patch(&subject("Remove image")),
+            patch("From: A <a@b>\nSubject: Remove bitmap\nDate: x\n\n"),
+            patch("From: JSON <a@b>\nDate: x\nSubject: y\n\n"),
+            // The word ends at byte 127 of the quoted line.
+            patch(&subject(&format!("{} image", "y".repeat(112)))),
+        ];
+        let fail = vec![
+            // lintian's test is case-sensitive.
+            patch(&subject("Remove Image")),
+            // Only three lines are quoted.
+            patch("From: A <a@b>\nDate: x\nSubject: plain\nSubject: image\n\n"),
+            // The first quote ends at byte 127; the second starts at byte 128.
+            patch(&format!(
+                "From: {} image\nDate: x\nSubject: y\n\n",
+                "y".repeat(118)
+            )),
+            // The word starts past byte 127 of the quoted line.
+            patch(&subject(&format!("{} image", "y".repeat(120)))),
+        ];
+        SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
+    }
+
     fn raw(path: &'static str, bytes: Vec<u8>) -> (&'static str, TestFile) {
         (path, TestFile::from_bytes(bytes))
     }
@@ -320,17 +403,20 @@ mod tests {
 
     /// `file(1)` drops trailing NUL bytes before its text test, so a text
     /// followed by NULs is still ASCII text and lintian checks it. A NUL before
-    /// the end makes the file `data`.
+    /// the end makes the file `data`. When the drop leaves an odd count from an
+    /// even length, `file(1)` keeps one NUL (ascmagic's UTF-16 guard), so the
+    /// file is `data` too: `{long}\n\0\0\0` is 604 bytes, and `{long}\n\0\0` is
+    /// 603, which is ASCII text (probed against `file -b` 5.47).
     #[test]
     fn trailing_nul_bytes_are_not_part_of_the_text() {
         let long = "x".repeat(600);
-        let pass = vec![with_control(vec![file(
-            "doc/notes",
-            format!("a\0{long}\n"),
-        )])];
+        let pass = vec![
+            with_control(vec![file("doc/notes", format!("a\0{long}\n"))]),
+            with_control(vec![file("doc/notes", format!("{long}\n\0\0\0"))]),
+        ];
         let fail = vec![with_control(vec![file(
             "doc/notes",
-            format!("{long}\n\0\0\0"),
+            format!("{long}\n\0\0"),
         )])];
         SourceTreeTester::new(VeryLongLineLengthInSourceFile, pass, fail).test();
     }
@@ -510,8 +596,9 @@ mod tests {
     }
 
     /// `file(1)` 5.47 names some source and config files by a magic that is not
-    /// text, so lintian skips them: a Perl script (`#!` with `/perl` followed by
-    /// white space, on a line that ends with a newline), a sendmail m4 file
+    /// text, so lintian skips them: a Perl script (a `#!` line with `/bin/perl`
+    /// followed by white space, on a line that ends with a newline, which may
+    /// be a later line of a file that starts `#!`), a sendmail m4 file
     /// (`divert(-1)`), a TeX file (`%!TEX`), a PEM certificate, and an INI file
     /// with a `;` comment and a second section. The neighbours are text.
     #[test]
@@ -519,6 +606,7 @@ mod tests {
         let long = "x".repeat(600);
         let pass: Vec<_> = [
             format!("#!/usr/bin/perl\n{long}\n"),
+            format!("#!/bin/sh\n#!/usr/bin/perl\n{long}\n"),
             format!("#!/usr/bin/env perl -w\n{long}\n"),
             format!("divert(-1)\n{long}\n"),
             format!("%!TEX root = x.tex\n{long}\n"),
@@ -531,6 +619,10 @@ mod tests {
         .collect();
         let fail: Vec<_> = [
             format!("#!/usr/bin/perl{long}\n"),
+            format!("#!/bin/sh\n#!/usr/bin/perl{long}\n"),
+            // `/opt/perl` and `/bin/env perl` are `a ... script, ASCII text`.
+            format!("#!/opt/perl\n{long}\n"),
+            format!("#!/bin/env perl\n{long}\n"),
             format!("#!/usr/bin/python3\n{long}\n"),
             format!("divert(0)\n{long}\n"),
             format!("% comment\n{long}\n"),

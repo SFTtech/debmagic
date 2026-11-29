@@ -3,7 +3,6 @@ use std::path::Path;
 use anyhow::Context;
 use deb822_lossless::Paragraph;
 use debian_control::lossless::changes::Changes;
-use debian_control::pgp;
 use debmagic_common::debian::deb822;
 use sha2::Digest;
 
@@ -64,7 +63,7 @@ pub(crate) fn read_control(path: &Path) -> anyhow::Result<Paragraph> {
 /// [`write_control`] turns the marks back into `#`. The Debian package builds
 /// against the packaged crate, which is 0.5.20 in testing.
 pub(crate) fn parse_control(content: &str) -> anyhow::Result<Paragraph> {
-    let content = strip_armor(content)?;
+    let content = deb822::strip_signature(content).context("failed to strip the signature")?;
     let deb822 = match content.parse::<deb822_lossless::Deb822>() {
         Ok(deb822) => deb822,
         Err(error) => match deb822::with_indented_hashes_marked(&content) {
@@ -82,20 +81,10 @@ pub(crate) fn parse_control(content: &str) -> anyhow::Result<Paragraph> {
 pub(crate) fn read_changes(path: &Path) -> anyhow::Result<Changes> {
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
-    let content =
-        strip_armor(&content).with_context(|| format!("failed to parse {}", path.display()))?;
+    let content = deb822::strip_signature(&content)
+        .context("failed to strip the signature")
+        .with_context(|| format!("failed to parse {}", path.display()))?;
     Changes::read(content.as_bytes()).with_context(|| format!("failed to parse {}", path.display()))
-}
-
-/// The content with the PGP clearsign armor removed when present.
-fn strip_armor(content: &str) -> anyhow::Result<std::borrow::Cow<'_, str>> {
-    if content.starts_with("-----BEGIN PGP SIGNED MESSAGE-----") {
-        let (payload, _) =
-            pgp::strip_pgp_signature(content).context("failed to strip the signature")?;
-        Ok(payload.into())
-    } else {
-        Ok(content.into())
-    }
 }
 
 pub(crate) fn write_control(paragraph: &Paragraph, path: &Path) -> anyhow::Result<()> {

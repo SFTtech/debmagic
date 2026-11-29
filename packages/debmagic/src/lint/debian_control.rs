@@ -117,7 +117,7 @@ impl ControlParagraph {
     /// the error. Not readable, not valid, or without a paragraph is an `Err`.
     pub(crate) fn parse_first_signed(text: &str, what: &str) -> anyhow::Result<Self> {
         use anyhow::Context as _;
-        let (payload, _) = debian_control::pgp::strip_pgp_signature(text)
+        let payload = deb822::strip_signature(text)
             .with_context(|| format!("{what} is not readable Deb822"))?;
         let paragraphs = deb822::parse(&payload)
             .into_result()

@@ -165,6 +165,22 @@ mod tests {
                     TestFile::from_bytes(b"\x7fELF\x02\x01\x01 corrupt headers".to_vec()),
                 ),
             ],
+            // An invalid class or byte order keeps the magic: `ELF invalid class`,
+            // `ELF 32-bit invalid byte order`. Lintian reads the `ELF` word.
+            vec![
+                ("debian/control", TestFile::from(CONTROL)),
+                (
+                    "tests/invalid-elf/bad-class",
+                    TestFile::from_bytes(b"\x7fELF\x01\x00\x01 bad class".to_vec()),
+                ),
+            ],
+            vec![
+                ("debian/control", TestFile::from(CONTROL)),
+                (
+                    "tests/invalid-elf/bad-order",
+                    TestFile::from_bytes(b"\x7fELF\x01\x01\x09 bad order".to_vec()),
+                ),
+            ],
             // The libtool patch: `file(1)` quotes its comment, which says ELF.
             vec![
                 ("debian/control", TestFile::from(CONTROL)),

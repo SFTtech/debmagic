@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use anyhow::Context;
+use deb822_lossless::Deb822;
 use deb822_lossless::Paragraph;
 use debian_control::lossless::changes::Changes;
 use debmagic_common::debian::deb822;
@@ -35,14 +36,44 @@ pub(crate) fn parse_control(content: &str) -> anyhow::Result<Paragraph> {
 }
 
 /// Read a `.changes` file, losslessly, with PGP armor stripped first —
-/// signed `.changes` files are the norm, not the exception.
+/// signed `.changes` files are the norm, not the exception. The paragraph is
+/// read the way [`parse_control`] reads it, so an indented `#` line in the
+/// changelog does not fail under `deb822-lossless` before 0.5.21.
+///
+/// A `Changes` read through the retry keeps the markers of
+/// [`deb822::parse_tree`] in its text. Nothing writes a `Changes` back; the
+/// files that are rewritten go through [`write_control`].
 pub(crate) fn read_changes(path: &Path) -> anyhow::Result<Changes> {
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
     let content = deb822::strip_signature(&content)
         .context("failed to strip the signature")
         .with_context(|| format!("failed to parse {}", path.display()))?;
-    Changes::read(content.as_bytes()).with_context(|| format!("failed to parse {}", path.display()))
+    changes_from_text(&content, Deb822::parse)
+        .with_context(|| format!("failed to parse {}", path.display()))
+}
+
+/// The `.changes` paragraph of stripped `content`, read through
+/// [`deb822::parse_tree_with`] with `first` as its plain parse.
+fn changes_from_text(
+    content: &str,
+    first: impl FnOnce(&str) -> deb822_lossless::Parse<Deb822>,
+) -> anyhow::Result<Changes> {
+    let tree = match deb822::parse_tree_with(content, first) {
+        Ok(tree) => tree,
+        // The strict reader's own error, so the message is the one it gave
+        // before the retry.
+        Err(error) => {
+            return Err(match Changes::read(content.as_bytes()) {
+                Err(strict) => strict.into(),
+                Ok(_) => error.into(),
+            });
+        }
+    };
+    // The text of the tree has no `#` line that the lexer rejects, so it reads
+    // as a `Changes`; the tree's paragraphs are the ones `Changes::read` checks
+    // for a single paragraph.
+    Ok(Changes::read(tree.to_string().as_bytes())?)
 }
 
 pub(crate) fn write_control(paragraph: &Paragraph, path: &Path) -> anyhow::Result<()> {
@@ -71,6 +102,23 @@ mod tests {
             deb822::restore_indented_hashes(&paragraph.to_string()),
             text
         );
+    }
+
+    /// A plain parse that fails whatever the text, so the retry runs on any
+    /// `deb822-lossless` version.
+    fn failing_first(_: &str) -> deb822_lossless::Parse<Deb822> {
+        Deb822::parse("Source: x\n  # ok\nnot a field\n")
+    }
+
+    #[test]
+    fn forced_first_failure_reads_changes_through_the_retry() {
+        let text = "Source: example\nChanges:\n example (1.0-1) unstable; urgency=medium\n .\n   # not a comment\nFiles:\n 0123 1 misc optional example_1.0.dsc\n";
+        let changes = changes_from_text(text, failing_first).expect("retried read");
+        assert_eq!(changes.source().as_deref(), Some("example"));
+        assert_eq!(changes.files().map(|files| files.len()), Some(1));
+        let plain = changes_from_text(text, Deb822::parse).expect("plain read");
+        assert_eq!(changes.files(), plain.files());
+        assert!(changes_from_text("Source: x\n  # ok\nnot a field\n", failing_first).is_err());
     }
 
     #[test]

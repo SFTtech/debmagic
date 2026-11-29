@@ -19,7 +19,10 @@ use std::path::{Path, PathBuf};
 
 use goblin::container::{Container, Ctx};
 use goblin::elf::section_header::{
-    SHT_DYNAMIC, SHT_DYNSYM, SHT_GNU_VERDEF, SHT_GNU_VERNEED, SHT_STRTAB, SHT_SYMTAB,
+    SHF_INFO_LINK, SHN_ABS, SHN_COMMON, SHT_DYNAMIC, SHT_DYNSYM, SHT_FINI_ARRAY, SHT_GNU_HASH,
+    SHT_GNU_LIBLIST, SHT_GNU_VERDEF, SHT_GNU_VERNEED, SHT_GNU_VERSYM, SHT_GROUP, SHT_HASH,
+    SHT_INIT_ARRAY, SHT_LOOS, SHT_NOBITS, SHT_NOTE, SHT_NULL, SHT_PREINIT_ARRAY, SHT_PROGBITS,
+    SHT_REL, SHT_RELA, SHT_STRTAB, SHT_SYMTAB, SHT_SYMTAB_SHNDX,
 };
 use goblin::elf::sym::STB_LOCAL;
 use goblin::elf::{Dynamic, Elf, ProgramHeader, dynamic, header, program_header};
@@ -144,40 +147,102 @@ impl ElfFacts {
         let container = header.container().ok()?;
         let endian = header.endianness().ok()?;
         let ctx = Ctx::new(container, endian);
-
-        let program_headers = usize::try_from(header.e_phoff)
-            .ok()
-            .and_then(|offset| {
-                ProgramHeader::parse(bytes, offset, usize::from(header.e_phnum), ctx).ok()
-            })
-            .unwrap_or_default();
-
+        let little = endian.is_little();
+        let class = match container {
+            Container::Little => ElfClass::Elf32,
+            Container::Big => ElfClass::Elf64,
+        };
+        let file = FileCtx {
+            len: bytes.len() as u64,
+            elf32: class == ElfClass::Elf32,
+            e_type: header.e_type,
+            machine: header.e_machine,
+            osabi: header.e_ident[header::EI_OSABI],
+        };
         let whole = Elf::parse_with_opts(bytes, &ParseOptions::permissive()).ok();
-        let mut errors = Vec::new();
-        if let Some(message) = section_table_error(bytes, &header, container) {
-            errors.push(format!("In ELF header: {message}"));
-            errors.push("In ELF header: Section headers are not available!".to_string());
+        let mut messages = Messages::default();
+
+        // readelf first reads the one Section header at e_shoff (a probe that
+        // reports nothing). When e_shnum is 0 that header's size is the count,
+        // and when e_phnum is PN_XNUM its info is the count of program headers.
+        let probe = read_first_section_header(bytes, &header, class, little);
+        let shnum = match probe {
+            Some(first) if header.e_shnum == 0 => first.size as u32,
+            _ => u32::from(header.e_shnum),
+        };
+        let phnum = match probe {
+            Some(first) if header.e_phnum == PN_XNUM && first.info != 0 => first.info,
+            _ => u32::from(header.e_phnum),
+        };
+
+        // process_section_headers: the table, its own checks, then the
+        // Section headers' sanity checks, which only run on a table that reads.
+        let section_table = if shnum == 0 {
+            if header.e_shoff != 0 {
+                messages.warning(
+                    ELF_HEADER,
+                    "possibly corrupt ELF file header - it has a non-zero section header offset, but no section headers",
+                );
+            }
+            None
+        } else {
+            read_section_table(bytes, &header, shnum, class, little, &file, &mut messages)
+        };
+        // process_section_groups, run for `readelf -g`, needs the table.
+        if shnum != 0 && section_table.is_none() {
+            messages.error(ELF_HEADER, "Section headers are not available!");
         }
-        if let Some(message) = program_table_error(bytes, &header) {
-            errors.push(format!("In ELF header: {message}"));
+        let section_paragraph = if section_table.is_some() {
+            SECTION_HEADERS
+        } else {
+            ELF_HEADER
+        };
+        if let Some((orig, _)) = &section_table {
+            section_header_warnings(orig, shnum, &file, &mut messages);
         }
+
+        let program_headers = read_program_headers(
+            bytes,
+            &header,
+            phnum,
+            class,
+            ctx,
+            &file,
+            section_paragraph,
+            &mut messages,
+        )
+        .unwrap_or_default();
+
         if program_headers
             .iter()
             .any(|program_header| interpreter_is_unreadable(bytes, program_header))
         {
-            errors.push("In program headers: Unable to find program interpreter name".to_string());
+            messages.error(PROGRAM_HEADERS, "Unable to find program interpreter name");
         }
         if program_headers
             .iter()
             .any(|program_header| dynamic_runs_past_file(bytes, program_header))
         {
-            errors.push(
-                "In program headers: the dynamic segment offset + size exceeds the size of the file"
-                    .to_string(),
+            messages.error(
+                PROGRAM_HEADERS,
+                "the dynamic segment offset + size exceeds the size of the file",
             );
         }
 
         let (section_names, section_sizes) = sections(whole.as_ref());
+        let valid_sections = section_table.as_ref().map(|(_, valid)| valid.as_slice());
+        let dynamic_size = dynamic_section_size(
+            &file,
+            &program_headers,
+            valid_sections.map(|valid| (valid, section_names.as_slice())),
+        );
+        // `readelf` finds no dynamic section when its size is at most one byte
+        // (`dynamic_size <= 1`); the Program header of `PT_DYNAMIC` must be
+        // printed for lintian to name it.
+        let has_dynamic_header = program_headers
+            .iter()
+            .any(|program_header| program_header.p_type == program_header::PT_DYNAMIC);
+
         let mut facts = Self {
             object_type: ElfObjectType::Other,
             interpreter: program_headers
@@ -196,13 +261,7 @@ impl ElfFacts {
                 .map(|stack| stack.p_flags),
             textrel: false,
             bind_now: false,
-            // readelf finds no dynamic section when the segment is empty, or when
-            // it runs past the end of the file (it then reports the error above).
-            bad_dynamic_table: program_headers.iter().any(|program_header| {
-                program_header.p_type == program_header::PT_DYNAMIC
-                    && (program_header.p_filesz == 0
-                        || dynamic_runs_past_file(bytes, program_header))
-            }),
+            bad_dynamic_table: has_dynamic_header && dynamic_size <= 1,
             symbols: dynamic_symbols(whole.as_ref()),
             needed: Vec::new(),
             soname: Vec::new(),
@@ -213,22 +272,26 @@ impl ElfFacts {
                 Container::Little => ElfClass::Elf32,
                 Container::Big => ElfClass::Elf64,
             },
-            endianness: if endian.is_little() {
+            endianness: if little {
                 ElfEndianness::Little
             } else {
                 ElfEndianness::Big
             },
             section_names,
             section_sizes,
-            errors,
-            warnings: link_warnings(whole.as_ref())
-                .into_iter()
-                .chain(symbol_table_warnings(whole.as_ref()))
-                .collect(),
+            errors: Vec::new(),
+            warnings: Vec::new(),
         };
 
         let mut is_pie = false;
-        if let Ok(Some(dynamic)) = Dynamic::parse(bytes, &program_headers, ctx) {
+        let mut versym_address = 0;
+        // `readelf` shows no dynamic entries for a dynamic section it cannot
+        // find (`dynamic_size <= 1`).
+        let dynamic = match Dynamic::parse(bytes, &program_headers, ctx) {
+            Ok(Some(dynamic)) if dynamic_size > 1 => Some(dynamic),
+            _ => None,
+        };
+        if let Some(dynamic) = dynamic {
             is_pie = dynamic.info.flags_1 & dynamic::DF_1_PIE != 0;
             // `readelf` prints any of these as `NOW`, which lintian reads as
             // a `FLAGS_1` flag.
@@ -248,6 +311,11 @@ impl ElfFacts {
                     }
                     dynamic::DT_BIND_NOW => {
                         facts.bind_now = true;
+                        continue;
+                    }
+                    // `readelf` keeps the last `DT_VERSYM` (`version_info`).
+                    dynamic::DT_VERSYM => {
+                        versym_address = entry.d_val;
                         continue;
                     }
                     _ => {}
@@ -271,6 +339,20 @@ impl ElfFacts {
             }
         }
 
+        if let Some(valid) = valid_sections {
+            version_symbol_warnings(
+                valid,
+                shnum,
+                &file,
+                &program_headers,
+                versym_address,
+                &mut messages,
+            );
+        }
+        if section_table.is_some() {
+            symbol_table_warnings(whole.as_ref(), &file, &mut messages);
+        }
+
         facts.pie = is_pie;
         facts.object_type = match header.e_type {
             header::ET_EXEC => ElfObjectType::Executable,
@@ -279,6 +361,8 @@ impl ElfFacts {
             header::ET_REL => ElfObjectType::Relocatable,
             _ => ElfObjectType::Other,
         };
+        facts.errors = messages.errors;
+        facts.warnings = messages.warnings;
         Some(facts)
     }
 
@@ -332,9 +416,11 @@ impl ElfFacts {
     }
 
     /// There is a `PT_DYNAMIC` program header, but no dynamic section in the
-    /// file (`p_filesz` is zero, as when the debugging data of a binary was
-    /// split off with `objcopy --only-keep-debug`): `readelf` says "There is
-    /// no dynamic section in this file" and lintian's `BAD-DYNAMIC-TABLE`.
+    /// file: its `p_filesz` is zero (as when the debugging data of a binary was
+    /// split off with `objcopy --only-keep-debug`), or the file's `.dynamic`
+    /// section is empty or NOBITS, and the segment has no contents of its
+    /// own. `readelf` then says "There is no dynamic section in this file",
+    /// and lintian reports `BAD-DYNAMIC-TABLE`.
     pub fn has_bad_dynamic_table(&self) -> bool {
         self.bad_dynamic_table
     }
@@ -419,8 +505,10 @@ impl ElfFacts {
     /// The error lines lintian's ELF parser keeps from `readelf` (its
     /// `ERRORS`), each prefixed with the `readelf` paragraph it came from
     /// (`In ELF header: `, `In program headers: `), in the order `readelf`
-    /// prints them. Only the conditions this module can see are reported:
-    /// a Section header table that runs past the end of the file, and a
+    /// prints them, each line once. Modelled: the Section header table that
+    /// cannot be read (and so "Section headers are not available!"), the
+    /// Program header table that cannot be read or is too big for the file,
+    /// the `e_shentsize` and `e_phentsize` values that are too small, and a
     /// `PT_INTERP` segment that is empty or not in the file.
     pub fn errors(&self) -> &[String] {
         &self.errors
@@ -428,56 +516,659 @@ impl ElfFacts {
 
     /// The warning lines lintian's ELF parser keeps from `readelf` (its
     /// `WARNINGS`), each prefixed with the `readelf` paragraph it came from
-    /// (`In section headers: `), in the order `readelf` prints them. Only the
-    /// `Link field` warning ([`link_warnings`]) and the `.dynsym` LOCAL symbol
-    /// index warning (`In symbol table: `) are modelled; other `readelf`
-    /// warnings are not.
+    /// (`In ELF header: `, `In section headers: `, `In symbol table: `, ...),
+    /// in the order `readelf` prints them, each line once. Modelled: the
+    /// checks `readelf` makes on the Section headers (`Link field`, `Info
+    /// field`, the size of a section, the `sh_link` of a 32-bit object), the
+    /// values it zeroes out of range (`validate_section_info`), the `e_shentsize`
+    /// and `e_phentsize` that are too large, the corrupt-header notes for an
+    /// offset with no headers, the `.dynsym` LOCAL symbols (`In symbol table: `,
+    /// except for MIPS and Solaris objects), and the version symbols that are
+    /// not in a `PT_LOAD` segment. The `Expected link to another section in
+    /// info field` line, which `readelf` leaves unterminated, is not modelled.
     pub fn warnings(&self) -> &[String] {
         &self.warnings
     }
 }
 
-/// The `readelf` message for a Section header table that runs past the end
-/// of the file, `None` when the table is absent or fits. The size is
-/// `e_shnum` times the size of one Section header of the class.
-fn section_table_error(
-    bytes: &[u8],
-    header: &header::Header,
-    container: Container,
-) -> Option<String> {
-    if header.e_shoff == 0 || header.e_shnum == 0 {
-        return None;
-    }
-    let entry_size: usize = match container {
-        Container::Little => 40,
-        Container::Big => 64,
-    };
-    let size = usize::from(header.e_shnum) * entry_size;
-    let fits = usize::try_from(header.e_shoff)
-        .ok()
-        .and_then(|offset| offset.checked_add(size))
-        .is_some_and(|end| end <= bytes.len());
-    (!fits).then(|| format!("Reading {size} bytes extends past end of file for section headers"))
+/// The paragraphs of `readelf`'s output that lintian files a message under,
+/// by the text `In <paragraph>: ` it prefixes.
+const ELF_HEADER: &str = "ELF header";
+const PROGRAM_HEADERS: &str = "program headers";
+const SECTION_HEADERS: &str = "section headers";
+const SYMBOL_TABLE: &str = "symbol table";
+const VERSION_SYMBOLS: &str = "version symbols";
+
+/// `e_phnum` value that stands for an extended count in the first Section
+/// header's `sh_info` (`PN_XNUM`).
+const PN_XNUM: u16 = 0xffff;
+
+const SHT_RELR: u32 = 19;
+const SHF_GNU_MBIND: u64 = 0x0100_0000;
+const ELFOSABI_OPENVMS: u8 = 13;
+
+// `e_machine` values readelf treats specially.
+const EM_SPARC: u16 = 2;
+const EM_386: u16 = 3;
+const EM_IAMCU: u16 = 6;
+const EM_MIPS: u16 = 8;
+const EM_OLD_SPARCV9: u16 = 11;
+const EM_SPARC32PLUS: u16 = 18;
+const EM_IA_64: u16 = 50;
+const EM_SPARCV9: u16 = 43;
+const EM_X86_64: u16 = 62;
+const EM_TI_C6000: u16 = 140;
+const EM_L1OM: u16 = 180;
+const EM_K1OM: u16 = 181;
+
+/// The messages of one ELF file, each under its paragraph, in the order
+/// `readelf` prints them. lintian keeps each distinct line once (`uniq`).
+#[derive(Debug, Default)]
+struct Messages {
+    errors: Vec<String>,
+    warnings: Vec<String>,
 }
 
-/// A `PT_INTERP` segment that `readelf` cannot name the interpreter of: its
-/// `p_filesz` is zero (a split-off debug file keeps the header with no
-/// contents), or its bytes are not in the file.
-/// The `readelf` message for a Program header table that runs past the end of
-/// the file, `None` when the table is absent or fits. The table is `e_phnum`
-/// entries of `e_phentsize` bytes at `e_phoff`.
-fn program_table_error(bytes: &[u8], header: &header::Header) -> Option<String> {
-    if header.e_phnum == 0 {
+impl Messages {
+    fn error(&mut self, paragraph: &str, text: impl std::fmt::Display) {
+        push_unique(&mut self.errors, format!("In {paragraph}: {text}"));
+    }
+
+    fn warning(&mut self, paragraph: &str, text: impl std::fmt::Display) {
+        push_unique(&mut self.warnings, format!("In {paragraph}: {text}"));
+    }
+}
+
+fn push_unique(list: &mut Vec<String>, line: String) {
+    if !list.contains(&line) {
+        list.push(line);
+    }
+}
+
+/// A Section header as `readelf` holds it (`Elf_Internal_Shdr`), with the
+/// fields its checks read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shdr {
+    sh_type: u32,
+    flags: u64,
+    offset: u64,
+    size: u64,
+    link: u32,
+    info: u32,
+    entsize: u64,
+}
+
+/// The file-wide values the Section header checks read.
+#[derive(Debug, Clone, Copy)]
+struct FileCtx {
+    len: u64,
+    elf32: bool,
+    e_type: u16,
+    machine: u16,
+    osabi: u8,
+}
+
+/// `sizeof(Elf32_Shdr)` or `sizeof(Elf64_Shdr)`: the size `e_shentsize` must
+/// be at least.
+fn shdr_size(class: ElfClass) -> u64 {
+    match class {
+        ElfClass::Elf32 => 40,
+        ElfClass::Elf64 => 64,
+    }
+}
+
+/// `sizeof(Elf32_Phdr)` or `sizeof(Elf64_Phdr)`.
+fn phdr_size(class: ElfClass) -> u64 {
+    match class {
+        ElfClass::Elf32 => 32,
+        ElfClass::Elf64 => 56,
+    }
+}
+
+/// The unsigned integer of `width` bytes at `at`, in the file's byte order.
+fn read_uint(bytes: &[u8], at: usize, width: usize, little: bool) -> u64 {
+    bytes[at..at + width]
+        .iter()
+        .enumerate()
+        .fold(0, |value, (index, &byte)| {
+            let shift = if little {
+                8 * index
+            } else {
+                8 * (width - 1 - index)
+            };
+            value | (u64::from(byte) << shift)
+        })
+}
+
+/// The Section header at `at`; the caller has checked it is in the file.
+fn read_shdr(bytes: &[u8], at: usize, class: ElfClass, little: bool) -> Shdr {
+    let word = |offset: usize| read_uint(bytes, at + offset, 4, little);
+    match class {
+        ElfClass::Elf32 => Shdr {
+            sh_type: word(4) as u32,
+            flags: word(8),
+            offset: word(16),
+            size: word(20),
+            link: word(24) as u32,
+            info: word(28) as u32,
+            entsize: word(36),
+        },
+        ElfClass::Elf64 => Shdr {
+            sh_type: word(4) as u32,
+            flags: read_uint(bytes, at + 8, 8, little),
+            offset: read_uint(bytes, at + 24, 8, little),
+            size: read_uint(bytes, at + 32, 8, little),
+            link: word(40) as u32,
+            info: word(44) as u32,
+            entsize: read_uint(bytes, at + 56, 8, little),
+        },
+    }
+}
+
+/// `readelf`'s probe of the first Section header (`get_section_headers` with
+/// `probe` set): silent, and it reads only that one header.
+fn read_first_section_header(
+    bytes: &[u8],
+    header: &header::Header,
+    class: ElfClass,
+    little: bool,
+) -> Option<Shdr> {
+    let entsize = u64::from(header.e_shentsize);
+    let offset = header.e_shoff;
+    if entsize == 0 || offset == 0 || entsize < shdr_size(class) {
         return None;
     }
-    let size = usize::from(header.e_phnum).checked_mul(usize::from(header.e_phentsize))?;
-    let end = usize::try_from(header.e_phoff).ok()?.checked_add(size)?;
-    (end > bytes.len()).then(|| {
-        format!(
-            "Too many program headers - {:#x} - the file is not that big",
-            header.e_phnum
-        )
-    })
+    let len = bytes.len() as u64;
+    if offset > len || entsize > len - offset {
+        return None;
+    }
+    Some(read_shdr(bytes, offset as usize, class, little))
+}
+
+/// `readelf`'s `get_section_headers` for the whole table: the headers as the
+/// file has them, and those after `validate_section`. `None` when the table
+/// cannot be read, with the reason in `messages`.
+fn read_section_table(
+    bytes: &[u8],
+    header: &header::Header,
+    shnum: u32,
+    class: ElfClass,
+    little: bool,
+    file: &FileCtx,
+    messages: &mut Messages,
+) -> Option<(Vec<Shdr>, Vec<Shdr>)> {
+    let entry = shdr_size(class);
+    let entsize = u64::from(header.e_shentsize);
+    if entsize == 0 || header.e_shoff == 0 {
+        return None;
+    }
+    if entsize < entry {
+        messages.error(
+            ELF_HEADER,
+            "The e_shentsize field in the ELF header is less than the size of an ELF section header",
+        );
+        return None;
+    }
+    if entsize > entry {
+        messages.warning(
+            ELF_HEADER,
+            "The e_shentsize field in the ELF header is larger than the size of an ELF section header",
+        );
+    }
+    let amount = entsize * u64::from(shnum);
+    let offset = header.e_shoff;
+    if offset > file.len || amount > file.len - offset {
+        messages.error(
+            ELF_HEADER,
+            format!("Reading {amount} bytes extends past end of file for section headers"),
+        );
+        return None;
+    }
+    // readelf reads the entries `sizeof` apart, within the `e_shentsize` ones
+    // it checked the size of.
+    let orig: Vec<Shdr> = (0..u64::from(shnum))
+        .map(|index| read_shdr(bytes, (offset + index * entry) as usize, class, little))
+        .collect();
+    let mut valid = orig.clone();
+    for (index, section) in valid.iter_mut().enumerate() {
+        validate_section(section, index, file, shnum, messages);
+    }
+    Some((orig, valid))
+}
+
+/// `readelf`'s `validate_section_info`, run on each header as it is read.
+/// It zeroes what is out of range, as readelf does, and reports it under the
+/// ELF header paragraph.
+fn validate_section(
+    section: &mut Shdr,
+    index: usize,
+    file: &FileCtx,
+    shnum: u32,
+    messages: &mut Messages,
+) {
+    if section.link >= shnum && !special_section_index(file, section.link) {
+        messages.warning(
+            ELF_HEADER,
+            format!(
+                "out of range sh_link ({}) for section {index}",
+                section.link
+            ),
+        );
+        section.link = 0;
+    }
+    if section.flags & u64::from(SHF_INFO_LINK) != 0 && section.info > shnum {
+        messages.warning(
+            ELF_HEADER,
+            format!(
+                "out of range sh_info ({}) for section {index}",
+                section.info
+            ),
+        );
+        section.info = 0;
+    }
+    if section.entsize > file.len {
+        messages.warning(
+            ELF_HEADER,
+            format!(
+                "out of range sh_entsize ({}) for section {index}",
+                section.entsize
+            ),
+        );
+        section.entsize = 0;
+    }
+    if section.sh_type != SHT_NOBITS {
+        if section.offset > file.len {
+            messages.warning(
+                ELF_HEADER,
+                format!(
+                    "out of range sh_offset ({}) for section {index}",
+                    section.offset
+                ),
+            );
+            section.offset = 0;
+            section.size = 0;
+        } else if section.size > file.len - section.offset {
+            messages.warning(
+                ELF_HEADER,
+                format!(
+                    "out of range sh_size ({}) for section {index}",
+                    section.size
+                ),
+            );
+            section.size = 0;
+        }
+    }
+}
+
+/// `readelf`'s `special_defined_section_index`: a `sh_link` value that names
+/// no section but is a valid special index for the object.
+fn special_section_index(file: &FileCtx, index: u32) -> bool {
+    if index == SHN_ABS || index == SHN_COMMON {
+        return true;
+    }
+    match file.machine {
+        EM_MIPS => index == 0xff03,
+        EM_TI_C6000 => index == 0xff00,
+        EM_X86_64 | EM_L1OM | EM_K1OM => index == 0xff02,
+        EM_IA_64 => {
+            (file.osabi == header::ELFOSABI_HPUX && index == 0xff00)
+                || (file.osabi == ELFOSABI_OPENVMS && index == 0xff20)
+        }
+        _ => false,
+    }
+}
+
+/// The checks `readelf`'s `process_section_headers` makes on each Section
+/// header, in table order, on the values the file has. A table that cannot
+/// be read has none. Under "section headers".
+fn section_header_warnings(orig: &[Shdr], shnum: u32, file: &FileCtx, messages: &mut Messages) {
+    for (index, section) in orig.iter().enumerate() {
+        if let Some(text) = link_check(orig, index, shnum, file) {
+            messages.warning(SECTION_HEADERS, text);
+        }
+        if let Some(text) = info_check(orig, index, shnum, file) {
+            messages.warning(SECTION_HEADERS, text);
+        }
+        if section.size > file.len
+            && section.sh_type != SHT_NOBITS
+            && section.sh_type != SHT_NULL
+            && section.sh_type < SHT_LOOS
+        {
+            messages.warning(
+                SECTION_HEADERS,
+                format!("Size of section {index} is larger than the entire file!"),
+            );
+        }
+        // readelf prints this with the row only in the ELF32 layout.
+        if file.elf32
+            && !special_section_index(file, section.link)
+            && section.link >= shnum
+            && !is_before_or_after(file, section.link)
+        {
+            messages.warning(
+                SECTION_HEADERS,
+                format!(
+                    "section {index}: sh_link value of {} is larger than the number of sections",
+                    section.link
+                ),
+            );
+        }
+    }
+}
+
+/// The `SHN_BEFORE` and `SHN_AFTER` link values readelf accepts on x86 and
+/// SPARC objects.
+fn is_before_or_after(file: &FileCtx, link: u32) -> bool {
+    let accepted = matches!(
+        file.machine,
+        EM_386
+            | EM_IAMCU
+            | EM_X86_64
+            | EM_L1OM
+            | EM_K1OM
+            | EM_OLD_SPARCV9
+            | EM_SPARC32PLUS
+            | EM_SPARCV9
+            | EM_SPARC
+    );
+    accepted && (link == 0xff00 || link == 0xff01)
+}
+
+/// `readelf`'s `Link field` check for the Section header at `index`.
+fn link_check(orig: &[Shdr], index: usize, shnum: u32, file: &FileCtx) -> Option<String> {
+    let section = orig[index];
+    let warn = |what: &str| {
+        Some(format!(
+            "[{index:>2}]: Link field ({}) should index a {what} section.",
+            section.link
+        ))
+    };
+    let symtab_link = |link: u32| {
+        link == 0
+            || link >= shnum
+            || !matches!(orig[link as usize].sh_type, SHT_SYMTAB | SHT_DYNSYM)
+    };
+    let string_link =
+        |link: u32| link == 0 || link >= shnum || orig[link as usize].sh_type != SHT_STRTAB;
+    match section.sh_type {
+        SHT_REL | SHT_RELR | SHT_RELA => {
+            if section.link == 0 && matches!(file.e_type, header::ET_EXEC | header::ET_DYN) {
+                None
+            } else if symtab_link(section.link) {
+                warn("symtab")
+            } else {
+                None
+            }
+        }
+        SHT_SYMTAB_SHNDX | SHT_GROUP | SHT_HASH | SHT_GNU_HASH | SHT_GNU_VERSYM => {
+            if symtab_link(section.link) {
+                warn("symtab")
+            } else {
+                None
+            }
+        }
+        SHT_DYNAMIC | SHT_SYMTAB | SHT_DYNSYM | SHT_GNU_VERNEED | SHT_GNU_VERDEF
+        | SHT_GNU_LIBLIST => {
+            if string_link(section.link) {
+                warn("string")
+            } else {
+                None
+            }
+        }
+        SHT_INIT_ARRAY | SHT_FINI_ARRAY | SHT_PREINIT_ARRAY => {
+            (section.sh_type < SHT_LOOS && section.link != 0).then(|| {
+                format!(
+                    "[{index:>2}]: Unexpected value ({}) in link field.",
+                    section.link
+                )
+            })
+        }
+        _ => None,
+    }
+}
+
+/// `readelf`'s `Info field` checks for the Section header at `index`.
+///
+/// The one check left out is `[%2u]: Expected link to another section in
+/// info field`, which readelf prints without a newline, so the row that
+/// follows it lands on the same line.
+fn info_check(orig: &[Shdr], index: usize, shnum: u32, file: &FileCtx) -> Option<String> {
+    let section = orig[index];
+    let unexpected = || {
+        Some(format!(
+            "[{index:>2}]: Unexpected value ({}) in info field.",
+            section.info
+        ))
+    };
+    match section.sh_type {
+        SHT_REL | SHT_RELA => {
+            if section.info == 0 && matches!(file.e_type, header::ET_EXEC | header::ET_DYN) {
+                return None;
+            }
+            // readelf accepts a section of these types, or any OS-specific one.
+            let target = (section.info != 0 && section.info < shnum)
+                .then(|| orig[section.info as usize].sh_type);
+            let indexes_relocatable = target.is_some_and(|sh_type| {
+                matches!(
+                    sh_type,
+                    SHT_PROGBITS
+                        | SHT_NOBITS
+                        | SHT_NOTE
+                        | SHT_INIT_ARRAY
+                        | SHT_FINI_ARRAY
+                        | SHT_PREINIT_ARRAY
+                ) || sh_type >= SHT_LOOS
+            });
+            (!indexes_relocatable).then(|| {
+                format!(
+                    "[{index:>2}]: Info field ({}) should index a relocatable section.",
+                    section.info
+                )
+            })
+        }
+        SHT_DYNAMIC | SHT_HASH | SHT_SYMTAB_SHNDX | SHT_INIT_ARRAY | SHT_FINI_ARRAY
+        | SHT_PREINIT_ARRAY => {
+            if section.info != 0 {
+                unexpected()
+            } else {
+                None
+            }
+        }
+        SHT_GROUP | SHT_SYMTAB | SHT_DYNSYM => None,
+        _ => {
+            if section.sh_type == SHT_NOBITS || section.flags & u64::from(SHF_INFO_LINK) != 0 {
+                None
+            } else if section.sh_type < SHT_LOOS
+                && section.flags & SHF_GNU_MBIND == 0
+                && section.info != 0
+            {
+                unexpected()
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// `readelf`'s `dynamic_size` after `locate_dynamic_section`: the size of the
+/// dynamic section, or 1 when there is none. The `PT_DYNAMIC` segment gives
+/// the place and size, unless the file's `.dynamic` section is empty or
+/// NOBITS (a split-off debug file's), and a place past the end of the file
+/// gives none.
+fn dynamic_section_size(
+    file: &FileCtx,
+    program_headers: &[ProgramHeader],
+    sections: Option<(&[Shdr], &[String])>,
+) -> u64 {
+    let Some(segment) = program_headers
+        .iter()
+        .find(|program_header| program_header.p_type == program_header::PT_DYNAMIC)
+    else {
+        return 1;
+    };
+    let mut address = segment.p_offset;
+    let mut size = segment.p_filesz;
+    if let Some((valid, names)) = sections
+        && let Some(index) = names.iter().position(|name| name == ".dynamic")
+        && let Some(section) = valid.get(index)
+    {
+        if section.size == 0 || section.sh_type == SHT_NOBITS {
+            address = 0;
+            size = 0;
+        } else {
+            address = section.offset;
+            size = section.size;
+        }
+    }
+    if address > file.len || size > file.len - address {
+        size = 0;
+    }
+    if size == 0 { 1 } else { size }
+}
+
+/// `readelf`'s `get_program_headers`: the Program headers of `phnum` entries,
+/// or `None` when they cannot be read, with the reason in `messages`. A
+/// `None` for no Program headers at all is silent.
+#[allow(clippy::too_many_arguments)]
+fn read_program_headers(
+    bytes: &[u8],
+    header: &header::Header,
+    phnum: u32,
+    class: ElfClass,
+    ctx: Ctx,
+    file: &FileCtx,
+    paragraph: &str,
+    messages: &mut Messages,
+) -> Option<Vec<ProgramHeader>> {
+    if phnum == 0 {
+        if header.e_phoff != 0 {
+            messages.warning(
+                paragraph,
+                "possibly corrupt ELF header - it has a non-zero program header offset, but no program headers",
+            );
+        }
+        return None;
+    }
+    let entry = phdr_size(class);
+    if u64::from(phnum) * entry >= file.len {
+        messages.error(
+            paragraph,
+            format!("Too many program headers - {phnum:#x} - the file is not that big"),
+        );
+        return None;
+    }
+    let entsize = u64::from(header.e_phentsize);
+    if entsize == 0 {
+        return None;
+    }
+    if entsize < entry {
+        messages.error(
+            paragraph,
+            "The e_phentsize field in the ELF header is less than the size of an ELF program header",
+        );
+        return None;
+    }
+    if entsize > entry {
+        messages.warning(
+            paragraph,
+            "The e_phentsize field in the ELF header is larger than the size of an ELF program header",
+        );
+    }
+    let amount = entsize * u64::from(phnum);
+    if header.e_phoff > file.len || amount > file.len - header.e_phoff {
+        messages.error(
+            paragraph,
+            format!("Reading {amount} bytes extends past end of file for program headers"),
+        );
+        return None;
+    }
+    ProgramHeader::parse(bytes, header.e_phoff as usize, phnum as usize, ctx).ok()
+}
+
+/// `readelf`'s `offset_from_vma` for the version symbols: the address
+/// `versym_address` must lie in a `PT_LOAD` segment, or readelf warns.
+fn version_symbol_warnings(
+    valid: &[Shdr],
+    shnum: u32,
+    file: &FileCtx,
+    program_headers: &[ProgramHeader],
+    versym_address: u64,
+    messages: &mut Messages,
+) {
+    for section in valid
+        .iter()
+        .filter(|section| section.sh_type == SHT_GNU_VERSYM)
+    {
+        if section.link >= shnum {
+            continue;
+        }
+        let link_section = valid[section.link as usize];
+        if link_section.link >= shnum {
+            continue;
+        }
+        // readelf needs the string table to read: a non-empty one in the file.
+        let string_table = valid[link_section.link as usize];
+        if string_table.size == 0
+            || string_table.offset > file.len
+            || string_table.size > file.len - string_table.offset
+        {
+            continue;
+        }
+        if program_headers.is_empty() {
+            messages.warning(
+                VERSION_SYMBOLS,
+                "Cannot interpret virtual addresses without program headers.",
+            );
+            continue;
+        }
+        let size = section.size / 2 * 2;
+        let located = program_headers.iter().any(|segment| {
+            segment.p_type == program_header::PT_LOAD
+                && versym_address >= (segment.p_vaddr & segment.p_align.wrapping_neg())
+                && versym_address + size <= segment.p_vaddr + segment.p_filesz
+        });
+        if !located {
+            let shown = if versym_address == 0 {
+                "0".to_string()
+            } else {
+                format!("{versym_address:#x}")
+            };
+            messages.warning(
+                VERSION_SYMBOLS,
+                format!("Virtual address {shown} not located in any PT_LOAD segment."),
+            );
+        }
+    }
+}
+
+/// The `readelf --dyn-syms` warning for each LOCAL symbol at an index at or
+/// past the `sh_info` of `.dynsym` (the first non-local symbol): `local symbol
+/// N found at index >= .dynsym's sh_info value of M`. readelf skips the check
+/// for MIPS objects and for Solaris ones.
+fn symbol_table_warnings(elf: Option<&Elf>, file: &FileCtx, messages: &mut Messages) {
+    let Some(elf) = elf else {
+        return;
+    };
+    if file.machine == EM_MIPS || file.osabi == header::ELFOSABI_SOLARIS {
+        return;
+    }
+    let Some(dynsym) = elf
+        .section_headers
+        .iter()
+        .find(|section| section.sh_type == SHT_DYNSYM)
+    else {
+        return;
+    };
+    let name = elf.shdr_strtab.get_at(dynsym.sh_name).unwrap_or_default();
+    let info = dynsym.sh_info;
+    for (index, symbol) in elf.dynsyms.iter().enumerate() {
+        if symbol.st_bind() == STB_LOCAL && index as u64 >= u64::from(info) {
+            messages.warning(
+                SYMBOL_TABLE,
+                format!("local symbol {index} found at index >= {name}'s sh_info value of {info}"),
+            );
+        }
+    }
 }
 
 /// Whether a `PT_DYNAMIC` segment with contents runs past the end of the file:
@@ -495,6 +1186,9 @@ fn dynamic_runs_past_file(bytes: &[u8], segment: &ProgramHeader) -> bool {
     !in_file
 }
 
+/// A `PT_INTERP` segment that `readelf` cannot name the interpreter of: its
+/// `p_filesz` is zero (a split-off debug file keeps the header with no
+/// contents), or its bytes are not in the file.
 fn interpreter_is_unreadable(bytes: &[u8], interp: &ProgramHeader) -> bool {
     if interp.p_type != program_header::PT_INTERP {
         return false;
@@ -527,73 +1221,6 @@ fn sections(elf: Option<&Elf>) -> (Vec<String>, Vec<u64>) {
             (name, section.sh_size)
         })
         .unzip()
-}
-
-/// `readelf`'s `Link field` warnings, in table order: a Section header of a
-/// type that names a string table in `sh_link` (`SHT_SYMTAB`, `SHT_DYNSYM`,
-/// `SHT_DYNAMIC`, `SHT_GNU_verdef`, `SHT_GNU_verneed`) whose link does not
-/// index a `SHT_STRTAB` section. A link of 0 is such a link (section 0 is the
-/// null section). The text is `readelf`'s, with the index in a two-column
-/// field, as `[ 5]`. The warning for a link past the end of the table, which
-/// `readelf` also prints, and the other checks of `sh_link` are not modelled.
-fn link_warnings(elf: Option<&Elf>) -> Vec<String> {
-    let Some(elf) = elf else {
-        return Vec::new();
-    };
-    let headers = &elf.section_headers;
-    headers
-        .iter()
-        .enumerate()
-        .filter(|(_, section)| {
-            matches!(
-                section.sh_type,
-                SHT_SYMTAB | SHT_DYNSYM | SHT_DYNAMIC | SHT_GNU_VERDEF | SHT_GNU_VERNEED
-            )
-        })
-        .filter(|(_, section)| {
-            !usize::try_from(section.sh_link)
-                .ok()
-                .and_then(|link| headers.get(link))
-                .is_some_and(|link| link.sh_type == SHT_STRTAB)
-        })
-        .map(|(index, section)| {
-            format!(
-                "In section headers: [{index:>2}]: Link field ({}) should index a string section.",
-                section.sh_link
-            )
-        })
-        .collect()
-}
-
-/// The `readelf --dyn-syms` warning for each LOCAL symbol at an index at or
-/// past the `sh_info` of `.dynsym` (the first non-local symbol): `local symbol
-/// N found at index >= .dynsym's sh_info value of M`, which lintian keeps under
-/// the `symbol table` paragraph.
-fn symbol_table_warnings(elf: Option<&Elf>) -> Vec<String> {
-    let Some(elf) = elf else {
-        return Vec::new();
-    };
-    let Some(dynsym) = elf
-        .section_headers
-        .iter()
-        .find(|section| section.sh_type == SHT_DYNSYM)
-    else {
-        return Vec::new();
-    };
-    let name = elf.shdr_strtab.get_at(dynsym.sh_name).unwrap_or_default();
-    let info = dynsym.sh_info;
-    elf.dynsyms
-        .iter()
-        .enumerate()
-        .filter(|(index, symbol)| {
-            symbol.st_bind() == STB_LOCAL && u64::try_from(*index).is_ok_and(|i| i >= u64::from(info))
-        })
-        .map(|(index, _)| {
-            format!(
-                "In symbol table: local symbol {index} found at index >= {name}'s sh_info value of {info}"
-            )
-        })
-        .collect()
 }
 
 /// Dynamic symbols with their versions, from a permissive whole-file parse.
@@ -1899,5 +2526,265 @@ mod tests {
         let members = ElfArchiveMembers::from_tree(&tree);
         assert!(members.get("usr/lib/libfoo.a").is_some());
         assert!(members.get("usr/share/cargo/libfoo-1.rlib").is_none());
+    }
+
+    /// Writes `value` as a little-endian `u16` at `at`.
+    fn put_u16(bytes: &mut [u8], at: usize, value: u16) {
+        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// Writes `value` as a little-endian `u32` at `at`.
+    fn put_u32(bytes: &mut [u8], at: usize, value: u32) {
+        bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// Writes `value` as a little-endian `u64` at `at`.
+    fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
+        bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    /// The file offset of the Section header `index` of a 64-bit
+    /// little-endian object built by [`TestElf::build`].
+    fn shdr_at(bytes: &[u8], index: usize) -> usize {
+        let shoff = usize::try_from(u64::from_le_bytes(bytes[0x28..0x30].try_into().unwrap()))
+            .expect("e_shoff fits");
+        shoff + index * 64
+    }
+
+    #[test]
+    fn section_headers_without_an_offset_are_not_available() {
+        // e_shnum is 3 but e_shoff is 0: readelf cannot read the table.
+        let mut bytes = TestElf::executable().build();
+        put_u16(&mut bytes, 60, 3);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(
+            facts.errors(),
+            ["In ELF header: Section headers are not available!"]
+        );
+        assert!(facts.warnings().is_empty());
+    }
+
+    #[test]
+    fn section_entry_size_smaller_than_a_section_header_is_an_error() {
+        let mut bytes = TestElf::shared_object().import("puts", None).build();
+        put_u16(&mut bytes, 58, 40 - 1);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(
+            facts.errors(),
+            [
+                "In ELF header: The e_shentsize field in the ELF header is less than the size of an ELF section header",
+                "In ELF header: Section headers are not available!",
+            ]
+        );
+        assert!(facts.warnings().is_empty());
+    }
+
+    #[test]
+    fn section_entry_size_larger_than_a_section_header_is_a_warning() {
+        // readelf still reads the table, `sizeof` bytes apart, when the
+        // entries are larger than a Section header.
+        let mut bytes = TestElf::shared_object().import("puts", None).build();
+        bytes.extend_from_slice(&[0; 64]);
+        put_u16(&mut bytes, 58, 72);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert!(facts.errors().is_empty());
+        assert_eq!(
+            facts.warnings(),
+            [
+                "In ELF header: The e_shentsize field in the ELF header is larger than the size of an ELF section header"
+            ]
+        );
+        assert_eq!(facts.section_names().len(), 6);
+    }
+
+    #[test]
+    fn section_header_offset_without_section_headers_is_a_corrupt_header() {
+        let mut bytes = TestElf::executable().build();
+        // e_shnum stays 0; e_shoff points past the end of the file, so the
+        // probe of the first Section header reads nothing.
+        put_u64(&mut bytes, 40, 0x1000);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(
+            facts.warnings(),
+            [
+                "In ELF header: possibly corrupt ELF file header - it has a non-zero section header offset, but no section headers"
+            ]
+        );
+        assert!(facts.errors().is_empty());
+    }
+
+    #[test]
+    fn program_header_offset_without_program_headers_is_a_corrupt_header() {
+        let mut bytes = TestElf::executable().build();
+        put_u16(&mut bytes, 56, 0);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(
+            facts.warnings(),
+            [
+                "In ELF header: possibly corrupt ELF header - it has a non-zero program header offset, but no program headers"
+            ]
+        );
+        assert!(facts.errors().is_empty());
+        assert_eq!(facts.object_type(), ElfObjectType::Executable);
+    }
+
+    #[test]
+    fn info_field_of_a_progbits_section_must_be_zero() {
+        let mut bytes = TestElf::executable().section("note").build();
+        set_section_info(&mut bytes, 1, 5);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(
+            facts.warnings(),
+            ["In section headers: [ 1]: Unexpected value (5) in info field."]
+        );
+    }
+
+    #[test]
+    fn section_size_past_the_file_is_out_of_range_and_larger_than_it() {
+        let mut bytes = TestElf::executable().section("note").build();
+        let at = shdr_at(&bytes, 1);
+        put_u64(&mut bytes, at + 32, 0x1000);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        // readelf zeroes the size it checks, but the row's check reads the
+        // size the file has.
+        assert_eq!(
+            facts.warnings(),
+            [
+                "In ELF header: out of range sh_size (4096) for section 1",
+                "In section headers: Size of section 1 is larger than the entire file!",
+            ]
+        );
+    }
+
+    #[test]
+    fn section_entry_size_past_the_file_is_out_of_range() {
+        let mut bytes = TestElf::executable().section("note").build();
+        let at = shdr_at(&bytes, 1);
+        put_u64(&mut bytes, at + 56, 0x0100_0000);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(
+            facts.warnings(),
+            ["In ELF header: out of range sh_entsize (16777216) for section 1"]
+        );
+    }
+
+    #[test]
+    fn link_of_a_gnu_liblist_section_must_index_a_string_table() {
+        // SHT_GNU_LIBLIST (0x6ffffff7, the same value as SHT_SUNW_ANNOTATE)
+        // is checked like the other string table users.
+        let mut bytes = TestElf::executable().section(".liblist").build();
+        let at = shdr_at(&bytes, 1);
+        put_u32(&mut bytes, at + 4, 0x6fff_fff7);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(
+            facts.warnings(),
+            ["In section headers: [ 1]: Link field (0) should index a string section."]
+        );
+    }
+
+    #[test]
+    fn elf32_link_past_the_section_table_is_reported_on_its_row() {
+        // A 32-bit object: a header of 52 bytes, then two 40-byte Section
+        // headers. Section 1 is PROGBITS with an sh_link of 9.
+        let mut bytes = vec![0u8; 52 + 2 * 40];
+        bytes[..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = 1; // ELFCLASS32
+        bytes[5] = 1; // ELFDATA2LSB
+        bytes[6] = 1;
+        put_u16(&mut bytes, 16, 2); // ET_EXEC
+        put_u16(&mut bytes, 18, 3); // EM_386
+        put_u32(&mut bytes, 20, 1);
+        put_u32(&mut bytes, 32, 52); // e_shoff
+        put_u16(&mut bytes, 40, 52); // e_ehsize
+        put_u16(&mut bytes, 42, 32); // e_phentsize
+        put_u16(&mut bytes, 46, 40); // e_shentsize
+        put_u16(&mut bytes, 48, 2); // e_shnum
+        put_u32(&mut bytes, 52 + 40 + 4, 1); // sh_type: PROGBITS
+        put_u32(&mut bytes, 52 + 40 + 24, 9); // sh_link
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(facts.class(), ElfClass::Elf32);
+        assert_eq!(
+            facts.warnings(),
+            [
+                "In ELF header: out of range sh_link (9) for section 1",
+                "In section headers: section 1: sh_link value of 9 is larger than the number of sections",
+            ]
+        );
+        assert!(facts.errors().is_empty());
+    }
+
+    #[test]
+    fn local_dynsym_symbols_are_not_reported_for_mips_or_solaris_objects() {
+        let mut bytes = TestElf::shared_object().import("puts", None).build();
+        // The `.dynsym` (section 1) claims no non-local symbols, so the null
+        // symbol at index 0 is a LOCAL one past its sh_info.
+        set_section_info(&mut bytes, 1, 0);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(
+            facts.warnings(),
+            ["In symbol table: local symbol 0 found at index >= .dynsym's sh_info value of 0",]
+        );
+
+        let mut mips = bytes.clone();
+        put_u16(&mut mips, 18, 8); // EM_MIPS
+        let facts = ElfFacts::from_bytes(&mips).expect("ELF");
+        assert!(facts.warnings().is_empty());
+
+        let mut solaris = bytes;
+        solaris[7] = header::ELFOSABI_SOLARIS;
+        let facts = ElfFacts::from_bytes(&solaris).expect("ELF");
+        assert!(facts.warnings().is_empty());
+    }
+
+    #[test]
+    fn a_dynamic_section_that_is_empty_or_nobits_makes_a_bad_dynamic_table() {
+        // A `.dynamic` section of no bytes, or NOBITS, has readelf find no
+        // dynamic section, whatever the PT_DYNAMIC segment says.
+        let mut bytes = TestElf::shared_object()
+            .needed("libc.so.6")
+            .section(".dynamic")
+            .build();
+        assert!(
+            ElfFacts::from_bytes(&bytes)
+                .expect("ELF")
+                .has_bad_dynamic_table()
+        );
+
+        let at = shdr_at(&bytes, 1);
+
+        put_u64(&mut bytes, at + 32, 0x10);
+        let at = shdr_at(&bytes, 1);
+        put_u32(&mut bytes, at + 4, 8); // SHT_NOBITS
+        assert!(
+            ElfFacts::from_bytes(&bytes)
+                .expect("ELF")
+                .has_bad_dynamic_table()
+        );
+
+        let at = shdr_at(&bytes, 1);
+
+        put_u32(&mut bytes, at + 4, 1); // SHT_PROGBITS
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert!(!facts.has_bad_dynamic_table());
+        assert_eq!(facts.needed(), ["libc.so.6"]);
+    }
+
+    #[test]
+    fn version_symbols_outside_every_pt_load_segment_are_reported() {
+        // Without DT_VERSYM the address is 0, which the one PT_LOAD of the
+        // test object maps. An empty PT_LOAD does not.
+        let mut bytes = TestElf::shared_object()
+            .import("puts", Some("GLIBC_2.2.5"))
+            .build();
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert!(facts.warnings().is_empty());
+
+        // p_filesz of the PT_LOAD program header (the first one, at 64).
+        put_u64(&mut bytes, 64 + 32, 0);
+        let facts = ElfFacts::from_bytes(&bytes).expect("ELF");
+        assert_eq!(
+            facts.warnings(),
+            ["In version symbols: Virtual address 0 not located in any PT_LOAD segment."]
+        );
     }
 }

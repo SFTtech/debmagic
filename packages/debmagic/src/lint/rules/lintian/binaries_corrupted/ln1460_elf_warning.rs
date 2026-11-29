@@ -22,12 +22,11 @@ declare_rule! {
     /// path is the Location. Not skipped for udebs or `usr/lib/debug/`, like
     /// lintian.
     ///
-    /// Two `readelf` warnings are modelled. The `Link field` warning: a section
-    /// of a type that names a string table in `sh_link` (`SYMTAB`, `DYNSYM`,
-    /// `DYNAMIC`, `GNU_verdef`, `GNU_verneed`) whose link does not index a
-    /// `STRTAB` section. And the `.dynsym` warning for each LOCAL symbol at or
-    /// past its `sh_info`, under `In symbol table:`. Other `readelf` warnings,
-    /// the warning for a link past the end of the section table, and the
+    /// The `readelf` warnings [`ElfFacts::warnings`] models: the Section header
+    /// checks (`Link field`, `Info field`, the section size, the out-of-range
+    /// values `readelf` zeroes), the `e_shentsize` and `e_phentsize` that are
+    /// too large, the corrupt-header notes, the `.dynsym` LOCAL symbols past
+    /// `sh_info`, and the version symbols outside a `PT_LOAD` segment. The
     /// static library members (lintian's `elf_by_member`) are not reported.
     ElfWarning,
     code = "LN1460",

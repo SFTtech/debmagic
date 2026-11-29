@@ -134,7 +134,6 @@ pub struct ChangesCase {
     siblings: Vec<(String, Vec<u8>)>,
 }
 
-#[allow(dead_code)]
 impl ChangesCase {
     /// A file with a sibling of the given name and content, as the `Files`
     /// field may name.
@@ -164,7 +163,6 @@ impl<S: Into<String>> From<S> for ChangesCase {
 /// Changes-file Rule-level test harness: the file as Deb822 text.
 pub struct ChangesTester(CaseTester<ChangesCase>);
 
-#[allow(dead_code)]
 impl ChangesTester {
     pub fn new<R, P, F, C>(rule: R, expect_pass: P, expect_fail: F) -> Self
     where
@@ -224,7 +222,6 @@ impl<S: Into<String>> From<S> for BuildinfoCase {
 /// Buildinfo-file Rule-level test harness: the file as Deb822 text.
 pub struct BuildinfoTester(CaseTester<BuildinfoCase>);
 
-#[allow(dead_code)]
 impl BuildinfoTester {
     pub fn new<R, P, F, C>(rule: R, expect_pass: P, expect_fail: F) -> Self
     where
@@ -253,10 +250,6 @@ impl BuildinfoTester {
             expect_pass.into_iter().map(Into::into).collect(),
             expect_fail.into_iter().map(Into::into).collect(),
         ))
-    }
-
-    pub fn test(&mut self) {
-        self.0.test();
     }
 
     pub fn test_and_snapshot(&mut self) {
@@ -301,7 +294,6 @@ impl Default for GroupCase {
     }
 }
 
-#[allow(dead_code)]
 impl GroupCase {
     /// A Group with a `.dsc`. `dsc` is the Deb822 text of the paragraph.
     pub fn new(dsc: impl Into<String>) -> Self {
@@ -315,12 +307,6 @@ impl GroupCase {
     /// (add installables with [`Self::installable`]).
     pub fn without_dsc() -> Self {
         Self::default()
-    }
-
-    /// The source package name Diagnostics carry.
-    pub fn source(mut self, name: impl Into<String>) -> Self {
-        self.source = name.into();
-        self
     }
 
     pub fn changes(mut self, text: impl Into<String>) -> Self {
@@ -477,7 +463,6 @@ impl From<&str> for GroupCase {
 /// Group Rule-level test harness: a Group of fixture artifacts.
 pub struct GroupTester(CaseTester<GroupCase>);
 
-#[allow(dead_code)]
 impl GroupTester {
     pub fn new<R, P, F, C>(rule: R, expect_pass: P, expect_fail: F) -> Self
     where

@@ -1,27 +1,11 @@
+//! Writing `orig` entries into the `Files:`/`Checksums-*:` fields of an upload's
+//! `.changes`, on the lossless paragraph so the rest of the file is kept byte for
+//! byte. The lint reading of a `.changes` is [`crate::debian::changes::Changes`].
+
 use deb822_lossless::Paragraph;
 
 use crate::artifact::is_orig_tarball;
 use crate::checksums::Hash;
-
-/// A parsed `.changes` file listing: which files it references and
-/// whether the `orig` tarball(s) are among them.
-#[derive(Debug, Clone, Default)]
-pub struct ChangesFiles {
-    /// All filenames listed under `Files:`/`Checksums-*:`.
-    pub files: Vec<String>,
-}
-
-impl ChangesFiles {
-    /// The `orig` tarball entries: `<source>_<version>.orig.tar.<ext>`
-    /// and component origs `<source>_<version>.orig-<component>.tar.<ext>`.
-    pub fn orig_tarballs(&self) -> Vec<&str> {
-        self.files
-            .iter()
-            .map(String::as_str)
-            .filter(|name| is_orig_tarball(name))
-            .collect()
-    }
-}
 
 /// Add one `orig` tarball entry (or, with `None`, remove all orig
 /// entries) from a `.changes` paragraph's `Files:`/`Checksums-*:`
@@ -90,22 +74,6 @@ pub fn set_changes_orig_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_changes_files_orig_tarballs() {
-        let changes = ChangesFiles {
-            files: vec![
-                "pkg_1.0.orig.tar.xz".to_string(),
-                "pkg_1.0.orig-bar.tar.xz".to_string(),
-                "pkg_1.0-1.debian.tar.xz".to_string(),
-                "pkg_1.0-1.dsc".to_string(),
-            ],
-        };
-        assert_eq!(
-            changes.orig_tarballs(),
-            vec!["pkg_1.0.orig.tar.xz", "pkg_1.0.orig-bar.tar.xz"]
-        );
-    }
 
     #[test]
     fn set_changes_orig_entries_adds_and_removes() {

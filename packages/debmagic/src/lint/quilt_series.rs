@@ -98,7 +98,7 @@ impl QuiltSeries {
     }
 }
 
-#[allow(dead_code)] // read by the other `debian/patches/quilt` Tags
+/// read by the other `debian/patches/quilt` Tags
 impl QuiltPatch {
     /// Patch path relative to `debian/patches/`, as written.
     pub fn name(&self) -> &str {

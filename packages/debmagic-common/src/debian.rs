@@ -1,8 +1,12 @@
 pub mod binary;
+pub mod buildinfo;
 pub mod changelog;
+pub mod changes;
 pub mod control;
 pub mod copyright;
 pub mod deb822;
+pub mod dsc;
+pub mod relation;
 pub mod source;
 pub mod source_extract;
 pub mod version;

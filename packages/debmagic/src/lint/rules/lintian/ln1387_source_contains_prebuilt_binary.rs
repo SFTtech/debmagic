@@ -142,6 +142,14 @@ mod tests {
                     TestFile::new("--- a/x\n+++ b/x\n@@ -1 +1 @@\n-ELF\n+y\n"),
                 ),
             ],
+            // A magic fragment whose quoted lines hold `ELFish`, not the word.
+            vec![
+                ("debian/control", TestFile::from(CONTROL)),
+                (
+                    "gas/testsuite/gas/arm/elfish.d",
+                    TestFile::new("# x\n#name: ELFish\n#short\tz\n"),
+                ),
+            ],
         ];
         let fail = vec![
             vec![
@@ -187,6 +195,15 @@ mod tests {
                 (
                     "debian/patches/link_all_deplibs.patch",
                     TestFile::new(ELF_COMMENT_PATCH),
+                ),
+            ],
+            // A magic fragment (a magic file, as in `gas/testsuite`): `file(1)`
+            // quotes its second line, which says ELF.
+            vec![
+                ("debian/control", TestFile::from(CONTROL)),
+                (
+                    "gas/testsuite/gas/arm/mapshort-elf.d",
+                    TestFile::new("# x\n#name: ARM Mapping (ELF version)\n#short\tz\n"),
                 ),
             ],
         ];

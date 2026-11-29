@@ -31,7 +31,6 @@ pub(crate) fn printable_strings(bytes: &[u8]) -> Vec<String> {
 }
 
 /// The printable strings of `bytes`, one per line, as `strings` writes them.
-#[allow(dead_code)] // seam API; no Rule reads it yet
 pub(crate) fn strings_text(bytes: &[u8]) -> String {
     let mut text = String::new();
     for string in printable_strings(bytes) {
@@ -45,7 +44,6 @@ pub(crate) fn strings_text(bytes: &[u8]) -> String {
 /// hardlinks, keyed by path, computed once per Subject. lintian skips
 /// `usr/lib/debug/`.
 #[derive(Default)]
-#[allow(dead_code)] // seam API; no Rule reads it yet
 pub(crate) struct FileStrings {
     texts: BTreeMap<PathBuf, String>,
 }
@@ -74,7 +72,6 @@ impl FileStrings {
     }
 
     /// In path order.
-    #[allow(dead_code)] // seam API; no Rule reads it yet
     pub(crate) fn iter(&self) -> impl Iterator<Item = (&Path, &str)> {
         self.texts
             .iter()

@@ -56,7 +56,6 @@ pub struct Type1Font {
 
 /// The fragment of a non-free Adobe license the `fonts/postscript/type1`
 /// Check reports, one per font.
-#[allow(dead_code)] // seam API; no Rule reads it yet
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdobeFragment {
     /// `Copyright (c) 19xx-19xx Adobe Systems Incorporated.` followed by an
@@ -89,14 +88,14 @@ impl Type1Font {
 
     /// The disassembled text: the cleartext, then the decrypted `eexec`
     /// part. Non-UTF-8 bytes are replaced.
-    #[allow(dead_code)] // seam API; no Rule reads it yet
+    #[cfg(test)]
     pub fn text(&self) -> &str {
         &self.text
     }
 
     /// Why the font could not be read in full (a truncated PFB segment, bad
     /// hex digits in the PFA `eexec` part). The text holds what was read.
-    #[allow(dead_code)] // seam API; no Rule reads it yet
+    #[cfg(test)]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
@@ -104,7 +103,6 @@ impl Type1Font {
     /// The first Adobe fragment that lintian's Check finds, as its line scan
     /// finds it: the scan stops at the first line that completes either
     /// pattern, so a font has at most one of the two.
-    #[allow(dead_code)] // seam API; no Rule reads it yet
     pub fn adobe_fragment(&self) -> Option<AdobeFragment> {
         static COPYRIGHT: LazyLock<Regex> = LazyLock::new(|| {
             Regex::new(
@@ -224,13 +222,7 @@ impl Type1Fonts {
         Self { fonts }
     }
 
-    #[allow(dead_code)] // seam API; no Rule reads it yet
-    pub fn get(&self, path: impl AsRef<Path>) -> Option<&Type1Font> {
-        self.fonts.get(path.as_ref())
-    }
-
     /// In path order.
-    #[allow(dead_code)] // seam API; no Rule reads it yet
     pub fn iter(&self) -> impl Iterator<Item = (&Path, &Type1Font)> {
         self.fonts.iter().map(|(path, font)| (path.as_path(), font))
     }

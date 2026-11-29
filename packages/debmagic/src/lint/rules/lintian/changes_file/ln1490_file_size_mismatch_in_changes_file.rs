@@ -1,6 +1,6 @@
 use crate::declare_rule;
+use crate::lint::checksums::Hash;
 use crate::lint::diagnostic::Diagnostic;
-use crate::lint::file_list::ChecksumAlgorithm;
 use crate::lint::group_context::ChangesContext;
 use crate::lint::rule::ChangesRule;
 
@@ -43,11 +43,7 @@ impl ChangesRule for FileSizeMismatchInChangesFile {
                 mismatches.push(format!("{name} {stated} != {actual}"));
             }
             let Some(stated) = stated else { continue };
-            for algorithm in [
-                ChecksumAlgorithm::Md5,
-                ChecksumAlgorithm::Sha1,
-                ChecksumAlgorithm::Sha256,
-            ] {
+            for algorithm in [Hash::Md5, Hash::Sha1, Hash::Sha256] {
                 let Some(checksum) = file.checksum(algorithm) else {
                     continue;
                 };

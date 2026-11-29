@@ -123,12 +123,12 @@ impl BinaryPackageReader {
         self.control_tar.is_some()
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn list_control_files(&self) -> anyhow::Result<&[PathBuf]> {
         Ok(&self.control_index()?.members)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn list_data_files(&self) -> anyhow::Result<&[PathBuf]> {
         Ok(&self.data_index()?.members)
     }
@@ -137,7 +137,7 @@ impl BinaryPackageReader {
         Ok(lookup_file(self.control_index()?, path))
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn read_data_file(&self, path: &str) -> anyhow::Result<Option<&[u8]>> {
         Ok(lookup_file(self.data_index()?, path))
     }

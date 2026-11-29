@@ -19,10 +19,10 @@ use regex::Regex;
 use super::binary_package_reader::guess_package_name;
 use super::buildinfo::Buildinfo;
 use super::changes::Changes;
+use super::checksums::FileList;
 use super::context::{BinaryPackageData, SourcePackageData, processable_type_for_binary};
 use super::diagnostic::ProcessableType;
 use super::dsc::Dsc;
-use super::file_list::FileList;
 use super::subject::Subject;
 use super::timing;
 
@@ -33,7 +33,6 @@ static SOURCE_WITH_VERSION: LazyLock<Regex> =
 
 /// The `.changes` of a Group.
 pub(crate) struct ChangesData {
-    #[allow(dead_code)]
     pub path: PathBuf,
     /// `Source`, or the name guessed from the file name.
     pub package_name: String,
@@ -440,7 +439,7 @@ fn open_member(path: &Path, subject: &Subject) -> anyhow::Result<(Member, Identi
                     .map(str::trim)
                     .unwrap_or_default()
                     .to_string(),
-                files: Some(FileList::parse(dsc.fields(), false)),
+                files: Some(FileList::parse(dsc.fields().paragraph(), false)),
             };
             Ok((
                 Member::Source(Box::new(DscData::new(path.to_path_buf(), dsc))),

@@ -17,6 +17,7 @@ bzip2 = { workspace = true }
 chrono = { workspace = true }
 deb822-lossless = { workspace = true }
 debian-changelog = { workspace = true }
+debian-control = { workspace = true }
 flate2 = { workspace = true }
 md-5 = { workspace = true }
 regex = { workspace = true }

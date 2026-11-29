@@ -13,7 +13,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use deb822_lossless::Paragraph;
-use debian_control::pgp;
+use debmagic_common::debian::deb822;
 use serde::{Deserialize, Serialize};
 
 use crate::config::SignConfig;
@@ -587,20 +587,16 @@ pub fn sign(input: SignIntent) -> anyhow::Result<()> {
 
 /// Is the file already clearsigned?
 fn is_signed(path: &Path) -> anyhow::Result<bool> {
-    let first = std::fs::read_to_string(path)
-        .with_context(|| format!("failed to read {}", path.display()))?
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .to_string();
-    Ok(first == "-----BEGIN PGP SIGNED MESSAGE-----")
+    let content = std::fs::read_to_string(path)
+        .with_context(|| format!("failed to read {}", path.display()))?;
+    Ok(deb822::is_signed(&content))
 }
 
 /// Strip an existing clearsign armor, leaving the plain message.
 fn unsign(path: &Path) -> anyhow::Result<()> {
     let content = std::fs::read_to_string(path)
         .with_context(|| format!("failed to read {}", path.display()))?;
-    let (mut payload, _) = pgp::strip_pgp_signature(&content)
+    let mut payload = deb822::strip_signature(&content)
         .with_context(|| format!("failed to strip the signature from {}", path.display()))?;
     // The armor's blank separator line before the signature is part of the
     // extracted payload; drop it so re-signing doesn't accumulate blank
@@ -1059,5 +1055,125 @@ mod tests {
         unsign(&path).unwrap();
         let content = std::fs::read_to_string(&path).unwrap();
         assert_eq!(content, "Format: 3.0\n");
+    }
+
+    /// `is_signed` and `unsign` on each armour case, pinned to what they do
+    /// today: the outcome of `is_signed`, and of `unsign` as the file it
+    /// leaves behind or the error it reports (with the path normalised).
+    #[test]
+    fn armour_pinned_is_signed_and_unsign() {
+        let signed = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\nVersion: 1.0-1\n\n-----BEGIN PGP SIGNATURE-----\n\nfakesig\n-----END PGP SIGNATURE-----\n";
+        let cases: Vec<(&str, String)> = vec![
+            ("signed", signed.to_string()),
+            ("unsigned", "Source: example\nVersion: 1.0-1\n".to_string()),
+            (
+                "unsigned with trailing blank line",
+                "Format: 3.0\n\n".to_string(),
+            ),
+            ("leading newline", format!("\n{signed}")),
+            ("leading spaces", format!("   {signed}")),
+            ("crlf signed", signed.replace('\n', "\r\n")),
+            (
+                "begin line with trailing text",
+                signed.replacen("MESSAGE-----\n", "MESSAGE----- x\n", 1),
+            ),
+            (
+                "missing payload",
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n".to_string(),
+            ),
+            (
+                "missing signature",
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\n".to_string(),
+            ),
+            ("junk after signature", format!("{signed}junk\n")),
+            ("empty", String::new()),
+        ];
+        let dir = tempfile::Builder::new()
+            .prefix("debmagic-sign-test-pin-")
+            .tempdir()
+            .unwrap();
+        let mut outcomes: Vec<(&str, String, String)> = Vec::new();
+        for (name, text) in cases {
+            let path = write_control(dir.path(), "f.dsc", &text);
+            let signed_now = match is_signed(&path) {
+                Ok(value) => format!("is_signed={value}"),
+                Err(error) => format!("is_signed err {error:#}"),
+            };
+            let unsigned = match unsign(&path) {
+                Ok(()) => format!("unsign ok {:?}", std::fs::read_to_string(&path).unwrap()),
+                Err(error) => format!(
+                    "unsign err {}",
+                    format!("{error:#}").replace(&path.display().to_string(), "<path>")
+                ),
+            };
+            outcomes.push((name, signed_now, unsigned));
+        }
+        let missing = dir.path().join("missing.dsc");
+        let missing_error = format!("{:#}", is_signed(&missing).unwrap_err())
+            .replace(&missing.display().to_string(), "<path>");
+        assert_eq!(
+            missing_error,
+            "failed to read <path>: No such file or directory (os error 2)"
+        );
+        let expected = [
+            (
+                "signed",
+                "is_signed=true",
+                r#"unsign ok "Source: example\nVersion: 1.0-1\n""#,
+            ),
+            (
+                "unsigned",
+                "is_signed=false",
+                r#"unsign ok "Source: example\nVersion: 1.0-1\n""#,
+            ),
+            (
+                "unsigned with trailing blank line",
+                "is_signed=false",
+                r#"unsign ok "Format: 3.0\n""#,
+            ),
+            (
+                "leading newline",
+                "is_signed=false",
+                r#"unsign ok "\n-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\nVersion: 1.0-1\n\n-----BEGIN PGP SIGNATURE-----\n\nfakesig\n-----END PGP SIGNATURE-----\n""#,
+            ),
+            (
+                "leading spaces",
+                "is_signed=false",
+                r#"unsign ok "   -----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\nVersion: 1.0-1\n\n-----BEGIN PGP SIGNATURE-----\n\nfakesig\n-----END PGP SIGNATURE-----\n""#,
+            ),
+            (
+                "crlf signed",
+                "is_signed=true",
+                r#"unsign ok "Source: example\nVersion: 1.0-1\n""#,
+            ),
+            (
+                "begin line with trailing text",
+                "is_signed=false",
+                r#"unsign ok "-----BEGIN PGP SIGNED MESSAGE----- x\nHash: SHA256\n\nSource: example\nVersion: 1.0-1\n\n-----BEGIN PGP SIGNATURE-----\n\nfakesig\n-----END PGP SIGNATURE-----\n""#,
+            ),
+            (
+                "missing payload",
+                "is_signed=true",
+                "unsign err failed to strip the signature from <path>: missing payload",
+            ),
+            (
+                "missing signature",
+                "is_signed=true",
+                "unsign err failed to strip the signature from <path>: missing PGP signature",
+            ),
+            (
+                "junk after signature",
+                "is_signed=true",
+                "unsign err failed to strip the signature from <path>: junk after PGP signature",
+            ),
+            ("empty", "is_signed=false", r#"unsign ok """#),
+        ];
+        assert_eq!(
+            outcomes,
+            expected
+                .into_iter()
+                .map(|(name, signed, unsigned)| (name, signed.to_string(), unsigned.to_string()))
+                .collect::<Vec<_>>()
+        );
     }
 }

@@ -193,6 +193,7 @@ fn run_artifact_lint(
         ignored_overrides += apply_overrides(
             intent.overrides,
             &selected,
+            &judged_tags(&selected, &group_rules),
             &processables,
             &mut group_stages,
         )?;
@@ -230,6 +231,7 @@ fn run_source_tree_lint(
     let ignored_overrides = apply_overrides(
         intent.overrides,
         &selected,
+        &judged_tags(&selected, &[]),
         &[Processable::Tree(&data)],
         &mut stages,
     )?;
@@ -331,21 +333,6 @@ impl Processable<'_> {
         }
     }
 
-    /// Whether a Rule of a stage with `owner` ran on this processable. A Group
-    /// stage holds exactly the Group Rules that ran on the Group: all selected
-    /// ones for a Group with a `.dsc`, and for a lone `.deb` only those that
-    /// opt in with `runs_without_dsc`. Each of them counts as run on
-    /// the Source package and on every installable of its Group, as lintian's
-    /// Checks do; a Rule that reports nothing there leaves its override unused.
-    fn ran_here(&self, owner: Owner) -> bool {
-        match (self, owner) {
-            (Self::Tree(_) | Self::Source(..), Owner::Source | Owner::Group) => true,
-            (Self::Binary(index, _), Owner::Binary(other)) => *index == other,
-            (Self::Binary(..), Owner::Group) => true,
-            _ => false,
-        }
-    }
-
     /// Lintian's `Processable::architecture`: `source` for a Source tree or
     /// Source package, the control `Architecture` of an installable.
     fn architecture(&self) -> &str {
@@ -404,6 +391,7 @@ impl Processable<'_> {
 fn apply_overrides(
     mode: OverrideMode,
     selected: &HashSet<Code>,
+    judged: &[Tag],
     processables: &[Processable<'_>],
     stages: &mut Vec<Stage>,
 ) -> anyhow::Result<usize> {
@@ -442,20 +430,9 @@ fn apply_overrides(
         let Some(overrides) = overrides else {
             continue;
         };
-        let ran_tags: Vec<Tag> = stages
-            .iter()
-            .flat_map(|stage| {
-                stage
-                    .rules
-                    .iter()
-                    .map(move |timing| (stage.owner, timing.tag))
-            })
-            .filter(|&(owner, _)| processable.ran_here(owner))
-            .map(|(_, tag)| tag)
-            .collect();
         let facts = ProcessableFacts {
             architecture: processable.architecture(),
-            ran_tags: &ran_tags,
+            ran_tags: judged,
         };
         let mut subset: Vec<Diagnostic> = members
             .iter()
@@ -541,6 +518,42 @@ fn run_override_rules(
 
 fn any_selected<R: RuleAccess + ?Sized>(rules: &[&R], selected: &HashSet<Code>) -> bool {
     rules.iter().any(|rule| selected.contains(&rule.code()))
+}
+
+/// The Tags whose overrides the override pass judges on every processable of
+/// a Group (or source tree): the Tags of the selected Rules that can run on
+/// the Group. lintian's `Lintian::Group` judges each enabled override on every
+/// processable, whatever kind its Check runs on, so an override reports unused
+/// unless some Check emitted its Tag there. A Rule that reports nothing on a
+/// processable therefore leaves its override unused, as lintian does. A
+/// processable kind the Rule does not cover needs a port for the Tag to match
+/// lintian's Diagnostics there. `group_rules` are the Group Rules that run on
+/// the Group (see [`applicable_group_rules`]).
+fn judged_tags(selected: &HashSet<Code>, group_rules: &[&dyn GroupRule]) -> Vec<Tag> {
+    let mut tags: Vec<Tag> = Vec::new();
+    let mut push = |code: Code, tag: Tag| {
+        if selected.contains(&code) {
+            tags.push(tag);
+        }
+    };
+    for rule in registry::source_rules() {
+        push(rule.code(), rule.tag());
+    }
+    for rule in registry::binary_package_rules() {
+        push(rule.code(), rule.tag());
+    }
+    for rule in registry::changes_rules() {
+        push(rule.code(), rule.tag());
+    }
+    for rule in registry::buildinfo_rules() {
+        push(rule.code(), rule.tag());
+    }
+    for rule in group_rules {
+        push(rule.code(), rule.tag());
+    }
+    tags.sort_by_key(|tag| tag.0);
+    tags.dedup();
+    tags
 }
 
 /// The Group Rules that run on `group`: all of them for a Group with a `.dsc`;
@@ -1715,6 +1728,15 @@ mod override_application_tests {
 
     use crate::lint::diagnostic::{Location, Overridden};
 
+    /// The Tags of the Rules the fake stages of a test ran, as the override
+    /// pass judges them there.
+    fn ran_tags_of(stages: &[Stage]) -> Vec<Tag> {
+        stages
+            .iter()
+            .flat_map(|stage| stage.rules.iter().map(|timing| timing.tag))
+            .collect()
+    }
+
     /// A Source tree whose `debian/source/lintian-overrides` is `overrides`.
     fn tree_with_overrides(overrides: &str) -> anyhow::Result<(tempfile::TempDir, SourceTreeData)> {
         let dir = tempfile::tempdir()?;
@@ -1778,6 +1800,7 @@ mod override_application_tests {
         let ignored = apply_overrides(
             OverrideMode::Hide,
             &HashSet::new(),
+            &ran_tags_of(&stages),
             &[Processable::Tree(&data)],
             &mut stages,
         )?;
@@ -1805,6 +1828,7 @@ mod override_application_tests {
         let ignored = apply_overrides(
             OverrideMode::Hide,
             &HashSet::new(),
+            &ran_tags_of(&stages),
             &[Processable::Tree(&data)],
             &mut stages,
         )?;
@@ -1838,6 +1862,11 @@ mod override_application_tests {
         apply_overrides(
             OverrideMode::Hide,
             &selected,
+            &[
+                judged_tags(&selected, registry::group_rules()),
+                ran_tags_of(&stages),
+            ]
+            .concat(),
             &[Processable::Tree(&data)],
             &mut stages,
         )?;
@@ -1885,6 +1914,7 @@ mod override_application_tests {
         apply_overrides(
             OverrideMode::Hide,
             &HashSet::new(),
+            &ran_tags_of(&stages),
             &[Processable::Tree(&data)],
             &mut stages,
         )?;
@@ -1900,6 +1930,7 @@ mod override_application_tests {
         apply_overrides(
             OverrideMode::Off,
             &HashSet::new(),
+            &ran_tags_of(&stages),
             &[Processable::Tree(&data)],
             &mut stages,
         )?;
@@ -1919,6 +1950,7 @@ mod override_application_tests {
         let ignored = apply_overrides(
             OverrideMode::Hide,
             &HashSet::new(),
+            &ran_tags_of(&stages),
             &[Processable::Tree(&data)],
             &mut stages,
         )?;
@@ -1939,6 +1971,7 @@ mod override_application_tests {
         let ignored = apply_overrides(
             OverrideMode::Hide,
             &HashSet::new(),
+            &ran_tags_of(&stages),
             &[Processable::Tree(&data)],
             &mut stages,
         )?;
@@ -2003,6 +2036,10 @@ mod override_application_tests {
         apply_overrides(
             OverrideMode::Hide,
             &HashSet::from([Code::from_static("LN1503")]),
+            &judged_tags(
+                &HashSet::from([Code::from_static("LN1503")]),
+                registry::group_rules(),
+            ),
             &[Processable::Binary(0, &data)],
             &mut stages,
         )?;
@@ -2019,6 +2056,7 @@ mod override_application_tests {
         apply_overrides(
             OverrideMode::Hide,
             &HashSet::from([Code::from_static("LN1779")]),
+            &ran_tags_of(&stages),
             &[Processable::Binary(0, &data)],
             &mut stages,
         )?;
@@ -2051,6 +2089,7 @@ mod override_application_tests {
         apply_overrides(
             OverrideMode::Hide,
             &HashSet::from([Code::from_static("LN1779")]),
+            &ran_tags_of(&stages),
             &[Processable::Binary(0, &data)],
             &mut stages,
         )?;
@@ -2135,5 +2174,162 @@ mod override_application_tests {
             format_override_notes(&ignored, OverrideMode::Show),
             ["N: Some overrides were ignored."]
         );
+    }
+}
+
+/// The override pass judges every selected Tag on every processable, as
+/// lintian does: an override is used only by a Diagnostic that the Rule
+/// reports on that processable (a Source package's ELF Tags, the Tags of a
+/// Source tree's override file), otherwise it is `unused-override`.
+#[cfg(test)]
+mod kind_judgement_tests {
+    use std::collections::{HashMap, HashSet};
+    use std::fs;
+    use std::path::Path;
+
+    use super::*;
+    use crate::lint::diagnostic::Diagnostic;
+    use crate::lint::elf::TestElf;
+    use crate::lint::intent::OverrideMode;
+    use crate::lint::rule::{RuleMeta, Severity};
+    use crate::lint::rules::{ElfError, NoManualPage, SourceContainsPrebuiltWindowsBinary};
+
+    const CONTROL: &str = "Source: example\nMaintainer: Example <ex@example.com>\nStandards-Version: 4.7.2\n\nPackage: example\nArchitecture: all\nDescription: example\n extra\n";
+
+    /// A Source tree with `debian/control`, its source override file, and
+    /// `files` beside them.
+    fn source_tree(
+        overrides: &str,
+        files: &[(&str, Vec<u8>)],
+    ) -> anyhow::Result<tempfile::TempDir> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        fs::create_dir_all(root.join("debian/source"))?;
+        fs::write(root.join("debian/control"), CONTROL)?;
+        fs::write(root.join("debian/source/lintian-overrides"), overrides)?;
+        for (path, bytes) in files {
+            let file = root.join(path);
+            fs::create_dir_all(file.parent().expect("a file has a parent"))?;
+            fs::write(file, bytes)?;
+        }
+        Ok(dir)
+    }
+
+    fn lint(
+        dir: &Path,
+        selected: Vec<Code>,
+        mode: OverrideMode,
+    ) -> anyhow::Result<Vec<Diagnostic>> {
+        let intent = LintIntent {
+            target: LintTarget::SourceTree(dir.to_path_buf()),
+            selected,
+            fail_on: HashSet::from([Severity::Error]),
+            severity_remaps: HashMap::new(),
+            threads: None,
+            timings: false,
+            overrides: mode,
+        };
+        Ok(run_lint(&intent)?.diagnostics)
+    }
+
+    fn with_tag<'a>(diagnostics: &'a [Diagnostic], tag: &str) -> Vec<&'a Diagnostic> {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.tag.0 == tag)
+            .collect()
+    }
+
+    /// The Source package's ELF Tags: `elf-error` (and the unused-override it
+    /// would leave) on a patched file with a readelf error, judged and matched.
+    #[test]
+    fn source_elf_override_is_matched_by_the_patched_file_error() -> anyhow::Result<()> {
+        let elf = TestElf::executable().missing_section_headers().build();
+        let dir = source_tree("elf-error\n", &[("src/elfobject", elf)])?;
+        let diagnostics = lint(
+            dir.path(),
+            vec![ElfError::CODE, Code::from_static("LN1779")],
+            OverrideMode::Show,
+        )?;
+        assert!(
+            with_tag(&diagnostics, "unused-override").is_empty(),
+            "{diagnostics:?}"
+        );
+        let errors = with_tag(&diagnostics, "elf-error");
+        assert!(!errors.is_empty(), "{diagnostics:?}");
+        assert!(errors.iter().all(|diagnostic| diagnostic.is_overridden()));
+        Ok(())
+    }
+
+    /// The same override is unused when the patched files have no such error:
+    /// lintian's ELF check ran on the source and emitted nothing.
+    #[test]
+    fn source_elf_override_is_unused_without_a_patched_file_error() -> anyhow::Result<()> {
+        let elf = TestElf::executable().build();
+        let dir = source_tree("elf-error\n", &[("src/hello", elf)])?;
+        let diagnostics = lint(
+            dir.path(),
+            vec![ElfError::CODE, Code::from_static("LN1779")],
+            OverrideMode::Hide,
+        )?;
+        let unused = with_tag(&diagnostics, "unused-override");
+        assert_eq!(unused.len(), 1, "{diagnostics:?}");
+        assert_eq!(unused[0].message.trim_end(), "elf-error");
+        Ok(())
+    }
+
+    /// A binary-owned Tag in a source override file (device-tree-compiler's
+    /// `no-manual-page`): lintian's Documentation check does not run on a
+    /// source, so the override is unused.
+    #[test]
+    fn binary_tag_in_source_override_is_unused() -> anyhow::Result<()> {
+        let dir = source_tree("no-manual-page usr/bin/fdtoverlay\n", &[])?;
+        let diagnostics = lint(
+            dir.path(),
+            vec![NoManualPage::CODE, Code::from_static("LN1779")],
+            OverrideMode::Hide,
+        )?;
+        let unused = with_tag(&diagnostics, "unused-override");
+        assert_eq!(unused.len(), 1, "{diagnostics:?}");
+        assert_eq!(unused[0].message, "no-manual-page usr/bin/fdtoverlay");
+        Ok(())
+    }
+
+    /// A source-owned Tag in a binary's override file is judged there too.
+    #[test]
+    fn source_tag_in_binary_override_is_unused() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("example_1.0_amd64.deb");
+        crate::lint::binary_package_reader::write_test_deb_with_files(
+            &path,
+            &[(
+                "control",
+                "Package: example\nVersion: 1.0\nArchitecture: amd64\nDescription: example\n extra\n"
+                    .as_bytes(),
+            )],
+            &[(
+                "usr/share/lintian/overrides/example",
+                b"source-contains-prebuilt-windows-binary foo\n".as_slice(),
+            )],
+        )?;
+        let data = BinaryPackageData::new(path.clone())?;
+        let selected = HashSet::from([
+            Code::from_static("LN1779"),
+            SourceContainsPrebuiltWindowsBinary::CODE,
+        ]);
+        let mut stages = Vec::new();
+        apply_overrides(
+            OverrideMode::Hide,
+            &selected,
+            &judged_tags(&selected, &[]),
+            &[Processable::Binary(0, &data)],
+            &mut stages,
+        )?;
+        let unused: Vec<&Diagnostic> = stages
+            .iter()
+            .flat_map(|stage| stage.diagnostics.iter())
+            .filter(|diagnostic| diagnostic.tag.0 == "unused-override")
+            .collect();
+        assert_eq!(unused.len(), 1, "{unused:?}");
+        Ok(())
     }
 }

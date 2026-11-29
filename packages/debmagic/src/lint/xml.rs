@@ -12,9 +12,6 @@
 //! the first `/component/provides`. Paths here are XPath-like, so only
 //! elements in no namespace count, as with lintian's `findnodes`.
 
-// The Rules that read these accessors land with the appstream-metadata Tags.
-#![allow(dead_code)]
-
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 

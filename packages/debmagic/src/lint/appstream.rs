@@ -8,9 +8,6 @@
 //! [`XmlDocument`] whose parse is lazy, so the Rules that share this value
 //! parse each file once.
 
-// The Rules that read these accessors land with the appstream-metadata Tags.
-#![allow(dead_code)]
-
 use std::path::Path;
 
 use super::file_tree::FileTree;
@@ -33,11 +30,6 @@ impl AppstreamFiles {
         let metainfo = documents(tree, |path| path.parent() == Some(Path::new(METAINFO_DIR)));
         let legacy = documents(tree, |path| path.starts_with(LEGACY_DIR));
         Self { metainfo, legacy }
-    }
-
-    /// Files in `usr/share/metainfo`, in path order.
-    pub fn metainfo(&self) -> &[XmlDocument] {
-        &self.metainfo
     }
 
     /// Files in `usr/share/appdata`, in path order.

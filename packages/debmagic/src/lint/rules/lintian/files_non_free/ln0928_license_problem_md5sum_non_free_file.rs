@@ -121,12 +121,12 @@ mod tests {
     use crate::lint::file_tree::Entry;
     use crate::lint::tester::{SourcePackageCase, SourcePackageTester, TestFile};
 
-    use crate::lint::digest::{DigestAlgorithm, hex_digest};
+    use crate::lint::checksums::Hash;
 
     use super::*;
 
     fn md5_hex(bytes: &[u8]) -> String {
-        hex_digest(DigestAlgorithm::Md5, bytes)
+        Hash::Md5.hex(bytes)
     }
 
     #[test]

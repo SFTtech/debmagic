@@ -8,10 +8,10 @@ use std::sync::{Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context, bail};
 use bytes::Bytes;
-use globset::{Glob, GlobMatcher};
+use globset::GlobMatcher;
 use regex::Regex;
 
-use super::digest::{DigestAlgorithm, hex_digest};
+use super::checksums::Hash;
 use super::file_type::FileType;
 
 /// Which variant an [`Entry`] is, without its data. For filtering and matching.
@@ -71,13 +71,11 @@ impl Owner {
     }
 
     /// Lintian's `uid`.
-    #[allow(dead_code)]
     pub fn uid(&self) -> u64 {
         self.uid
     }
 
     /// Lintian's `gid`.
-    #[allow(dead_code)]
     pub fn gid(&self) -> u64 {
         self.gid
     }
@@ -415,25 +413,21 @@ impl Entry {
     }
 
     /// A regular file, a hardlink not included. Lintian's `is_regular_file`.
-    #[allow(dead_code)]
     pub fn is_regular_file(&self) -> bool {
         matches!(self, Self::RegularFile { .. })
     }
 
     /// Lintian's `is_dir`.
-    #[allow(dead_code)]
     pub fn is_dir(&self) -> bool {
         matches!(self, Self::Directory { .. })
     }
 
     /// Lintian's `is_symlink`.
-    #[allow(dead_code)]
     pub fn is_symlink(&self) -> bool {
         matches!(self, Self::Symlink { .. })
     }
 
     /// Lintian's `is_hardlink`.
-    #[allow(dead_code)]
     pub fn is_hardlink(&self) -> bool {
         matches!(self, Self::Hardlink { .. })
     }
@@ -482,11 +476,9 @@ impl Entry {
 
 /// Entries a Rule can walk as if they sat on disk.
 pub struct FileTree {
-    #[allow(dead_code)]
     root: Option<PathBuf>,
     entries: Vec<Entry>,
     /// The MD5 of each Entry, by index in `entries`, computed on first ask.
-    #[allow(dead_code)]
     md5sums: Vec<OnceLock<Option<String>>>,
 }
 
@@ -516,7 +508,6 @@ impl FileTree {
     /// hardlink's bytes. An Entry of this tree is digested once and the digest
     /// is shared by every Rule that asks. `None` for other kinds of Entry and
     /// for bytes that cannot be read.
-    #[allow(dead_code)]
     pub(crate) fn md5sum(&self, entry: &Entry) -> Option<String> {
         if !entry.is_file() {
             return None;
@@ -671,8 +662,10 @@ impl<'a, 'pat> Query<'a, 'pat> {
         self
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn glob(mut self, pattern: &str) -> anyhow::Result<Self> {
+        use globset::Glob;
+
         self.glob = Some(Glob::new(pattern)?.compile_matcher());
         Ok(self)
     }
@@ -958,12 +951,8 @@ fn classify_files(files: &[PendingFile], threads: usize) -> anyhow::Result<Vec<O
     Ok(classified)
 }
 
-#[allow(dead_code)]
 fn digest_md5(files: &FileTree, entry: &Entry) -> Option<String> {
-    files
-        .bytes(entry)
-        .ok()
-        .map(|bytes| hex_digest(DigestAlgorithm::Md5, &bytes))
+    files.bytes(entry).ok().map(|bytes| Hash::Md5.hex(&bytes))
 }
 
 fn set_file_type(entry: &mut Entry, classified: Option<FileType>) {
@@ -1481,7 +1470,7 @@ mod tests {
 #[cfg(test)]
 mod md5_tests {
     use super::*;
-    use crate::lint::digest::{DigestAlgorithm, hex_digest};
+    use crate::lint::checksums::Hash;
 
     #[test]
     fn md5sum_of_entries_is_digest_of_their_bytes() {
@@ -1494,7 +1483,7 @@ mod md5_tests {
                 Entry::symlink("link", "a.bin"),
             ],
         );
-        let expected = hex_digest(DigestAlgorithm::Md5, b"same");
+        let expected = Hash::Md5.hex(b"same");
         assert_eq!(
             tree.md5sum(tree.get("a.bin").expect("a")),
             Some(expected.clone())
@@ -1550,10 +1539,7 @@ mod md5_tests {
             )],
         );
         let foreign = Entry::regular_file("a.bin", None, Some(b"x".to_vec().into()));
-        assert_eq!(
-            tree.md5sum(&foreign),
-            Some(hex_digest(DigestAlgorithm::Md5, b"x"))
-        );
+        assert_eq!(tree.md5sum(&foreign), Some(Hash::Md5.hex(b"x")));
         assert!(tree.md5sums[0].get().is_none());
     }
 

@@ -65,7 +65,7 @@ impl Diffstat {
     }
 
     /// Whether the diff changes no file (no `.diff.gz`, or none that parses).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
     }

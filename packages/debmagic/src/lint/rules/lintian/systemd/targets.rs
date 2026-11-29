@@ -6,7 +6,6 @@
 //! test time.
 
 /// Usual `WantedBy=` targets.
-#[allow(dead_code)]
 pub(super) const USUAL_TARGETS: &[&str] = &[
     "default.target",
     "graphical.target",
@@ -17,7 +16,7 @@ pub(super) const USUAL_TARGETS: &[&str] = &[
 ];
 
 /// Obsolete `After=` targets (`syslog.target` and `dbus.target`).
-#[allow(dead_code)]
+#[cfg(test)]
 pub(super) const OBSOLETE_TARGETS: &[&str] = &["syslog.target", "dbus.target"];
 
 #[cfg(test)]

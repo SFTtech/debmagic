@@ -1,0 +1,1537 @@
+# The processable kinds lintian 2.144.0 runs each Tag's Check on: `<tag> <kind>...`,
+# from the hook subs of the Check module (lintian's Lintian::Check::run dispatch).
+# Tags with no Check of their own (lintian's unused-override) are absent. Sorted by Tag.
+
+FSSTND-dir-in-manual-page binary udeb
+FSSTND-dir-in-usr binary udeb
+FSSTND-dir-in-var binary udeb
+absolute-symbolic-link-target-in-source source binary udeb
+absolute-symlink-in-top-level-folder source binary udeb
+acute-accent-in-manual-page binary udeb
+add-component-copyright source
+adduser-with-home-var-run binary udeb
+adopted-extended-field source
+ai-agent-instructions-exist source
+aliased-location binary udeb
+alien-tag source binary udeb changes buildinfo
+alternates-not-allowed source binary udeb
+ambiguous-paragraph-in-dep5-copyright source
+ancient-libtool source
+ancient-python-version-field source binary udeb
+ansi-escape source binary udeb changes buildinfo
+anticipated-repack-count source
+apache2-configuration-files-need-conf-suffix binary udeb
+apache2-deprecated-auth-config binary udeb
+apache2-module-does-not-depend-on-apache2-api binary udeb
+apache2-module-does-not-ship-load-file binary udeb
+apache2-reverse-dependency-calls-invoke-rc.d binary udeb
+apache2-reverse-dependency-calls-wrapper-script binary udeb
+apache2-reverse-dependency-ships-file-in-not-allowed-directory binary udeb
+apache2-reverse-dependency-uses-obsolete-directory binary udeb
+apache2-unparsable-dependency binary udeb
+apache2-unsupported-dependency binary udeb
+appstream-metadata-in-legacy-location binary udeb
+appstream-metadata-invalid binary udeb
+appstream-metadata-legacy-format binary udeb
+appstream-metadata-malformed-modalias-provide binary udeb
+appstream-metadata-missing-modalias-provide binary udeb
+appstream-metadata-validation-failed binary udeb
+arch-dep-package-has-big-usr-share binary udeb
+arch-dependent-file-in-usr-share binary udeb
+arch-dependent-file-not-in-arch-specific-directory binary udeb
+arch-independent-package-contains-binary-or-object binary udeb
+arch-wildcard-in-binary-package source binary udeb changes buildinfo
+architecture-escape binary udeb
+archive-liberty-mismatch source
+aspell-package-not-arch-all source binary udeb changes buildinfo
+autotools-pkg-config-macro-not-cross-compilation-safe source
+backgrounded-test-command source
+backports-changes-missing changes
+backports-upload-has-incorrect-version-number changes
+backup-file-in-package binary udeb
+bad-distribution-in-changes-file changes
+bad-exception-format-in-dep5-copyright source
+bad-homepage source binary udeb changes buildinfo
+bad-intended-distribution source binary
+bad-jar-name source binary udeb
+bad-menu-file-name binary udeb
+bad-menu-item udeb
+bad-owner-for-doc-file binary udeb
+bad-package-name binary udeb
+bad-perm-for-file-in-etc-sudoers.d binary udeb
+bad-permissions-for-ali-file binary udeb
+bad-permissions-for-etc-cron.d-script binary udeb
+bad-permissions-for-etc-emacs-script binary udeb
+bad-provided-package-name source binary udeb
+bad-relation source binary udeb
+bad-section-in-changes-file changes
+bad-so-link-within-manual-page binary udeb
+bad-test-in-menu-item binary udeb
+bad-urgency-in-changes-file changes
+bad-version-in-relation source binary udeb
+bad-version-number source binary udeb changes buildinfo
+bad-whatis-entry binary udeb
+bash-completion-with-hashbang binary udeb
+bash-term-in-posix-shell binary udeb
+bin-sbin-mismatch binary udeb
+binaries-have-file-conflict source
+binary-arch-rules-but-pkg-is-arch-indep source
+binary-compiled-with-profiling-enabled binary udeb
+binary-contains-insecure-defaultgodebug-settings binary udeb
+binary-from-other-architecture binary udeb
+binary-has-unneeded-section binary udeb
+binary-in-etc binary udeb
+binary-nmu-debian-revision-in-source source binary udeb changes buildinfo
+binary-package-depends-on-toolchain-package source binary udeb
+binary-with-bad-dynamic-table source binary udeb
+bogus-mail-host source binary udeb changes buildinfo
+bogus-mail-host-in-debian-changelog source binary
+bogus-python-prerequisite source binary udeb
+boilerplate-copyright-format-uri source
+boolean-template-has-bogus-default source binary udeb
+brace-expansion-in-debhelper-config-file source
+breaks-without-version source binary udeb
+broken-bz2 binary udeb
+broken-gz binary udeb
+broken-link-to-undocumented binary udeb
+broken-lz binary udeb
+broken-lzma binary udeb
+broken-lzo binary udeb
+broken-xz binary udeb
+broken-zip binary udeb
+bugs-field-does-not-refer-to-debian-infrastructure source binary udeb changes buildinfo
+build-conflicts-with-build-dependency source binary udeb
+build-depends-arch-without-arch-dependent-binary source binary udeb
+build-depends-indep-without-arch-indep source binary udeb
+build-depends-on-1-revision source binary udeb
+build-depends-on-an-obsolete-java-package source binary udeb
+build-depends-on-build-essential source binary udeb
+build-depends-on-build-essential-package-without-using-version source binary udeb
+build-depends-on-dh-sysuser source binary udeb
+build-depends-on-essential-package-without-using-version source binary udeb
+build-depends-on-metapackage source binary udeb
+build-depends-on-non-build-package source binary udeb
+build-depends-on-obsolete-bootstrap source binary udeb
+build-depends-on-obsolete-package source binary udeb
+build-depends-on-python-dev-with-no-arch-any source binary udeb
+build-depends-on-specific-java-doc-package source binary udeb
+build-depends-on-versioned-berkeley-db source binary udeb
+build-path-in-manual binary udeb
+build-prerequisite-in-installable-section source
+cannot-check-whether-usr-share-doc-symlink-points-to-foreign-package source binary
+capitalization-error-in-description binary udeb
+capitalization-error-in-description-synopsis binary udeb
+capitalization-in-override-comment source binary udeb changes buildinfo
+carriage-return-line-feed source
+changed-by-invalid-for-derivative changes
+changelog-distribution-does-not-match-changes-file source binary
+changelog-empty-entry source binary
+changelog-file-missing-explicit-entry source binary
+changelog-file-not-compressed source binary
+changelog-is-dh_make-template source binary
+changelog-is-symlink source
+changelog-news-debian-mismatch source binary
+changelog-not-compressed-with-max-compression source binary
+changelog-references-temp-security-identifier source binary
+checksum-count-mismatch-in-changes-file changes
+checksum-mismatch-in-changes-file changes
+chown-with-dot binary udeb
+circular-installation-prerequisite source
+classpath-contains-relative-path source binary udeb
+clojure-package-but-not-dh-clojure source
+co-maintained-package-with-no-vcs-fields source binary udeb changes buildinfo
+codeless-jar source binary udeb
+comma-separated-files-in-dep5-copyright source
+command-in-menu-file-and-desktop-file binary udeb
+command-with-path-in-maintainer-script binary udeb
+composer-package-without-pkg-php-tools-builddep source
+composer-prerequisite source
+compressed-documentation binary udeb
+compressed-duplicate binary udeb
+compressed-symlink-with-wrong-ext source binary udeb
+concatenated-upstream-signatures source
+conffile-has-bad-file-type binary udeb
+config-does-not-load-confmodule source binary udeb
+config-file-reserved binary udeb
+configure-generated-file-in-source source
+conflicting-negation-in-source-relation source binary udeb
+conflicting-test-fields source
+conflicts-with-dependency source binary udeb
+conflicts-with-version source binary udeb
+continuous-integration/salsa/include source
+continuous-integration/salsa/invalid-yaml source
+continuous-integration/salsa/specification source
+control-file-contains-dh-make-vcs-comment source
+control-file-has-bad-owner binary udeb
+control-file-has-bad-permissions binary udeb
+control-file-is-empty binary udeb
+control-file-is-not-a-file binary udeb
+control-interpreter-in-usr-local binary udeb
+control-interpreter-without-depends binary udeb
+control-interpreter-without-predepends binary udeb
+control-tarball-compression-format binary udeb
+copyright-contains-automatically-extracted-boilerplate source binary
+copyright-contains-dh_make-todo-boilerplate source binary
+copyright-does-not-refer-to-common-license-file source binary
+copyright-file-compressed source binary
+copyright-file-contains-full-apache-2-license source binary
+copyright-file-contains-full-gfdl-license source binary
+copyright-file-contains-full-gpl-license source binary
+copyright-file-is-symlink source binary
+copyright-file-lacks-pointer-to-perl-license source binary
+copyright-has-crs source binary
+copyright-has-url-from-dh_make-boilerplate source binary
+copyright-not-using-common-license-for-apache2 source binary
+copyright-not-using-common-license-for-gfdl source binary
+copyright-not-using-common-license-for-gpl source binary
+copyright-not-using-common-license-for-lgpl source binary
+copyright-refers-to-compressed-license source binary
+copyright-refers-to-deprecated-bsd-license-file source binary
+copyright-refers-to-incorrect-directory source binary
+copyright-refers-to-nonexistent-license-file source binary
+copyright-refers-to-old-directory source binary
+copyright-refers-to-symlink-license source binary
+copyright-refers-to-versionless-license-file source binary
+copyright-with-old-dh-make-debian-copyright source binary
+copyright-without-copyright-notice source binary
+country-in-manual binary udeb
+csh-considered-harmful binary udeb
+ctrl-script binary udeb
+custom-compression-in-debian-rules source
+custom-compression-in-debian-source-options source
+custom-library-search-path binary udeb
+cute-field source
+data-tarball-compression-format binary udeb
+dbg-package-missing-depends source binary udeb
+dbus-policy-at-console binary udeb
+dbus-policy-excessively-broad binary udeb
+dbus-policy-in-etc binary udeb
+dbus-policy-without-send-destination binary udeb
+dbus-session-service-wrong-name binary udeb
+dbus-system-service-wrong-name binary udeb
+debconf-config-not-executable source binary udeb
+debconf-is-not-a-registry source binary udeb
+debconf-translation-using-general-list source
+debhelper-autoscript-in-maintainer-scripts binary udeb
+debhelper-base-compat-level-is-missing source
+debhelper-but-no-misc-depends source
+debhelper-compat-file-contains-multiple-levels source
+debhelper-compat-file-is-empty source
+debhelper-compat-level source
+debhelper-compat-not-a-number source
+debhelper-compat-virtual-relation source
+debhelper-tools-from-autotools-dev-are-deprecated source
+debian-adds-arch-control-dir source
+debian-adds-arch-inventory-file source
+debian-adds-bts-control-dir source
+debian-adds-bzr-control-dir source
+debian-adds-cvs-conflict-copy source
+debian-adds-cvs-control-dir source
+debian-adds-editor-backup-file source
+debian-adds-git-control-dir source
+debian-adds-hg-control-dir source
+debian-adds-hg-tags-file source
+debian-adds-patch-failure-file source
+debian-adds-quilt-control-dir source
+debian-adds-svk-commit-file source
+debian-adds-svn-commit-file source
+debian-adds-svn-conflict-file source
+debian-adds-svn-control-dir source
+debian-build-system source
+debian-changelog-file-contains-obsolete-user-emacs-settings source binary
+debian-changelog-file-is-a-symlink source binary
+debian-changelog-file-missing-or-wrong-name source binary
+debian-changelog-has-wrong-day-of-week source binary
+debian-changelog-line-too-long source binary
+debian-changelog-line-too-short source binary
+debian-control-file-is-a-symlink source
+debian-control-has-dbgsym-package source
+debian-control-has-empty-field source
+debian-control-has-obsolete-dbg-package source
+debian-control-has-unusual-field-spacing source
+debian-control-repeats-field-name-in-value source
+debian-copyright-is-symlink source binary
+debian-files-list-in-source source
+debian-news-entry-has-strange-distribution source binary
+debian-news-entry-has-unknown-version source binary
+debian-news-entry-uses-asterisk source binary
+debian-news-file-not-compressed source binary
+debian-pycompat-is-obsolete source
+debian-pyversions-is-obsolete source
+debian-revision-is-zero source binary udeb changes buildinfo
+debian-revision-not-well-formed source binary udeb changes buildinfo
+debian-rules-calls-debhelper-in-odd-order source
+debian-rules-calls-nproc source
+debian-rules-calls-pwd source
+debian-rules-contains-unnecessary-get-orig-source-target source
+debian-rules-defines-dpkg-build-api source
+debian-rules-ignores-make-clean-error source
+debian-rules-is-dh_make-template source
+debian-rules-is-symlink source
+debian-rules-missing-recommended-target source
+debian-rules-missing-required-target source
+debian-rules-not-a-makefile source
+debian-rules-not-executable source
+debian-rules-parses-dpkg-parsechangelog source
+debian-rules-passes-version-info-to-dh_shlibdeps source
+debian-rules-sets-DEB_BUILD_OPTIONS source
+debian-rules-sets-DH_COMPAT source
+debian-rules-sets-dpkg-architecture-variable source
+debian-rules-should-not-set-CFLAGS-from-noopt source
+debian-rules-should-not-use-DH_EXTRA_ADDONS source
+debian-rules-should-not-use-sanitize-all-buildflag source
+debian-rules-updates-control-automatically source
+debian-rules-uses-as-needed-linker-flag source
+debian-rules-uses-deb-build-opts source
+debian-rules-uses-deprecated-makefile source
+debian-rules-uses-deprecated-systemd-override source
+debian-rules-uses-installed-python-versions source
+debian-rules-uses-special-shell-variable source
+debian-rules-uses-supported-python-versions-without-python-all-build-depends source
+debian-rules-uses-unnecessary-dh-argument source
+debian-rules-uses-wrong-environment-variable source
+debian-tests-control-autodep8-is-obsolete source
+debian-upstream-obsolete-path source
+debian-watch-contains-dh_make-template source
+debian-watch-could-verify-download source
+debian-watch-does-not-check-openpgp-signature source
+debian-watch-file-is-missing source
+debian-watch-file-pubkey-file-is-missing source
+debian-watch-file-specifies-old-upstream-version source
+debian-watch-file-specifies-wrong-upstream-version source
+debian-watch-file-standard source
+debian-watch-file-uses-deprecated-githubredir source
+debian-watch-file-uses-deprecated-sf-redirector-method source
+debian-watch-lacks-sourceforge-redirector source
+debian-watch-line-invalid source
+debian-watch-mangles-debian-version-improperly source
+debian-watch-mangles-upstream-version-improperly source
+debian-watch-not-mangling-version source
+debian-watch-upstream-component source
+debian-watch-uses-insecure-uri source
+debug-file-with-no-debug-symbols binary udeb
+debug-package-for-multi-arch-same-pkg-not-coinstallable source
+debug-suffix-not-dbg binary udeb
+debug-symbol-migration-possibly-complete source
+debug-symbols-directly-in-usr-lib-debug binary udeb
+debug-symbols-not-detached binary udeb
+declare-python-versions-for-test source
+declares-possibly-conflicting-debhelper-compat-versions source
+default-mta-dependency-does-not-specify-mail-transport-agent source binary udeb
+default-mta-dependency-not-listed-first source binary udeb
+dep3-format-patch-author-or-from-is-better source
+dep5-copyright-license-name-not-unique source
+dep5-file-paragraph-references-header-paragraph source
+dependency-is-not-multi-archified source
+depends-exclusively-on-makedev source binary udeb
+depends-on-essential-package-without-using-version source binary udeb
+depends-on-libdb1-compat source binary udeb
+depends-on-metapackage source binary udeb
+depends-on-misc-pre-depends source
+depends-on-obsolete-bootstrap source binary udeb
+depends-on-obsolete-package source binary udeb
+depends-on-old-emacs source binary udeb
+depends-on-packaging-dev source binary udeb
+depends-on-python-minimal source binary udeb
+depends-on-specific-java-doc-package source binary udeb
+deprecated-configure-filename source
+deprecated-debian-control-field source
+description-contains-dh-make-perl-template binary udeb
+description-contains-homepage binary udeb
+description-contains-invalid-control-statement binary udeb
+description-contains-tabs binary udeb
+description-is-debmake-template binary udeb
+description-is-dh_make-template binary udeb
+description-is-pkg-name binary udeb
+description-mentions-planned-features binary udeb
+description-possibly-contains-homepage binary udeb
+description-starts-with-leading-spaces binary udeb
+description-starts-with-package-name binary udeb
+description-synopsis-is-duplicated binary udeb
+description-synopsis-is-empty binary udeb
+description-synopsis-starts-with-article binary udeb
+description-too-short binary udeb
+desktop-command-not-in-package binary udeb
+desktop-contains-deprecated-key binary udeb
+desktop-entry-contains-deprecated-key binary udeb
+desktop-entry-contains-encoding-key binary udeb
+desktop-entry-contains-unknown-key binary udeb
+desktop-entry-file-has-crs binary udeb
+desktop-entry-invalid-category binary udeb
+desktop-entry-lacks-icon-entry binary udeb
+desktop-entry-lacks-keywords-entry binary udeb
+desktop-entry-lacks-main-category binary udeb
+desktop-entry-limited-to-environments binary udeb
+desktop-entry-missing-required-key binary udeb
+desktop-entry-unknown-type binary udeb
+desktop-entry-uses-reserved-category binary udeb
+desktop-file-in-wrong-dir binary udeb
+desktop-mime-but-no-exec-code binary udeb
+development-package-ships-elf-binary-in-path binary udeb
+dfsg-version-in-native-package source
+dfsg-version-misspelled source
+dfsg-version-with-period source
+dfsg-version-with-tilde source
+dh-clean-k-is-deprecated source
+dh-exec-install-not-allowed-here source
+dh-exec-private-helper source
+dh-exec-script-without-dh-exec-features source
+dh-exec-subst-unknown-variable source
+dh-exec-useless-usage source
+dh-install-instead-of-dh-installmodules source binary udeb
+dh-make-template-in-source source
+dh-quilt-addon-but-quilt-source-format source
+dh_installmanpages-is-obsolete source
+dir-in-usr-local binary udeb
+dir-or-file-in-build-tree binary udeb
+dir-or-file-in-etc-opt binary udeb
+dir-or-file-in-home binary udeb
+dir-or-file-in-mnt binary udeb
+dir-or-file-in-opt binary udeb
+dir-or-file-in-run binary udeb
+dir-or-file-in-srv binary udeb
+dir-or-file-in-tmp binary udeb
+dir-or-file-in-var-lock binary udeb
+dir-or-file-in-var-run binary udeb
+dir-or-file-in-var-www binary udeb
+direct-changes-in-diff-but-no-patch-system source
+directory-in-etc-sv-directory-without-executable-run-script binary udeb
+directory-in-modprobe.d source binary udeb
+distant-prerequisite-in-shlibs binary udeb
+distribution-and-changes-mismatch changes
+distribution-and-experimental-mismatch changes
+diversion-for-unknown-file binary udeb
+django-package-does-not-depend-on-django source binary udeb
+dm-upload-allowed-is-obsolete source binary udeb changes buildinfo
+doc-base-abstract-field-is-template binary udeb
+doc-base-abstract-field-separator-extra-whitespace binary udeb
+doc-base-abstract-might-contain-extra-leading-whitespace binary udeb
+doc-base-document-field-ends-in-whitespace binary udeb
+doc-base-document-field-not-in-first-line binary udeb
+doc-base-file-lacks-required-field binary udeb
+doc-base-file-no-format binary udeb
+doc-base-file-no-format-section binary udeb
+doc-base-file-no-index binary udeb
+doc-base-file-references-missing-file binary udeb
+doc-base-file-references-wrong-path binary udeb
+doc-base-file-separator-extra-whitespace binary udeb
+doc-base-file-syntax-error binary udeb
+doc-base-file-unknown-field binary udeb
+doc-base-file-unknown-format binary udeb
+doc-base-index-references-multiple-files binary udeb
+doc-base-invalid-document-field binary udeb
+doc-base-unknown-section binary udeb
+doc-base-uses-applications-section binary udeb
+doc-package-depends-on-main-package source binary udeb
+documentation-package-not-architecture-independent source binary udeb changes buildinfo
+dot-before-repack-count source
+doubly-armored-upstream-signature source
+dpkg-build-api-level source
+drop-python-version-declaration source
+duplicate-changelog-files binary udeb
+duplicate-conffile binary udeb
+duplicate-contact source binary udeb changes buildinfo
+duplicate-entry-in-symbols-control-file binary udeb
+duplicate-field-in-doc-base binary udeb
+duplicate-font-file binary udeb
+duplicate-format-in-doc-base binary udeb
+duplicate-globbing-patterns source
+duplicate-in-shlibs binary udeb
+duplicate-key-in-desktop binary udeb
+duplicate-long-description source
+duplicate-long-description-in-template source binary udeb
+duplicate-override-context source binary udeb changes buildinfo
+duplicate-p3dist-override source
+duplicate-packaging-file source
+duplicate-short-description source
+duplicate-tag-in-menu binary udeb
+duplicate-updaterc.d-calls-in-postinst binary udeb
+duplicate-updaterc.d-calls-in-postrm binary udeb
+elevated-privileges binary udeb
+elf-error source binary udeb
+elf-maintainer-script binary udeb
+elf-warning source binary udeb
+emacsen-common-without-dh-elpa binary udeb
+embedded-feedparser-library binary udeb
+embedded-javascript-library binary udeb
+embedded-library binary udeb
+embedded-pear-module binary udeb
+embedded-php-library binary udeb
+embedded-script-includes-copyright-statement source
+empty-binary-package binary udeb
+empty-debian-tests-control source
+empty-field source binary udeb changes buildinfo
+empty-manual-page binary udeb
+empty-rust-library-declares-provides source binary udeb
+empty-shared-library-symbols binary udeb
+empty-shlibs binary udeb
+empty-short-license-in-dep5-copyright source
+empty-translated-choices source binary udeb
+empty-udeb-package binary udeb
+empty-upstream-sources source
+epoch-change-without-comment source binary
+epoch-changed-but-upstream-version-did-not-go-backwards source binary
+essential-in-source-package source binary udeb changes buildinfo
+essential-no-not-needed source binary udeb changes buildinfo
+example-incorrect-path-for-interpreter binary udeb
+example-interpreter-in-usr-local binary udeb
+example-interpreter-not-absolute binary udeb
+example-script-uses-bin-env binary udeb
+example-script-uses-deprecated-nodejs-location binary udeb
+example-script-without-interpreter binary udeb
+example-shell-script-fails-syntax-check binary udeb
+example-unusual-interpreter binary udeb
+example-wrong-path-for-interpreter binary udeb
+excessive-debhelper-overrides source
+excessive-priority-for-library-package source binary udeb changes buildinfo
+executable-debhelper-file-without-being-executable source
+executable-desktop-file binary udeb
+executable-in-usr-lib binary udeb
+executable-in-usr-share-doc binary udeb
+executable-in-usr-share-docbase binary udeb
+executable-is-not-world-readable binary udeb
+executable-jar-without-main-class source binary udeb
+executable-manual-page binary udeb
+executable-menu-file binary udeb
+executable-not-elf-or-script binary udeb
+executable-stack-in-shared-library binary udeb
+experimental-to-unstable-without-comment source binary
+explicit-default-in-package-type binary udeb
+explicitly-armored-upstream-signature source
+extended-description-contains-empty-paragraph binary udeb
+extended-description-is-empty binary udeb
+extended-description-is-probably-too-short binary udeb
+extended-description-line-too-long binary udeb
+extra-license-file binary udeb
+extra-whitespace-around-name-in-changelog-trailer source
+faulty-debian-qa-group-address source binary udeb changes buildinfo
+faulty-debian-qa-group-phrase source binary udeb changes buildinfo
+field-too-long source binary udeb changes buildinfo
+file-contains-fixme-placeholder source
+file-directly-in-usr-share binary udeb
+file-directly-in-usr-share-doc binary udeb
+file-in-discouraged-x11-font-directory binary udeb
+file-in-etc-modprobe.d source binary udeb
+file-in-etc-not-marked-as-conffile binary udeb
+file-in-etc-rc.d-marked-as-conffile binary udeb
+file-in-root-and-usr binary udeb
+file-in-unknown-x11-font-directory binary udeb
+file-in-unusual-dir binary udeb
+file-in-usr-lib-sgml binary udeb
+file-in-usr-lib-site-python source binary udeb
+file-in-usr-local binary udeb
+file-in-usr-marked-as-conffile binary udeb
+file-included-already source
+file-missing-in-md5sums binary udeb
+file-name-contains-wildcard-character source binary udeb
+file-name-ends-in-whitespace source binary udeb
+file-name-in-PATH-is-not-ASCII source binary udeb
+file-references-package-build-path binary udeb
+file-size-mismatch-in-changes-file changes
+file-without-copyright-information source
+files-excluded-without-copyright-format-1.0 source
+font-in-non-font-package binary udeb
+font-outside-font-dir binary udeb
+font-package-not-multi-arch-foreign source binary udeb changes buildinfo
+forbidden-config-interpreter binary udeb
+forbidden-postrm-interpreter binary udeb
+format-3.0-but-debian-changes-patch source
+game-outside-section binary udeb
+gawk-script-but-no-gawk-dep binary udeb
+generated-file source
+gfortran-module-does-not-declare-version binary udeb
+gir-in-arch-all-package source binary udeb
+gir-missing-typelib-dependency source binary udeb
+gir-package-name-does-not-match source binary udeb
+gir-section-not-libdevel source binary udeb
+git-patches-not-exported source
+global-data-in-games-directory binary udeb
+global-files-wildcard-not-first-paragraph-in-dep5-copyright source
+globbing-patterns-out-of-order source
+go-library-package-does-not-include-version source
+groff-message binary udeb
+gzip-file-is-not-multi-arch-same-safe binary udeb
+hardening-no-bindnow binary udeb
+hardening-no-fortify-functions binary udeb
+hardening-no-pie binary udeb
+hardening-no-relro binary udeb
+header-has-overly-generic-name binary udeb
+helper-templates-in-copyright source binary
+homepage-field-uses-insecure-uri source binary udeb changes buildinfo
+homepage-for-bioconductor-package-not-canonical source binary udeb changes buildinfo
+homepage-for-cpan-package-contains-version source binary udeb changes buildinfo
+homepage-for-cran-package-not-canonical source binary udeb changes buildinfo
+homepage-github-url-ends-with-dot-git source binary udeb changes buildinfo
+homepage-gitlab-url-ends-with-dot-git source binary udeb changes buildinfo
+homepage-in-binary-package source binary udeb changes buildinfo
+homepage-refers-to-filesystem-listing source binary udeb changes buildinfo
+homepage-refers-to-obsolete-debian-infrastructure source binary udeb changes buildinfo
+homepage-salsa-url-ends-with-dot-git source binary udeb changes buildinfo
+html-changelog-without-text-version source binary
+hyphen-file source binary udeb
+hyphen-in-upstream-part-of-debian-changelog-version source binary
+icon-size-and-directory-name-mismatch binary udeb
+illegal-multi-arch-value source binary udeb changes buildinfo
+illegal-runtime-test-name source
+illegal-variable source
+image-file-has-conflicting-name binary udeb
+image-file-has-unexpected-name binary udeb
+image-file-in-usr-lib binary udeb
+improbable-bug-number-in-closes source binary
+incompatible-java-bytecode-format source binary udeb
+incomplete-creative-commons-license source
+inconsistent-appstream-metadata-license source
+inconsistent-maintainer source changes
+incorrect-libdir-in-la-file binary udeb
+incorrect-locale-code binary udeb
+incorrect-naming-of-pkcs11-module binary udeb
+incorrect-packaging-filename source
+incorrect-path-for-interpreter binary udeb
+info-document-has-wrong-extension binary
+info-document-missing-dir-entry binary
+info-document-missing-dir-section binary
+info-document-missing-image-file binary
+info-document-not-compressed binary
+info-document-not-compressed-with-gzip binary
+info-document-not-compressed-with-max-compression binary
+init-d-script-stops-in-s-runlevel binary udeb
+init-script-is-not-a-file binary udeb
+init.d-script-contains-skeleton-template-content binary udeb
+init.d-script-depends-on-all-virtual-facility binary udeb
+init.d-script-depends-on-unknown-virtual-facility binary udeb
+init.d-script-does-not-implement-required-option binary udeb
+init.d-script-does-not-implement-status-option binary udeb
+init.d-script-does-not-provide-itself binary udeb
+init.d-script-does-not-source-init-functions binary udeb
+init.d-script-has-bad-lsb-line binary udeb
+init.d-script-has-bad-start-runlevel binary udeb
+init.d-script-has-bad-stop-runlevel binary udeb
+init.d-script-has-conflicting-start-stop binary udeb
+init.d-script-has-duplicate-lsb-keyword binary udeb
+init.d-script-has-duplicate-lsb-section binary udeb
+init.d-script-has-unknown-lsb-keyword binary udeb
+init.d-script-has-unterminated-lsb-section binary udeb
+init.d-script-missing-dependency-on-local_fs binary udeb
+init.d-script-missing-lsb-keyword binary udeb
+init.d-script-missing-lsb-section binary udeb
+init.d-script-missing-lsb-short-description binary udeb
+init.d-script-missing-start binary udeb
+init.d-script-not-included-in-package binary udeb
+init.d-script-not-marked-as-conffile binary udeb
+init.d-script-possible-missing-stop binary udeb
+init.d-script-provides-virtual-facility binary udeb
+init.d-script-should-always-start-service binary udeb
+init.d-script-sourcing-without-test binary udeb
+init.d-script-starts-in-stop-runlevel binary udeb
+init.d-script-uses-usr-interpreter binary udeb
+initial-upload-closes-no-bugs source binary
+insecure-copyright-format-uri source
+install-info-used-in-maintainer-script binary udeb
+installable-field-mirrors-source source
+interpreter-in-usr-local binary udeb
+interpreter-not-absolute binary udeb
+intra-source-package-circular-dependency source
+invalid-arch-string-in-source-relation source binary udeb
+invalid-date-in-debian-changelog source binary
+invalid-dep3-format-patch-bug-field-default-value source
+invalid-dep3-format-patch-bug-not-contain-url source
+invalid-dep3-format-patch-maybe-bug-debian source
+invalid-dep3-format-patch-no-description-and-subject source
+invalid-dep3-format-patch-no-origin source
+invalid-dep3-format-patch-origin-field-default-value source
+invalid-dep3-format-patch-wrong-bug-debian-url source
+invalid-dep3-format-patch-wrong-last-update source
+invalid-escape-sequence-in-dep5-copyright source
+invalid-field-for-derivative source
+invalid-override-restriction source binary udeb changes buildinfo
+invalid-po-file source
+invalid-potfiles-in source
+invalid-profile-name-in-build-profiles-field source
+invalid-profile-name-in-source-relation source binary udeb
+invalid-short-name-in-dep5-copyright source
+invalid-standards-version source
+invalid-systemd-documentation binary udeb
+invalid-template-id-in-symbols-file binary udeb
+invalid-value-in-built-using-field source binary udeb changes buildinfo
+invalid-value-in-static-built-using-field source binary udeb changes buildinfo
+invalid-version-number-for-derivative source
+invalid-versioned-provides source binary udeb
+isdefault-flag-is-deprecated source binary udeb
+jar-contains-source source binary udeb
+jar-not-in-usr-share source binary udeb
+javalib-but-no-public-jars source binary udeb
+kill-mode-none binary udeb
+killall-is-dangerous binary udeb
+lacks-ldconfig-trigger binary udeb
+lacks-unversioned-link-to-shared-library binary udeb
+lacks-versioned-link-to-shared-library binary udeb
+latest-changelog-entry-without-new-date source binary
+latest-debian-changelog-entry-reuses-existing-version source binary
+latest-debian-changelog-entry-without-new-date source binary
+ldconfig-escape binary udeb
+ldconfig-symlink-is-not-a-symlink binary udeb
+ldconfig-symlink-referencing-wrong-file binary udeb
+lengthy-symlink source binary udeb
+lib-recommends-documentation source binary udeb
+libapp-perl-package-name binary udeb
+libmodule-build-perl-needs-to-be-in-build-depends source binary udeb
+libmodule-build-tiny-perl-needs-to-be-in-build-depends source binary udeb
+library-in-root-and-usr binary udeb
+license-file-listed-in-debian-copyright source
+license-problem-cc-by-nc-sa source
+license-problem-font-adobe-copyrighted-fragment binary udeb
+license-problem-font-adobe-copyrighted-fragment-no-credit binary udeb
+license-problem-gfdl-invariants source
+license-problem-gfdl-invariants-empty source
+license-problem-gfdl-non-official-text source
+license-problem-json-evil source
+license-problem-md5sum-non-distributable-file source
+license-problem-md5sum-non-free-file source binary udeb
+license-problem-non-free-RFC source
+license-problem-non-free-RFC-BCP78 source
+license-problem-non-free-img-lenna source
+license-problem-nvidia-intellectual source
+license-problem-old-unicode source
+license-problem-undefined-license source
+link-to-shared-library-in-wrong-package binary udeb
+linked-with-obsolete-library binary udeb
+loads-obsolete-confmodule source binary udeb
+locale-uses-language-group-code binary udeb
+macos-ds-store-file-in-package binary udeb
+macos-resource-fork-file-in-package binary udeb
+magic-arch-in-arch-list source binary udeb changes buildinfo
+mail-address-loops-or-bounces source binary udeb changes buildinfo
+mail-contact source binary udeb changes buildinfo
+mail-transport-agent-dependency-does-not-specify-default-mta source binary udeb
+mailing-list-on-alioth source binary udeb changes buildinfo
+maintainer-also-in-uploaders source binary udeb changes buildinfo
+maintainer-desktop-entry source
+maintainer-manual-page source
+maintainer-script-calls-chown-improperly binary udeb
+maintainer-script-calls-gconftool binary udeb
+maintainer-script-calls-init-script-directly binary udeb
+maintainer-script-calls-install-sgmlcatalog binary udeb
+maintainer-script-calls-service binary udeb
+maintainer-script-calls-start-stop-daemon binary udeb
+maintainer-script-calls-systemctl binary udeb
+maintainer-script-changes-ld-so-conf binary udeb
+maintainer-script-changes-netbase binary udeb
+maintainer-script-does-not-check-for-existence-of-installdocs binary udeb
+maintainer-script-does-not-check-for-existence-of-updatemenus binary udeb
+maintainer-script-empty binary udeb
+maintainer-script-has-invalid-update-inetd-options binary udeb
+maintainer-script-has-unexpanded-debhelper-token binary udeb
+maintainer-script-hides-init-failure binary udeb
+maintainer-script-ignores-errors binary udeb
+maintainer-script-interpreter binary udeb
+maintainer-script-lacks-debhelper-token source
+maintainer-script-modifies-inetd-conf binary udeb
+maintainer-script-needs-depends-on-adduser binary udeb
+maintainer-script-needs-depends-on-gconf2 binary udeb
+maintainer-script-needs-depends-on-ucf binary udeb
+maintainer-script-needs-depends-on-update-inetd binary udeb
+maintainer-script-needs-depends-on-xfonts-utils binary udeb
+maintainer-script-needs-depends-on-xml-core binary udeb
+maintainer-script-removes-device-files binary udeb
+maintainer-script-sets-alternative-improperly binary udeb
+maintainer-script-should-not-parse-etc-passwd-or-group binary udeb
+maintainer-script-should-not-use-dpkg-maintscript-helper binary udeb
+maintainer-script-should-not-use-piuparts-variable binary udeb
+maintainer-script-supports-ancient-package-version binary udeb
+maintainer-script-switches-dir-to-symlink-unsafely binary udeb
+maintainer-script-updates-fontconfig-cache-improperly binary udeb
+maintainer-script-without-set-e binary udeb
+maintainer-shell-script-fails-syntax-check binary udeb
+maintainer-upload-has-incorrect-version-number source
+maintscript-calls-ldconfig binary udeb
+maintscript-includes-maint-script-parameters source
+making-assumptions-about-interfaces-in-templates source binary udeb
+malformed-changes-file source changes
+malformed-deb-archive binary udeb
+malformed-debian-changelog-version source binary
+malformed-dm-upload-allowed source binary udeb changes buildinfo
+malformed-md5sums-control-file binary udeb
+malformed-override source binary udeb changes buildinfo
+malformed-prompt-in-templates source binary udeb
+malformed-python-version source binary udeb
+malformed-question-in-templates source binary udeb
+malformed-template-name source binary udeb
+malformed-title-in-templates source binary udeb
+manual-page-for-system-command binary udeb
+manual-page-from-template binary udeb
+manual-page-in-udeb binary udeb
+manual-page-with-generic-name binary udeb
+maven-plugin-in-usr-share-java source binary udeb
+mawk-script-but-no-mawk-dep binary udeb
+md5sum-mismatch binary udeb
+md5sums-lists-nonexistent-file binary udeb
+menu-command-not-in-package binary udeb
+menu-file-in-usr-lib binary udeb
+menu-icon-cannot-be-parsed binary udeb
+menu-icon-missing binary udeb
+menu-icon-not-in-xpm-format binary udeb
+menu-icon-too-big binary udeb
+menu-icon-uses-relative-path binary udeb
+menu-item-contains-unknown-tag binary udeb
+menu-item-creates-new-root-section binary udeb
+menu-item-creates-new-section binary udeb
+menu-item-missing-required-tag binary udeb
+menu-item-needs-dwww binary udeb
+menu-item-needs-tag-has-unknown-value binary udeb
+menu-item-uses-apps-games-section binary udeb
+menu-item-uses-apps-section binary udeb
+menu-item-uses-icon-none binary udeb
+menu-item-uses-windowmanagers-section binary udeb
+menu-method-lacks-include binary udeb
+mismatch-translated-choices source binary udeb
+misnamed-po-file source
+misplaced-extra-member-in-deb binary udeb
+misplaced-systemd-tmpfiles binary udeb
+missing-build-dependency-for-dh-addon source
+missing-build-dependency-for-dh_-command source
+missing-build-depends-for-clean-target-in-debian-rules source
+missing-call-to-dpkg-maintscript-helper binary udeb
+missing-call-to-update-fonts binary udeb
+missing-conffile binary udeb
+missing-debconf-dependency source binary udeb
+missing-debconf-dependency-for-preinst source binary udeb
+missing-debian-source-format source
+missing-debian-watch-file-standard source
+missing-dep-for-interpreter binary udeb
+missing-dep-on-jarwrapper source binary udeb
+missing-dependency-on-libc binary udeb
+missing-dependency-on-libstdc++ binary udeb
+missing-dependency-on-numpy-abi binary udeb
+missing-dependency-on-perlapi binary udeb
+missing-dependency-on-phpapi binary udeb
+missing-depends-on-sensible-utils binary udeb
+missing-explanation-for-contrib-or-non-free-package source
+missing-explanation-for-repacked-upstream-tarball source
+missing-field-in-dep5-copyright source
+missing-file-from-potfiles-in source
+missing-intermediate-directory binary udeb
+missing-license-paragraph-in-dep5-copyright source
+missing-license-text-in-dep5-copyright source
+missing-manifest source binary udeb
+missing-notice-file-for-apache-license source
+missing-pkg-php-tools-addon source
+missing-pkg-php-tools-buildsystem source
+missing-potfiles-in source
+missing-prerequisite-for-gfortran-module binary udeb
+missing-prerequisite-for-pyproject-backend source binary udeb
+missing-runtime-test-file source
+missing-separator-between-items source
+missing-static-built-using-field-for-golang-package source
+missing-systemd-service-for-init.d-rcS-script binary udeb
+missing-systemd-service-for-init.d-script binary udeb
+missing-systemd-timer-for-cron-script binary udeb
+missing-templates-pot source
+missing-tests-control source
+missing-vcs-browser-field source binary udeb changes buildinfo
+missing-xs-go-import-path-for-golang-package source
+misspelled-closes-bug source binary
+mknod-in-maintainer-script binary udeb
+multi-arch-same-package-calls-pycompile binary udeb
+multi-arch-same-package-has-arch-specific-overrides source binary udeb changes buildinfo
+multiarch-foreign-cmake-file binary udeb
+multiarch-foreign-pkgconfig binary udeb
+multiarch-foreign-shared-library binary udeb
+multiarch-foreign-static-library binary udeb
+multiline-architecture-field source
+multiline-field source binary udeb changes buildinfo
+multiple-debian-watch-file-standards source
+multiple-distributions-in-changes-file changes
+named-copyright-for-single-installable source binary
+national-encoding source binary udeb
+native-source-file-without-utf8-name source binary udeb
+needless-dependency-on-jre source binary udeb
+needless-suggest-recommend-libservlet-java source binary udeb
+needlessly-depends-on-awk source binary udeb
+nested-examples-directory binary udeb
+new-essential-package source binary udeb changes buildinfo
+new-package-should-not-package-python2-module source binary udeb
+new-package-uses-date-based-version-number source binary
+newer-debconf-templates source
+newer-standards-version source
+nfs-temporary-file-in-package binary udeb
+nmu-in-changelog source
+no-changelog source binary
+no-code-sections binary udeb
+no-complete-debconf-translation source
+no-copyright-file source binary
+no-ctrl-scripts binary udeb
+no-debconf-config source binary udeb
+no-debconf-templates source binary udeb
+no-debian-changes source
+no-debian-copyright-in-source source binary
+no-dep5-copyright source
+no-dh-sequencer source
+no-english-manual-page binary udeb
+no-homepage-field source binary udeb changes buildinfo
+no-human-maintainers source changes
+no-manual-page binary udeb
+no-md5sums-control-file binary udeb
+no-newline-at-end source
+no-nmu-in-changelog source
+no-op-testsuite source
+no-phrase source binary udeb changes buildinfo
+no-qa-in-changelog source
+no-shlibs binary udeb
+no-source-section source
+no-strong-digests-in-dsc source
+no-symbols-control-file binary udeb
+no-template-description source binary udeb
+no-template-name source binary udeb
+no-template-type source binary udeb
+no-tests source
+no-versioned-debhelper-prerequisite source
+node-package-install-in-nodejs-rootdir source binary udeb
+nodejs-lock-file source binary udeb
+nodejs-missing-version-override source binary udeb
+nodejs-module source binary udeb
+nodejs-module-installed-in-bad-directory source binary udeb
+nodejs-module-installed-in-usr-lib source binary udeb
+nodejs-module-not-declared source binary udeb
+non-conf-file-in-modprobe.d source binary udeb
+non-consecutive-debian-revision source binary
+non-debug-file-in-debug-package binary udeb
+non-empty-dependency_libs-in-la-file binary udeb
+non-etc-file-marked-as-conffile binary udeb
+non-free-flash source binary udeb
+non-multi-arch-lib-dir binary udeb
+non-standard-apache2-configuration-name binary udeb
+non-standard-apache2-module-package-name binary udeb
+non-standard-dir-in-usr binary udeb
+non-standard-dir-in-var binary udeb
+non-standard-dir-perm binary udeb
+non-standard-executable-perm binary udeb
+non-standard-file-perm binary udeb
+non-standard-file-permissions-for-etc-init.d-script binary udeb
+non-standard-game-executable-perm binary udeb
+non-standard-setuid-executable-perm binary udeb
+non-standard-toplevel-dir binary udeb
+non-virtual-facility-in-initd-script binary udeb
+non-wm-in-windowmanager-menu-section binary udeb
+non-wm-module-in-wm-modules-menu-section binary udeb
+not-allowed-control-file binary udeb
+not-binnmuable-all-depends-any source
+not-binnmuable-any-depends-all source
+not-binnmuable-any-depends-any source
+not-using-po-debconf source
+number-of-patches source
+obsolete-command-in-modprobe.d-file source binary udeb
+obsolete-comments-style-in-php-ini binary udeb
+obsolete-crypt-alias binary udeb
+obsolete-debian-watch-file-standard source
+obsolete-des-encryption binary udeb
+obsolete-field-in-dep5-copyright source
+obsolete-relation-form source binary udeb
+obsolete-relation-form-in-source source
+obsolete-runtime-tests-restriction source
+obsolete-url-in-packaging source
+obsolete-vim-addon-manager binary udeb
+ocaml-custom-executable binary udeb
+ocaml-dangling-cmi binary udeb
+ocaml-dangling-cmx binary udeb
+ocaml-dangling-cmxa binary udeb
+ocaml-dangling-cmxs binary udeb
+ocaml-dev-file-in-nondev-package binary udeb
+ocaml-dev-file-not-in-usr-lib-ocaml binary udeb
+ocaml-meta-without-suggesting-findlib binary udeb
+ocaml-stray-cmo binary udeb
+odd-historical-debian-changelog-version source binary
+odd-mark-in-description binary udeb
+odd-permissions-on-shared-library binary udeb
+odd-place-for-manual-page binary udeb
+odd-static-library-name binary udeb
+old-devhelp-standard binary udeb
+old-fsf-address-in-copyright-file source binary
+old-python-version-field source binary udeb
+old-source-override-location binary udeb
+old-style-config-script binary udeb
+old-style-config-script-multiarch-path binary udeb
+old-style-config-script-multiarch-path-arch-all binary udeb
+older-debian-watch-file-standard source
+older-source-format source
+omitted-systemd-service-for-init.d-script binary udeb
+openpgp-file-has-implementation-specific-extension binary udeb
+opentype-font-prohibits-installable-embedding binary udeb
+opentype-font-wrong-filename binary udeb
+ored-build-depends-on-obsolete-package source binary udeb
+ored-depends-on-obsolete-package source binary udeb
+orig-tarball-contains-ancient-file source binary udeb
+orig-tarball-missing-upstream-signature source
+orphaned-diversion binary udeb
+orphaned-package-maintained-in-private-space source binary udeb changes buildinfo
+orphaned-package-not-maintained-in-debian-infrastructure source binary udeb changes buildinfo
+out-of-date-copyright-format-uri source
+out-of-date-standards-version source
+outdated-relation-in-shlibs binary udeb
+output-of-updaterc.d-not-redirected-to-dev-null binary udeb
+override-file-in-wrong-location binary udeb
+override-file-in-wrong-package binary udeb
+override_dh_auto_test-does-not-check-DEB_BUILD_OPTIONS source
+override_dh_clean-does-not-call-dh_clean source
+override_dh_fixperms-does-not-call-dh_fixperms source
+package-builds-dbg-and-dbgsym-variants changes
+package-contains-ancient-file source binary udeb
+package-contains-broken-symlink-wildcard binary udeb
+package-contains-bts-control-dir binary udeb
+package-contains-cmake-private-file source binary udeb
+package-contains-compiled-font-file binary udeb
+package-contains-compiled-glib-schema source binary udeb
+package-contains-documentation-outside-usr-share-doc binary udeb
+package-contains-empty-directory binary udeb
+package-contains-eslint-config-file source binary udeb
+package-contains-file-in-etc-skel source binary udeb
+package-contains-file-in-usr-share-hal source binary udeb
+package-contains-hardlink binary udeb
+package-contains-icon-cache-in-generic-dir source binary udeb
+package-contains-info-dir-file binary udeb
+package-contains-linda-override binary udeb
+package-contains-mime-cache-file binary udeb
+package-contains-mime-file-outside-package-dir binary udeb
+package-contains-mimeinfo.cache-file binary udeb
+package-contains-multiple-dpi-fonts binary udeb
+package-contains-no-arch-dependent-files binary udeb
+package-contains-npm-ignore-file source binary udeb
+package-contains-python-coverage-file source binary udeb
+package-contains-python-doctree-file source binary udeb
+package-contains-python-dot-directory source binary udeb
+package-contains-python-header-in-incorrect-directory source binary udeb
+package-contains-python-hypothesis-example source binary udeb
+package-contains-python-tests-in-global-namespace source binary udeb
+package-contains-readme-for-other-platform-or-distro binary udeb
+package-contains-sass-cache-directory source binary udeb
+package-contains-thumbnails-dir binary udeb
+package-contains-timestamped-gzip binary udeb
+package-contains-unsafe-symlink binary udeb
+package-contains-upstream-installation-documentation binary udeb
+package-contains-vcs-control-dir binary udeb
+package-contains-vcs-control-file binary udeb
+package-contains-xvpics-dir binary udeb
+package-depends-on-an-x-font-package source binary udeb
+package-depends-on-hardcoded-libc source
+package-depends-on-multiple-libpng-versions source binary udeb
+package-depends-on-multiple-libstdc-versions source binary udeb
+package-depends-on-multiple-tcl-versions source binary udeb
+package-depends-on-multiple-tclx-versions source binary udeb
+package-depends-on-multiple-tk-versions source binary udeb
+package-does-not-install-examples source
+package-does-not-use-debhelper source
+package-file-is-executable source
+package-has-long-file-name source binary udeb changes buildinfo
+package-has-unnecessary-activation-of-ldconfig-trigger binary udeb
+package-installs-appimage binary udeb
+package-installs-apt-keyring binary udeb
+package-installs-apt-preferences binary udeb
+package-installs-apt-sources binary udeb
+package-installs-deprecated-python2-path source binary udeb
+package-installs-deprecated-upstart-configuration binary udeb
+package-installs-file-to-usr-x11r6 binary udeb
+package-installs-ieee-data binary udeb
+package-installs-into-etc-gconf-schemas binary udeb
+package-installs-into-etc-rc.boot binary udeb
+package-installs-into-etc-rc.d binary udeb
+package-installs-into-obsolete-dir binary udeb
+package-installs-java-bytecode binary udeb
+package-installs-legacy-python-egg-info source binary udeb
+package-installs-nonbinary-perl-in-usr-lib-perl5 binary udeb
+package-installs-packlist binary udeb
+package-installs-perllocal-pod binary udeb
+package-installs-python-bytecode source binary udeb
+package-installs-python-egg source binary udeb
+package-installs-python-pycache-dir source binary udeb
+package-is-co-maintained source binary udeb changes buildinfo
+package-is-maintained-by-individual source binary udeb changes buildinfo
+package-is-team-maintained source binary udeb changes buildinfo
+package-mixes-misc-and-dpi-fonts binary udeb
+package-modifies-ld.so-search-path binary udeb
+package-name-defined-in-config-h binary udeb
+package-name-doesnt-match-sonames binary udeb
+package-not-lowercase binary udeb
+package-placeholder-in-symbols-file source
+package-relation-with-perl-modules source binary udeb
+package-relation-with-self source binary udeb
+package-section-games-but-contains-no-game binary udeb
+package-section-games-but-has-usr-bin binary udeb
+package-superseded-by-perl source binary udeb changes buildinfo
+package-uses-debhelper-but-lacks-build-depends source
+package-uses-deprecated-debhelper-compat-version source
+package-uses-dh-exec-but-lacks-build-depends source
+package-uses-dh-runit-but-lacks-breaks-substvar source
+package-uses-experimental-debhelper-compat-version source
+package-uses-local-diversion binary udeb
+package-uses-old-debhelper-compat-version source
+package-uses-old-python-depends-substvar source binary udeb
+package-uses-vendor-specific-patch-series source
+patch-file-present-but-not-mentioned-in-series source
+patch-modifying-debian-files source
+patch-not-forwarded-upstream source
+patch-system source
+patch-system-but-direct-changes-in-diff source
+patch-system-but-no-source-readme source
+patched-file-without-utf8-name source binary udeb
+pear-channel-without-pkg-php-tools-builddep source
+pear-package-but-missing-dependency source
+pear-package-not-using-substvar source
+pear-package-without-pkg-php-tools-builddep source
+pecl-package-requires-build-dependency source
+perl-module-in-core-directory binary udeb
+perl-module-name-not-mentioned-in-description binary udeb
+perl-module-uses-perl4-libs-without-dep binary udeb
+php-script-but-no-php-cli-dep binary udeb
+php-script-with-unusual-interpreter binary udeb
+pipe-symbol-used-as-license-disjunction source
+pkg-config-bad-directive binary udeb
+pkg-config-multi-arch-wrong-dir binary udeb
+pkg-config-unavailable-for-cross-compilation binary udeb
+pkg-js-autopkgtest-file-does-not-exist source binary udeb
+pkg-js-autopkgtest-test-is-empty source binary udeb
+pkg-js-autopkgtest-test-is-missing source binary udeb
+pkg-js-tools-test-is-empty source binary udeb
+pkg-js-tools-test-is-missing source binary udeb
+pkg-not-in-package-test binary udeb
+pod-conversion-message binary udeb
+poor-compression-in-manual-page binary udeb
+possible-bashism-in-maintainer-script binary udeb
+possible-debconf-note-abuse source binary udeb
+possible-documentation-but-no-doc-base-registration binary udeb
+possible-gpl-code-linked-with-openssl source binary
+possible-missing-colon-in-closes source binary
+possible-new-upstream-release-without-new-version source binary
+possible-unindented-list-in-extended-description binary udeb
+possibly-insecure-handling-of-tmp-files-in-maintainer-script binary udeb
+postinst-does-not-call-updatemenus binary udeb
+postinst-does-not-load-confmodule source binary udeb
+postinst-has-useless-call-to-install-docs binary udeb
+postinst-has-useless-call-to-update-menus binary udeb
+postinst-uses-db-input source binary udeb
+postrm-calls-installdocs binary udeb
+postrm-contains-additional-updaterc.d-calls binary udeb
+postrm-does-not-call-updatemenus binary udeb
+postrm-does-not-call-updaterc.d-for-init.d-script binary udeb
+postrm-does-not-purge-debconf source binary udeb
+postrm-has-useless-call-to-update-menus binary udeb
+postrm-removes-alternative binary udeb
+preinst-calls-installdocs binary udeb
+preinst-calls-updatemenus binary udeb
+preinst-calls-updaterc.d binary udeb
+prerm-calls-updatemenus binary udeb
+prerm-calls-updaterc.d binary udeb
+prerm-has-useless-call-to-install-docs binary udeb
+priority-extra-is-replaced-by-priority-optional source binary udeb changes buildinfo
+privacy-breach-donation binary udeb
+privacy-breach-facebook binary udeb
+privacy-breach-generic binary udeb
+privacy-breach-google-adsense binary udeb
+privacy-breach-google-cse binary udeb
+privacy-breach-google-plus binary udeb
+privacy-breach-logo binary udeb
+privacy-breach-piwik binary udeb
+privacy-breach-statistics-website binary udeb
+privacy-breach-twitter binary udeb
+privacy-breach-uses-embedded-file binary udeb
+privacy-breach-w3c-valid-html binary udeb
+program-not-linked-against-libc binary udeb
+public-upstream-key-in-native-package source
+public-upstream-key-not-minimal source
+public-upstream-key-unusable source
+public-upstream-keys-in-multiple-locations source
+puppet-module-but-not-dh-puppet source
+pypi-homepage source
+python-debug-in-wrong-location source binary udeb
+python-module-has-overly-generic-name source binary udeb
+python-module-in-wrong-location source binary udeb
+python-package-missing-depends-on-python source binary udeb
+python-traceback-in-manpage binary udeb
+python-version-current-is-deprecated source binary udeb
+python3-depends-but-no-python3-helper source
+python3-script-but-no-python3-dep binary udeb
+qa-upload-has-incorrect-version-number source
+quilt-build-dep-but-no-series-file source
+quilt-patch-missing-description source
+quilt-patch-uses-dpatch-extension source
+quilt-patch-uses-dpatch-placeholder source
+quilt-patch-using-template-description source
+quilt-patch-with-non-standard-options source
+quilt-series-but-no-build-dep source
+quilt-series-references-non-existent-patch source
+quilt-series-without-trailing-newline source
+quoted-placeholder-in-mailcap-entry binary udeb
+r-data-without-readme-source source
+r-package-not-arch-all binary udeb
+raster-image-in-scalable-directory binary udeb
+rc-version-greater-than-expected-version source binary
+read-in-maintainer-script binary udeb
+readme-debian-contains-debmake-template binary udeb
+readme-debian-contains-invalid-email-address binary udeb
+readme-debian-mentions-usr-doc binary udeb
+readme-source-is-dh_make-template source
+recommended-field source binary udeb changes
+recursive-privilege-change binary udeb
+redundant-bugs-field source binary udeb changes buildinfo
+redundant-build-prerequisites source binary udeb
+redundant-control-relation source
+redundant-globbing-patterns source
+redundant-installation-prerequisite source
+redundant-origin-field source binary udeb changes buildinfo
+redundant-priority-optional-field source
+redundant-rules-requires-root-no-field source
+relative-conffile binary udeb
+relative-library-search-path binary udeb
+relative-symlink source binary udeb
+remove-of-unknown-diversion binary udeb
+renamed-tag source binary udeb changes buildinfo
+repackaged-source-not-advertised source
+repeated-path-segment binary udeb
+repeated-trigger-name binary udeb
+required-field source binary udeb changes
+requires-r-api binary udeb
+root-in-contact source binary udeb changes buildinfo
+ruby-interpreter-is-deprecated source binary
+ruby-script-but-no-ruby-dep binary udeb
+rubygem-homepage source binary
+rules-do-not-require-root source
+rules-require-build-prerequisite source
+rules-require-root-explicitly source
+rules-silently-require-root source
+run-parts-cron-filename-contains-illegal-chars binary udeb
+runtime-test-file-is-not-a-regular-file source
+runtime-test-file-uses-installed-python-versions source
+runtime-test-file-uses-supported-python-versions-without-test-depends source
+rust-boilerplate source binary udeb
+script-in-etc-init.d-not-registered-via-update-rc.d binary udeb
+script-in-usr-share-doc binary udeb
+script-not-executable binary udeb
+script-uses-bin-env binary udeb
+script-uses-deprecated-nodejs-location binary udeb
+script-uses-perl4-libs-without-dep binary udeb
+script-uses-unversioned-python-in-shebang binary udeb
+script-with-language-extension binary udeb
+script-without-interpreter binary udeb
+section-is-dh_make-template source binary udeb changes buildinfo
+select-with-boolean-choices source binary udeb
+select-without-choices source binary udeb
+service-file-is-not-a-file binary udeb
+shared-library-is-executable binary udeb
+shared-library-is-multi-arch-foreign binary udeb
+shared-library-lacks-prerequisites binary udeb
+shared-library-lacks-stack-section binary udeb
+shared-library-lacks-version binary udeb
+shared-library-not-shipped binary udeb
+shared-library-symbols-not-tracked binary udeb
+sharedobject-in-library-directory-missing-soname binary udeb
+shell-script-fails-syntax-check binary udeb
+shipped-file-without-utf8-name source binary udeb
+ships-r-site-library binary udeb
+ships-undeclared-shared-library binary udeb
+source-contains-arch-control-dir source
+source-contains-arch-inventory-file source
+source-contains-autogenerated-gperf-data source
+source-contains-autogenerated-visual-c++-file source
+source-contains-browserified-javascript source
+source-contains-bts-control-dir source
+source-contains-bzr-control-dir source
+source-contains-cmake-cache-file source binary udeb
+source-contains-cvs-conflict-copy source
+source-contains-cvs-control-dir source
+source-contains-data-from-ieee-data-oui-db source
+source-contains-debian-substvars source
+source-contains-editor-backup-file source
+source-contains-git-control-dir source
+source-contains-hg-control-dir source
+source-contains-hg-tags-file source
+source-contains-patch-failure-file source
+source-contains-prebuilt-binary source
+source-contains-prebuilt-doxygen-documentation source
+source-contains-prebuilt-flash-object source
+source-contains-prebuilt-flash-project source
+source-contains-prebuilt-java-object source binary udeb
+source-contains-prebuilt-javascript-object source
+source-contains-prebuilt-ms-help-file source
+source-contains-prebuilt-pandoc-documentation source
+source-contains-prebuilt-python-object source
+source-contains-prebuilt-silverlight-object source
+source-contains-prebuilt-sphinx-documentation source
+source-contains-prebuilt-wasm-binary source
+source-contains-prebuilt-windows-binary source
+source-contains-prebuilt-yapp-parser source
+source-contains-quilt-control-dir source
+source-contains-svk-commit-file source
+source-contains-svn-commit-file source
+source-contains-svn-conflict-file source
+source-contains-svn-control-dir source
+source-contains-waf-binary source
+source-field-malformed source binary udeb changes buildinfo
+source-format source
+source-is-missing source
+source-nmu-has-incorrect-version-number source
+source-only-upload-to-non-free-without-autobuild source
+source-package-component-has-long-file-name source binary udeb changes buildinfo
+source-package-encodes-python-version source binary udeb
+source-ships-excluded-file source
+space-in-std-shortname-in-dep5-copyright source
+spare-manual-page binary udeb
+special-file binary udeb
+specific-address-in-shared-library binary udeb
+spelling-error-in-binary binary udeb
+spelling-error-in-changelog source binary
+spelling-error-in-copyright source binary
+spelling-error-in-description binary udeb
+spelling-error-in-description-synopsis binary udeb
+spelling-error-in-doc-base-abstract-field binary udeb
+spelling-error-in-doc-base-title-field binary udeb
+spelling-error-in-news-debian source binary
+spelling-error-in-patch-description source
+spelling-error-in-readme-debian binary udeb
+spelling-error-in-rules-requires-root source
+spelling-in-override-comment source binary udeb changes buildinfo
+sphinxdoc-but-no-sphinxdoc-depends source
+spurious-fields-in-upstream-signature source
+standards-version source
+star-file source binary udeb
+static-library-has-unneeded-sections binary udeb
+static-link-time-optimization binary udeb
+statically-linked-binary binary udeb
+stray-folder-in-manual binary udeb
+stray-translated-debconf-templates source
+stripped-library binary udeb
+su-to-root-with-usr-sbin binary udeb
+su-wrapper-not-su-to-root binary udeb
+su-wrapper-without--c binary udeb
+subdir-in-usr-bin binary udeb
+substvar-source-version-is-deprecated source
+superficial-tests source
+superfluous-clutter-in-homepage source binary udeb changes buildinfo
+superfluous-file-pattern source
+surplus-shared-library-symbols binary udeb
+svk-commit-file-in-package binary udeb
+svn-commit-file-in-package binary udeb
+symbols-declares-dependency-on-other-package binary udeb
+symbols-file-contains-current-version-with-debian-revision binary udeb
+symbols-file-contains-debian-revision binary udeb
+symbols-file-missing-build-depends-package-field binary udeb
+symbols-for-undeclared-shared-library binary udeb
+symlink-contains-spurious-segments source binary udeb
+symlink-ends-with-slash source binary udeb
+symlink-has-double-slash source binary udeb
+symlink-has-too-many-up-segments source binary udeb
+symlink-is-self-recursive source binary udeb
+symlink-target-in-build-tree source binary udeb
+symlink-target-in-tmp source binary udeb
+synopsis-is-a-sentence binary udeb
+synopsis-too-long binary udeb
+syntax-error-in-debconf-template source binary udeb
+syntax-error-in-debian-changelog source binary
+syntax-error-in-debian-news-file source binary
+syntax-error-in-dep5-copyright source
+syntax-error-in-symbols-file binary udeb
+systemd-alternatives binary udeb
+systemd-diversion binary udeb
+systemd-service-alias-without-extension binary udeb
+systemd-service-file-missing-documentation-key binary udeb
+systemd-service-file-missing-install-key binary udeb
+systemd-service-file-refers-to-obsolete-bindto binary udeb
+systemd-service-file-refers-to-obsolete-target binary udeb
+systemd-service-file-refers-to-unusual-wantedby-target binary udeb
+systemd-service-file-refers-to-var-run binary udeb
+systemd-service-file-shutdown-problems binary udeb
+systemd-service-file-uses-deprecated-syslog-facility binary udeb
+systemd-service-file-uses-nobody-or-nogroup binary udeb
+systemd-service-file-wraps-init-script binary udeb
+systemd-service-in-odd-location binary udeb
+systemd-tmpfile-in-var-run binary udeb
+tab-in-license-text source
+tclsh-script-but-no-tclsh-dep binary udeb
+team-upload-has-incorrect-version-number source
+team/pkg-js/deprecated/nodejs-bad-buffer-usage binary udeb
+team/pkg-js/testsuite/no-team-tests source
+team/pkg-js/testsuite/no-testsuite-header source
+team/pkg-js/vcs/no-git source
+team/pkg-js/vcs/no-team-url source
+team/pkg-perl/testsuite/autopkgtest-needs-use-name source
+team/pkg-perl/testsuite/no-team-tests source
+team/pkg-perl/testsuite/no-testsuite-header source
+team/pkg-perl/vcs/no-git source
+team/pkg-perl/vcs/no-team-url source
+team/pkg-perl/xs-abi/legacy-vendorarch-directory binary udeb
+template-uses-unsplit-choices source binary udeb
+temporary-debhelper-file source
+test-leaves-python-version-untested source
+testsuite-dependency-has-unparsable-elements source
+testsuite-depends-on-obsolete-package source
+testsuite-ored-depends-on-obsolete-package source
+testsuite-restrictions-has-deprecated-skip-not-installable source
+third-party-package-in-python-dir source binary udeb
+timewarp-standards-version source
+too-long-extended-description-in-templates source binary udeb
+too-long-short-description-in-templates source binary udeb
+too-many-architectures source binary udeb changes buildinfo
+trailing-comma-in-maintainer-field source changes
+trailing-slash-for-dpkg-maintscript-helper-symlink_to_dir binary udeb
+trailing-whitespace source
+transitional-package-not-oldlibs-optional source binary udeb changes buildinfo
+translated-default-field source
+trimmed-deb822-field source
+trimmed-field source binary udeb changes buildinfo
+triplet-dir-and-architecture-mismatch binary udeb
+truetype-font-prohibits-installable-embedding binary udeb
+truetype-font-wrong-filename binary udeb
+typelib-in-arch-all-package source binary udeb
+typelib-missing-gir-depends source binary udeb
+typelib-not-in-multiarch-directory source binary udeb
+typelib-package-name-does-not-match source binary udeb
+typelib-section-not-introspection source binary udeb
+typo-in-debhelper-override-target source
+typo-in-manual-page binary udeb
+udeb-contains-documentation-file binary udeb
+udeb-postinst-calls-ldconfig binary udeb
+udeb-uses-unsupported-compression-for-data-tarball binary udeb
+udev-rule-in-etc binary udeb
+udev-rule-missing-subsystem binary udeb
+udev-rule-missing-uaccess binary udeb
+udev-rule-unreadable binary udeb
+udevadm-called-without-guard binary udeb
+uncompressed-manual-page binary udeb
+unconditional-use-of-dpkg-statoverride binary udeb
+undeclared-elf-prerequisites binary udeb
+undocumented-manual-page binary udeb
+unexpected-conffile binary udeb
+unicode-trojan source binary udeb
+unknown-architecture source binary udeb changes buildinfo
+unknown-conffile-instruction binary udeb
+unknown-control-file binary udeb
+unknown-control-interpreter binary udeb
+unknown-copyright-format-uri source
+unknown-debconf-priority source binary udeb
+unknown-debian-watch-file-standard source
+unknown-encoding-in-po-file source
+unknown-essential-value source binary udeb changes buildinfo
+unknown-field source binary udeb
+unknown-field-in-templates source binary udeb
+unknown-file-in-debian-source source
+unknown-file-in-python-module-directory source binary udeb
+unknown-java-class-version source binary udeb
+unknown-locale-code binary udeb
+unknown-meta-field-in-symbols-file binary udeb
+unknown-multi-arch-value source binary udeb changes buildinfo
+unknown-paragraph-in-dep5-copyright source
+unknown-priority source binary udeb changes buildinfo
+unknown-runtime-tests-feature source
+unknown-runtime-tests-field source
+unknown-runtime-tests-restriction source
+unknown-section source binary udeb changes buildinfo
+unknown-template-type source binary udeb
+unknown-testsuite source
+unknown-trigger binary udeb
+unmerged-usr binary udeb
+unnecessary-source-date-epoch-assignment source
+unnecessary-team-upload source
+unnecessary-testsuite-autopkgtest-field source
+unpack-message-for-deb-control source binary udeb
+unpack-message-for-deb-data source binary udeb
+unpack-message-for-orig source binary udeb
+unpack-message-for-source source binary udeb
+unparsable-menu-item binary udeb
+unquoted-string-in-menu-item binary udeb
+unreleased-changelog-distribution source binary
+unreleased-changes changes
+unstripped-binary-or-object binary udeb
+unstripped-static-library binary udeb
+unsupported-source-format source changes
+untranslatable-debconf-templates source
+unused-debconf-template source binary udeb
+unused-entry-in-debian-source-include-binaries source
+unused-license-paragraph-in-dep5-copyright source
+unusual-control-interpreter binary udeb
+unusual-documentation-package-name binary udeb
+unusual-interpreter binary udeb
+unversioned-copyright-format-uri source
+unwanted-path-too-specific source
+upload-has-backports-version-number changes
+uploader-name-missing source binary udeb changes buildinfo
+uploaders-in-orphan source
+upstart-job-in-etc-init.d-not-registered-via-update-rc.d binary udeb
+upstream-file-without-utf8-name source binary udeb
+upstream-metadata source
+upstream-metadata-exists source
+upstream-metadata-field-unknown source
+upstream-metadata-file-is-missing source
+upstream-metadata-in-native-source source
+upstream-metadata-is-not-a-file source
+upstream-metadata-missing-bug-tracking source
+upstream-metadata-missing-repository source
+upstream-metadata-not-yaml-mapping source
+upstream-metadata-yaml-invalid source
+use-of-compat-symlink binary udeb
+useless-autogenerated-doxygen-file binary udeb
+useless-autoreconf-build-depends source
+useless-pydist-overrides-file source
+useless-whatis-entry binary udeb
+uses-debhelper-compat-file source
+uses-deprecated-adttmp source
+uses-deprecated-python-stdlib source
+uses-dpkg-database-directly binary udeb
+uses-gbp-conf source
+uses-implicit-await-trigger binary udeb
+uses-no-compression-for-control-tarball binary udeb
+uses-no-compression-for-data-tarball binary udeb
+uses-pdm-cli source binary udeb
+uses-poetry-cli source binary udeb
+using-first-person-in-description binary udeb
+using-first-person-in-templates source binary udeb
+using-imperative-form-in-templates source binary udeb
+using-question-in-extended-description-in-templates source binary udeb
+usr-share-doc-symlink-points-outside-of-usr-share-doc source binary
+usr-share-doc-symlink-to-foreign-package source binary
+usr-share-doc-symlink-without-dependency source binary
+varies-content-with-nocheck source
+vcs source binary udeb changes buildinfo
+vcs-browser-links-to-empty-view source binary udeb changes buildinfo
+vcs-field-bitrotted source binary udeb changes buildinfo
+vcs-field-has-unexpected-spaces source binary udeb changes buildinfo
+vcs-field-mismatch source binary udeb changes buildinfo
+vcs-field-not-canonical source binary udeb changes buildinfo
+vcs-field-uses-insecure-uri source binary udeb changes buildinfo
+vcs-field-uses-not-recommended-uri-format source binary udeb changes buildinfo
+vcs-field-uses-unknown-uri-format source binary udeb changes buildinfo
+vcs-fields-use-more-than-one-vcs source binary udeb changes buildinfo
+vcs-git-uses-invalid-user-uri source binary udeb changes buildinfo
+vcs-obsolete-in-debian-infrastructure source binary udeb changes buildinfo
+vcs-uri source binary udeb changes buildinfo
+version-refers-to-distribution source binary
+version-refers-to-unstable-distribution-with-exp-version source binary
+version-substvar-for-external-package source
+very-long-line-length-in-source-file source
+vim-addon-within-vim-runtime-path binary udeb
+virtual-package-depends-without-real-package-depends source binary udeb
+wayward-symbolic-link-target-in-source source binary udeb
+weak-dependency-on-misc-depends source
+weak-library-dev-dependency source
+web-application-depends-on-apache2-data-package binary udeb
+web-application-works-only-with-apache binary udeb
+whitespace-after-continuation-character binary udeb
+wiki-copyright-format-uri source
+windows-devel-file-in-package binary udeb
+windows-thumbnail-database-in-package binary udeb
+wish-script-but-no-wish-dep binary udeb
+woff-font-in-wrong-dir binary udeb
+wrong-bug-number-in-closes source binary
+wrong-compression-in-manual-page binary udeb
+wrong-file-owner-uid-or-gid binary udeb
+wrong-manual-section binary udeb
+wrong-name-for-changelog-of-native-package source binary
+wrong-name-for-debian-changelog-file source binary
+wrong-name-for-debian-news-file source binary
+wrong-name-for-manual-page binary udeb
+wrong-name-for-upstream-changelog source binary
+wrong-package-mail-alias source changes
+wrong-path-for-interpreter binary udeb
+wrong-section-according-to-package-name source binary udeb changes buildinfo
+wrong-section-for-udeb source binary udeb changes buildinfo
+wrong-team source
+xs-go-import-path-differs-from-module-path source
+zero-byte-executable-in-path source binary udeb
+zero-byte-file-in-doc-directory binary udeb
+zip-parse-error source binary udeb

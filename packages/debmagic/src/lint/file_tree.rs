@@ -11,8 +11,8 @@ use bytes::Bytes;
 use globset::GlobMatcher;
 use regex::Regex;
 
+use super::checksums::Hash;
 use super::file_type::FileType;
-use debmagic_common::checksums::Hash;
 
 /// Which variant an [`Entry`] is, without its data. For filtering and matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1470,7 +1470,7 @@ mod tests {
 #[cfg(test)]
 mod md5_tests {
     use super::*;
-    use debmagic_common::checksums::Hash;
+    use crate::lint::checksums::Hash;
 
     #[test]
     fn md5sum_of_entries_is_digest_of_their_bytes() {

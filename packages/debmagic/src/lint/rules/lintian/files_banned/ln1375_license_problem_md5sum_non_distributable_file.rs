@@ -106,11 +106,11 @@ fn known_files<'table>(
 mod tests {
     use std::path::Path;
 
+    use crate::lint::checksums::Hash;
     use crate::lint::file_tree::Entry;
     use crate::lint::tester::{
         SourcePackageCase, SourcePackageTester, SourceTreeTester, TestCase, TestFile,
     };
-    use debmagic_common::checksums::Hash;
 
     use super::*;
 

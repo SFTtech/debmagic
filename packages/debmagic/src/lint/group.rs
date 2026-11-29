@@ -19,12 +19,12 @@ use regex::Regex;
 use super::binary_package_reader::guess_package_name;
 use super::buildinfo::Buildinfo;
 use super::changes::Changes;
+use super::checksums::FileList;
 use super::context::{BinaryPackageData, SourcePackageData, processable_type_for_binary};
 use super::diagnostic::ProcessableType;
 use super::dsc::Dsc;
 use super::subject::Subject;
 use super::timing;
-use debmagic_common::checksums::FileList;
 
 /// `Source: name (version)` of a binary package whose version differs from its
 /// source's.

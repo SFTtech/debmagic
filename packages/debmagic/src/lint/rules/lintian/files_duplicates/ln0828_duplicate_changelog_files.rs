@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use debmagic_common::checksums::Hash;
+use crate::lint::checksums::Hash;
 
 use crate::declare_rule;
 use crate::lint::context::BinaryPackageContext;

@@ -1,4 +1,5 @@
 pub mod apt;
+pub mod ar;
 pub mod artifact;
 pub mod changes;
 pub mod checksums;

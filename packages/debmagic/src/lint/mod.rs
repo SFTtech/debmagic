@@ -4,6 +4,7 @@ mod architecture;
 mod binary_package_reader;
 mod buildinfo;
 mod changes;
+mod checksums;
 mod content_type;
 mod context;
 pub(crate) mod data;

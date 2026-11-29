@@ -121,7 +121,7 @@ mod tests {
     use crate::lint::file_tree::Entry;
     use crate::lint::tester::{SourcePackageCase, SourcePackageTester, TestFile};
 
-    use debmagic_common::checksums::Hash;
+    use crate::lint::checksums::Hash;
 
     use super::*;
 

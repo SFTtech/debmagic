@@ -1,8 +1,8 @@
 use crate::declare_rule;
+use crate::lint::checksums::Hash;
 use crate::lint::diagnostic::Diagnostic;
 use crate::lint::group_context::ChangesContext;
 use crate::lint::rule::ChangesRule;
-use debmagic_common::checksums::Hash;
 
 pub struct ChecksumMismatchInChangesFile;
 

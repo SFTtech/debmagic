@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
+import re
+import subprocess
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -16,6 +19,13 @@ VISIBLE_TYPES = frozenset({"error", "warning", "information", "pedantic", "exper
 
 
 SUPPRESSED_TYPES = frozenset({"overridden", "masked"})
+
+# Tags whose Extra names one file of the Debian diff, with ` and N more` for the rest. lintian takes the
+# first key of a Perl hash, which changes from run to run, so two runs of lintian name different files for
+# the same Subject. For these Tags a context pair is equal when the counts match and both named files are
+# in the diff's non-debian/ set (see `named_file_equivalent`).
+NAMED_FILE_TAGS = frozenset({"direct-changes-in-diff-but-no-patch-system", "patch-system-but-direct-changes-in-diff"})
+NAMED_EXTRA = re.compile(r"(.+) and (\d+) more")
 
 
 @dataclass
@@ -305,6 +315,57 @@ def judge_tags(
             )
 
 
+def diff_direct_changes(artifact: str, key: SubjectKey) -> set[str]:
+    """The files outside debian/ that the Debian diff beside a source Subject changes.
+
+    Read as lintian does: `gunzip` the `<name>_<version>.diff.gz` (epoch dropped) that sits next to the
+    `.dsc`, run `diffstat -p1`, and keep the names that are not under debian/. Empty when there is no diff,
+    or it cannot be read."""
+    if not artifact or key.kind != "source":
+        return set()
+    diff = Path(artifact).parent / f"{key.name}_{re.sub(r'^[0-9]+:', '', key.version)}.diff.gz"
+    if not diff.is_file():
+        return set()
+    try:
+        with gzip.open(diff, "rb") as handle:
+            text = handle.read()
+    except (OSError, EOFError):
+        return set()
+    run = subprocess.run(["diffstat", "-p1"], input=text, capture_output=True, check=False)
+    if run.returncode != 0:
+        return set()
+    names = set()
+    for line in run.stdout.decode("utf-8", "replace").splitlines():
+        if "|" not in line:
+            continue
+        name = line.rsplit("|", 1)[0].strip()
+        if name and not name.startswith("debian/"):
+            names.add(name)
+    return names
+
+
+def named_file_equivalent(lintian_texts: Counter[str], debmagic_texts: Counter[str], members: set[str]) -> bool:
+    """Whether two Extras of a NAMED_FILE_TAGS Tag differ only in which diff file they name.
+
+    Each text is `<file>` or `<file> and N more`. The pairs are equal when, for every Extra, the count of
+    more files matches and the named file is one of `members` on both sides."""
+    if not members:
+        return False
+
+    def shape(texts: Counter[str]) -> list[int] | None:
+        counts = []
+        for text, copies in texts.items():
+            match = NAMED_EXTRA.fullmatch(text)
+            name, more = (match.group(1), int(match.group(2))) if match else (text, 0)
+            if name not in members:
+                return None
+            counts.extend([more] * copies)
+        return sorted(counts)
+
+    left, right = shape(lintian_texts), shape(debmagic_texts)
+    return left is not None and left == right
+
+
 def judge_match(
     comparison: Comparison,
     stats: TagStats,
@@ -318,11 +379,14 @@ def judge_match(
     """A Tag both sides show: compare the contexts and the severity."""
     visible, actual = tags.visible, tags.actual
     stats.match += 1
-    both = visible[tag] & actual[tag]
+    same = visible[tag] == actual[tag] or (
+        tag in NAMED_FILE_TAGS and named_file_equivalent(visible[tag], actual[tag], diff_direct_changes(artifact, key))
+    )
+    both = visible[tag] if same else visible[tag] & actual[tag]
     stats.instances_oracle += sum(visible[tag].values())
     stats.instances_debmagic += sum(actual[tag].values())
     stats.instances_matched += sum(both.values())
-    if visible[tag] != actual[tag]:
+    if not same:
         only_oracle = sorted((visible[tag] - actual[tag]).elements())
         only_debmagic = sorted((actual[tag] - visible[tag]).elements())
         stats.note(

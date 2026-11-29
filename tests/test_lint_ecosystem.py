@@ -4,7 +4,9 @@ No network, no UDD, no lintian: the oracle rows and debmagic output are syntheti
 comparison is judged by, so a change to the override pass's output format shows up here first.
 """
 
+import gzip
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 from lintlib.ecosystem import compare, model, report, tools, udd
 
 KEY = model.SubjectKey("source", "hello", "2.10-5")
+NAMED_TAG = "direct-changes-in-diff-but-no-patch-system"
 
 
 def oracle(tag: str, tag_type: str, information: str = "[debian/control:3]") -> model.OracleRow:
@@ -265,3 +268,65 @@ def test_report_json_carries_the_host_tool_versions() -> None:
     comparison = compare.Comparison()
     host = {"groff": "GNU groff version 1.25.0"}
     assert report.report_json(comparison, host)["host_tools"] == host
+
+
+def write_debian_diff(directory: Path, paths: list[str]) -> str:
+    """A gzipped `hello_2.10-5.diff.gz` changing `paths`, beside the `.dsc` path it returns."""
+    text = "".join(f"--- hello-2.10/{p}\n+++ hello-2.10/{p}\n@@ -1 +1 @@\n-a\n+b\n" for p in paths)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "hello_2.10-5.diff.gz").write_bytes(gzip.compress(text.encode()))
+    return str(directory / "hello_2.10-5.dsc")
+
+
+def judge_named(tmp_path: Path, lintian_extra: str, debmagic_extra: str, paths: list[str], tag: str = NAMED_TAG):
+    comparison = compare.Comparison()
+    compare.compare_subject(
+        comparison,
+        KEY,
+        [oracle(tag, "pedantic", lintian_extra)],
+        [diag(tag, "pedantic", debmagic_extra, code="LN1706")],
+        {tag: "LN1706"},
+        {},
+        example_limit=3,
+        path=Path(write_debian_diff(tmp_path, paths)),
+    )
+    return comparison
+
+
+DIFF_PATHS = ["debian/changelog", "README", "src/main.c", "lib/x.c"]
+
+
+@pytest.mark.skipif(shutil.which("diffstat") is None, reason="diffstat is not installed")
+def test_named_file_tags_tolerate_another_file_of_the_same_diff(tmp_path: Path) -> None:
+    # lintian names the first of its hash order; any file of the diff with the same count is the same finding.
+    comparison = judge_named(tmp_path, "src/main.c and 2 more", "README and 2 more", DIFF_PATHS)
+    assert comparison.stats[NAMED_TAG].match == 1
+    assert comparison.stats[NAMED_TAG].instances_matched == 1
+    assert [d for d in comparison.disagreements if d.bucket == "context"] == []
+
+
+@pytest.mark.skipif(shutil.which("diffstat") is None, reason="diffstat is not installed")
+@pytest.mark.parametrize(
+    ("lintian_extra", "debmagic_extra"),
+    [
+        # The named file is not in the diff's non-debian/ set.
+        ("src/main.c and 2 more", "missing.c and 2 more"),
+        # debian/ is not a direct change, even when it is in the diff.
+        ("src/main.c and 2 more", "debian/changelog and 2 more"),
+        # The counts of more files differ.
+        ("src/main.c and 2 more", "README and 1 more"),
+        ("src/main.c and 2 more", "README"),
+    ],
+)
+def test_named_file_tags_still_report_a_context_difference(
+    tmp_path: Path, lintian_extra: str, debmagic_extra: str
+) -> None:
+    comparison = judge_named(tmp_path, lintian_extra, debmagic_extra, DIFF_PATHS)
+    assert [d.bucket for d in comparison.disagreements] == ["context"]
+
+
+@pytest.mark.skipif(shutil.which("diffstat") is None, reason="diffstat is not installed")
+def test_other_tags_keep_their_context_check(tmp_path: Path) -> None:
+    # The tolerance is per Tag: any other Tag still compares its contexts exactly.
+    comparison = judge_named(tmp_path, "src/main.c and 2 more", "README and 2 more", DIFF_PATHS, tag="a-tag")
+    assert [d.bucket for d in comparison.disagreements] == ["context"]

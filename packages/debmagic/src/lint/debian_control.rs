@@ -117,7 +117,7 @@ impl ControlParagraph {
     /// the error. Not readable, not valid, or without a paragraph is an `Err`.
     pub(crate) fn parse_first_signed(text: &str, what: &str) -> anyhow::Result<Self> {
         use anyhow::Context as _;
-        let (payload, _) = debian_control::pgp::strip_pgp_signature(text)
+        let payload = deb822::strip_signature(text)
             .with_context(|| format!("{what} is not readable Deb822"))?;
         let paragraphs = deb822::parse(&payload)
             .into_result()
@@ -437,5 +437,132 @@ Description: set of utility functions\n Ref::Util introduces.\n .\n  ref $foo eq
         let paragraph = ControlParagraph::from_fields([("Source", "example")]);
         assert_eq!(paragraph.position("Source"), None);
         assert_eq!(paragraph.get("Source"), Some("example"));
+    }
+}
+
+#[cfg(test)]
+mod armour_pins {
+    use super::*;
+
+    const SIGNED: &str = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\nVersion: 1.0-1\n\n-----BEGIN PGP SIGNATURE-----\n\nfakesig\n-----END PGP SIGNATURE-----\n";
+
+    fn armour_cases() -> Vec<(&'static str, String)> {
+        vec![
+            ("signed", SIGNED.to_string()),
+            (
+                "unsigned",
+                "Source: example\nVersion: 1.0-1\n".to_string(),
+            ),
+            ("leading newline", format!("\n{SIGNED}")),
+            ("leading blank lines", format!("\n\n{SIGNED}")),
+            ("leading spaces", format!("   {SIGNED}")),
+            ("crlf signed", SIGNED.replace('\n', "\r\n")),
+            (
+                "begin line with trailing text",
+                SIGNED.replacen("MESSAGE-----\n", "MESSAGE----- x\n", 1),
+            ),
+            (
+                "missing payload",
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n".to_string(),
+            ),
+            (
+                "missing signature",
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\n"
+                    .to_string(),
+            ),
+            (
+                "truncated signature",
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\n-----BEGIN PGP SIGNATURE-----\nfake\n"
+                    .to_string(),
+            ),
+            ("junk after signature", format!("{SIGNED}junk\n")),
+            (
+                "signed with empty payload",
+                "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n\n-----BEGIN PGP SIGNATURE-----\nx\n-----END PGP SIGNATURE-----\n"
+                    .to_string(),
+            ),
+            ("empty", String::new()),
+        ]
+    }
+
+    /// `parse_first_signed` on every armour case, pinned to what lint does
+    /// today: it always strips with debian-control's `strip_pgp_signature`,
+    /// and a text whose first line is not the BEGIN line passes through
+    /// unchanged and fails in the Deb822 parse.
+    #[test]
+    fn armour_pinned_parse_first_signed() {
+        let expected = [
+            (
+                "signed",
+                r#"ok Source=Some("example") Version=Some("1.0-1")"#,
+            ),
+            (
+                "unsigned",
+                r#"ok Source=Some("example") Version=Some("1.0-1")"#,
+            ),
+            (
+                "leading newline",
+                "err Changes is not valid Deb822: unexpected token at paragraph level: Some(ERROR)",
+            ),
+            (
+                "leading blank lines",
+                "err Changes is not valid Deb822: unexpected token at paragraph level: Some(ERROR)",
+            ),
+            (
+                "leading spaces",
+                "err Changes is not valid Deb822: unexpected indentation without field",
+            ),
+            (
+                "crlf signed",
+                r#"ok Source=Some("example") Version=Some("1.0-1")"#,
+            ),
+            (
+                "begin line with trailing text",
+                "err Changes is not valid Deb822: unexpected token at paragraph level: Some(ERROR)",
+            ),
+            (
+                "missing payload",
+                "err Changes is not readable Deb822: missing payload",
+            ),
+            (
+                "missing signature",
+                "err Changes is not readable Deb822: missing PGP signature",
+            ),
+            (
+                "truncated signature",
+                "err Changes is not readable Deb822: truncated PGP signature",
+            ),
+            (
+                "junk after signature",
+                "err Changes is not readable Deb822: junk after PGP signature",
+            ),
+            (
+                "signed with empty payload",
+                "err Changes has no Deb822 paragraph",
+            ),
+            ("empty", "err Changes has no Deb822 paragraph"),
+        ];
+        let actual: Vec<(&str, String)> = armour_cases()
+            .into_iter()
+            .map(|(name, text)| {
+                let outcome = match ControlParagraph::parse_first_signed(&text, "Changes") {
+                    Ok(paragraph) => format!(
+                        "ok Source={:?} Version={:?}",
+                        paragraph.get("Source"),
+                        paragraph.get("Version")
+                    ),
+                    Err(error) => format!(
+                        "err {}",
+                        format!("{error:#}").lines().next().unwrap_or_default()
+                    ),
+                };
+                (name, outcome)
+            })
+            .collect();
+        let expected: Vec<(&str, String)> = expected
+            .into_iter()
+            .map(|(name, outcome)| (name, outcome.to_string()))
+            .collect();
+        assert_eq!(actual, expected);
     }
 }

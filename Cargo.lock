@@ -682,6 +682,7 @@ dependencies = [
  "chrono",
  "deb822-lossless",
  "debian-changelog",
+ "debian-control",
  "flate2",
  "md-5",
  "regex",

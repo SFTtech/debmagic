@@ -4,11 +4,13 @@
 //! Parsing never fails: [`parse`] returns the paragraphs it found together
 //! with the parser's errors, and each caller decides what an error means (a
 //! missing Debian control, a runtime failure, or a tolerated file). PGP
-//! clearsign armor is not handled here; strip it first.
+//! clearsign armor is not handled here; strip it with [`strip_signature`]
+//! first.
 
 use std::sync::LazyLock;
 
 use deb822_lossless::{Deb822, Entry, ParseError};
+use debian_control::pgp;
 use regex::Regex;
 
 static FOLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n\s*").expect("valid regex"));
@@ -17,6 +19,19 @@ static FOLD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n\s*").expect("val
 /// the indentation after it a single space (lintian's `unfolded_value`).
 pub fn unfold(value: &str) -> String {
     FOLD.replace_all(value.trim(), " ").into_owned()
+}
+
+/// The payload of a PGP-clearsigned Deb822 file (a `.dsc`, `.changes` or
+/// `.buildinfo`) with its armor and signature removed.
+///
+/// Copies debian-control's `pgp::strip_pgp_signature`, the reading lint and
+/// the build path both already used. The armor is recognised only when the
+/// `-----BEGIN PGP SIGNED MESSAGE-----` line is the first line of the text:
+/// unsigned text, and text with blank or indented lines before that line,
+/// comes back unchanged. A signed text that lacks its payload or signature,
+/// is truncated, or has junk after its signature is an error.
+pub fn strip_signature(text: &str) -> Result<String, pgp::Error> {
+    pgp::strip_pgp_signature(text).map(|(payload, _signature)| payload)
 }
 
 /// One Deb822 paragraph. Field names match case-insensitively; a repeated
@@ -373,5 +388,65 @@ Description: set of functions\n Intro.\n .\n  ref $foo\n  # is now:\n  is_arrayr
         let paragraph = Paragraph::from_values([("Source", "example")]);
         assert_eq!(paragraph.position("Source"), None);
         assert_eq!(paragraph.untrimmed_value("source"), Some("example"));
+    }
+
+    const PAYLOAD: &str = "Source: example\nVersion: 1.0-1\n";
+    const SIGNED: &str = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\nSource: example\nVersion: 1.0-1\n\n-----BEGIN PGP SIGNATURE-----\n\nfakesig\n-----END PGP SIGNATURE-----\n";
+
+    #[test]
+    fn strip_signature_removes_the_armor_of_a_signed_text() {
+        // The blank line before the signature block is part of the payload.
+        let signed_payload = format!("{PAYLOAD}\n");
+        assert_eq!(strip_signature(SIGNED), Ok(signed_payload.clone()));
+        assert_eq!(
+            strip_signature(&SIGNED.replace('\n', "\r\n")),
+            Ok(signed_payload)
+        );
+    }
+
+    #[test]
+    fn strip_signature_passes_unsigned_text_through() {
+        assert_eq!(strip_signature(PAYLOAD), Ok(PAYLOAD.to_string()));
+        assert_eq!(strip_signature(""), Ok(String::new()));
+    }
+
+    #[test]
+    fn strip_signature_leaves_text_with_the_armor_not_on_its_first_line_alone() {
+        // Both callers pinned these: the BEGIN line must be the first line.
+        for text in [
+            format!("\n{SIGNED}"),
+            format!("\n\n{SIGNED}"),
+            format!("   {SIGNED}"),
+            SIGNED.replacen("MESSAGE-----\n", "MESSAGE----- x\n", 1),
+        ] {
+            assert_eq!(strip_signature(&text), Ok(text.clone()));
+        }
+    }
+
+    #[test]
+    fn strip_signature_reports_malformed_armor() {
+        use pgp::Error::*;
+        let begin = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n";
+        assert_eq!(strip_signature(begin), Err(MissingPayload));
+        assert_eq!(
+            strip_signature(&format!("{begin}\nSource: example\n")),
+            Err(MissingPgpSignature)
+        );
+        assert_eq!(
+            strip_signature(&format!(
+                "{begin}\nSource: example\n-----BEGIN PGP SIGNATURE-----\nfake\n"
+            )),
+            Err(TruncatedPgpSignature)
+        );
+        assert_eq!(
+            strip_signature(&format!("{SIGNED}junk\n")),
+            Err(JunkAfterPgpSignature)
+        );
+    }
+
+    #[test]
+    fn strip_signature_of_an_empty_payload_is_a_newline() {
+        let text = "-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n\n-----BEGIN PGP SIGNATURE-----\nx\n-----END PGP SIGNATURE-----\n";
+        assert_eq!(strip_signature(text), Ok("\n".to_string()));
     }
 }

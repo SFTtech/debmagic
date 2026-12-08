@@ -30,6 +30,10 @@ mod transfer;
 
 pub use config::Persistence;
 use readiness::{wait_exec_ready, wait_network_ready_via_exec};
+pub(crate) use transfer::{
+    probe_remote_is_dir, pull_tar_stream_via_exec, push_tar_stream_via_exec, unpack_local_tar,
+    write_local_tar,
+};
 use transfer::{pull_via_tar, push_via_tar};
 
 /// Path at which the environment root is bind-mounted inside container-based
@@ -1017,6 +1021,27 @@ pub trait EnvironmentDriver {
     /// Copy a file or directory from the Environment to the host.
     fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()>;
 
+    /// Extract a tar archive stream into `remote` inside the Environment
+    /// (directory when `is_dir` is true, single file otherwise).
+    ///
+    /// Used by remote controllers to transfer files without touching host disk.
+    fn push_tar_stream(
+        &self,
+        reader: &mut dyn io::Read,
+        remote: &str,
+        is_dir: bool,
+        user: Option<&str>,
+    ) -> anyhow::Result<()>;
+
+    /// Archive `remote` inside the Environment as a tar stream written to
+    /// `writer` (directory when `is_dir` is true, single file otherwise).
+    fn pull_tar_stream(
+        &self,
+        remote: &str,
+        is_dir: bool,
+        writer: &mut dyn io::Write,
+    ) -> anyhow::Result<()>;
+
     /// Attach a host directory as a bind mount on an existing Environment.
     fn add_mount(
         &self,
@@ -1089,6 +1114,73 @@ pub trait EnvironmentDriver {
         )
     }
 
+    /// Whether this Driver supports taking and restoring full-system snapshots.
+    fn supports_revert(&self) -> bool {
+        false
+    }
+
+    /// Create (or overwrite) a named snapshot of this Environment.
+    fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        let _ = name;
+        anyhow::bail!(
+            "snapshots are not supported by the {} driver",
+            self.driver_type().as_str()
+        )
+    }
+
+    /// Restore a previously created named snapshot and ensure the Environment
+    /// is running and ready.
+    fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        let _ = name;
+        anyhow::bail!(
+            "snapshots are not supported by the {} driver",
+            self.driver_type().as_str()
+        )
+    }
+
+    /// Delete a previously created named snapshot. Succeeds if already absent.
+    fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        let _ = name;
+        Ok(())
+    }
+
+    /// Whether this Driver supports rebooting the Environment while preserving
+    /// its filesystem.
+    fn supports_reboot(&self) -> bool {
+        false
+    }
+
+    /// Reboot the Environment without reverting filesystem changes and wait
+    /// until it is ready again. When `prepare_only` is true, release a guest
+    /// test waiting on `/run/autopkgtest-reboot-prepare-mark` and wait for the
+    /// guest-initiated reboot to complete instead of issuing a host restart.
+    fn reboot_resource(&self, prepare_only: bool) -> anyhow::Result<()> {
+        let _ = prepare_only;
+        anyhow::bail!(
+            "rebooting is not supported by the {} driver",
+            self.driver_type().as_str()
+        )
+    }
+
+    /// Spawn a command inside the Environment with explicit stdio wiring and
+    /// no debmagic status banners, suitable for remote execution / virt-server.
+    /// When `tty` is true, allocate a pseudo-terminal if the driver supports it.
+    fn spawn_raw_exec(
+        &self,
+        cmd: &[&str],
+        user: Option<&str>,
+        tty: bool,
+        stdin: std::process::Stdio,
+        stdout: std::process::Stdio,
+        stderr: std::process::Stdio,
+    ) -> io::Result<std::process::Child>;
+
+    /// Resolve a non-root normal user present inside the Environment (typically
+    /// the UID 1000 user, e.g. `ubuntu` or `debmagic`).
+    fn normal_user(&self) -> Option<String> {
+        None
+    }
+
     /// Destroy the Driver resource even if this is a Persistent driver.
     /// Succeeds when the resource is already gone.
     fn destroy_resource(&self) -> anyhow::Result<()>;
@@ -1142,6 +1234,25 @@ impl EnvironmentDriver for Driver {
 
     fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()> {
         dispatch_driver!(self, pull_file(remote, local, recursive))
+    }
+
+    fn push_tar_stream(
+        &self,
+        reader: &mut dyn io::Read,
+        remote: &str,
+        is_dir: bool,
+        user: Option<&str>,
+    ) -> anyhow::Result<()> {
+        dispatch_driver!(self, push_tar_stream(reader, remote, is_dir, user))
+    }
+
+    fn pull_tar_stream(
+        &self,
+        remote: &str,
+        is_dir: bool,
+        writer: &mut dyn io::Write,
+    ) -> anyhow::Result<()> {
+        dispatch_driver!(self, pull_tar_stream(remote, is_dir, writer))
     }
 
     fn add_mount(
@@ -1208,6 +1319,46 @@ impl EnvironmentDriver for Driver {
 
     fn publish_image(&self, image_name: &str, force: bool) -> anyhow::Result<()> {
         dispatch_driver!(self, publish_image(image_name, force))
+    }
+
+    fn supports_revert(&self) -> bool {
+        dispatch_driver!(self, supports_revert())
+    }
+
+    fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        dispatch_driver!(self, create_snapshot(name))
+    }
+
+    fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        dispatch_driver!(self, restore_snapshot(name))
+    }
+
+    fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        dispatch_driver!(self, delete_snapshot(name))
+    }
+
+    fn supports_reboot(&self) -> bool {
+        dispatch_driver!(self, supports_reboot())
+    }
+
+    fn reboot_resource(&self, prepare_only: bool) -> anyhow::Result<()> {
+        dispatch_driver!(self, reboot_resource(prepare_only))
+    }
+
+    fn spawn_raw_exec(
+        &self,
+        cmd: &[&str],
+        user: Option<&str>,
+        tty: bool,
+        stdin: std::process::Stdio,
+        stdout: std::process::Stdio,
+        stderr: std::process::Stdio,
+    ) -> io::Result<std::process::Child> {
+        dispatch_driver!(self, spawn_raw_exec(cmd, user, tty, stdin, stdout, stderr))
+    }
+
+    fn normal_user(&self) -> Option<String> {
+        dispatch_driver!(self, normal_user())
     }
 
     fn destroy_resource(&self) -> anyhow::Result<()> {

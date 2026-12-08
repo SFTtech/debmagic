@@ -116,6 +116,35 @@ impl EnvironmentDriver for DriverBare {
         copy_local_path(Path::new(remote), local, recursive)
     }
 
+    fn push_tar_stream(
+        &self,
+        reader: &mut dyn std::io::Read,
+        remote: &str,
+        is_dir: bool,
+        user: Option<&str>,
+    ) -> anyhow::Result<()> {
+        crate::driver::push_tar_stream_via_exec(
+            reader,
+            remote,
+            is_dir,
+            user,
+            |cmd, u, stdin, stdout| {
+                self.spawn_raw_exec(cmd, u, false, stdin, stdout, std::process::Stdio::piped())
+            },
+        )
+    }
+
+    fn pull_tar_stream(
+        &self,
+        remote: &str,
+        is_dir: bool,
+        writer: &mut dyn std::io::Write,
+    ) -> anyhow::Result<()> {
+        crate::driver::pull_tar_stream_via_exec(remote, is_dir, writer, |cmd, u, stdin, stdout| {
+            self.spawn_raw_exec(cmd, u, false, stdin, stdout, std::process::Stdio::piped())
+        })
+    }
+
     fn add_mount(
         &self,
         _name: &str,
@@ -163,6 +192,45 @@ impl EnvironmentDriver for DriverBare {
             running: present,
             address: present.then(|| "127.0.0.1".to_string()),
         })
+    }
+
+    fn spawn_raw_exec(
+        &self,
+        cmd: &[&str],
+        user: Option<&str>,
+        _tty: bool,
+        stdin: std::process::Stdio,
+        stdout: std::process::Stdio,
+        stderr: std::process::Stdio,
+    ) -> std::io::Result<std::process::Child> {
+        let is_root = unsafe { libc::geteuid() == 0 };
+        let mut argv: Vec<OsString> = if let Some(user) = user {
+            ["sudo", "-u", user, "--"].map(OsString::from).into()
+        } else if !is_root {
+            vec!["sudo".into()]
+        } else {
+            Vec::new()
+        };
+        argv.extend(cmd.iter().map(OsString::from));
+        let mut command = Command::new(&argv[0]);
+        command
+            .args(&argv[1..])
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(stderr);
+        command.spawn()
+    }
+
+    fn normal_user(&self) -> Option<String> {
+        let uid = unsafe { libc::geteuid() };
+        let lookup = if uid == 0 {
+            "1000".to_string()
+        } else {
+            uid.to_string()
+        };
+        crate::driver::getent_passwd(Command::new("env"), &lookup)
+            .ok()
+            .map(|entry| entry.name)
     }
 
     fn destroy_resource(&self) -> anyhow::Result<()> {

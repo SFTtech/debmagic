@@ -423,35 +423,44 @@ impl DriverLxd {
             .map_err(|e| anyhow::anyhow!("Error waiting for cloud-init to finish: {e}"))?;
         if ready.exit_code == 124 {
             anyhow::bail!(
-                "cloud-init did not finish inside {} container within {}s",
+                "cloud-init did not finish inside {} {} within {}s",
                 self.variant.binary(),
+                self.instance_noun(),
                 timeout.as_secs()
             );
         }
-        if ready.exit_code != 0 {
+        // cloud-init exits 2 on recoverable warnings ("done" with non-fatal
+        // module errors, e.g. optional datasources); only hard errors fail.
+        if ready.exit_code != 0 && ready.exit_code != 2 {
             if capture == Capture::Merged {
                 replay_stderr(ready.stdout.as_deref());
             }
             anyhow::bail!(
-                "cloud-init failed inside {} container (exit code {})",
+                "cloud-init failed inside {} {} (exit code {})",
                 self.variant.binary(),
+                self.instance_noun(),
                 ready.exit_code
             );
         }
         Ok(())
     }
 
-    fn wait_boot_ready(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
-        let deadline = std::time::Instant::now() + timeout;
+    fn wait_exec_only(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
         let desc = format!(
-            "{} container {}",
+            "{} {} {}",
             self.variant.binary(),
+            self.instance_noun(),
             self.container_name
         );
         wait_exec_ready(&desc, timeout, || {
             self.exec_in_container(&["true"], None, true, &[], Capture::ALL)
                 .map(|res| res.exit_code)
-        })?;
+        })
+    }
+
+    fn wait_boot_ready(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
+        let deadline = std::time::Instant::now() + timeout;
+        self.wait_exec_only(timeout)?;
         let remaining = deadline
             .saturating_duration_since(std::time::Instant::now())
             .max(std::time::Duration::from_secs(1));
@@ -472,8 +481,18 @@ impl DriverLxd {
     fn container_start(&self) -> anyhow::Result<()> {
         run_checked(
             self.lxd_cmd("start").arg(&self.container_name),
-            &format!("starting {} container", self.variant.binary()),
-        )
+            &format!(
+                "starting {} {}",
+                self.variant.binary(),
+                self.instance_noun()
+            ),
+        )?;
+        if self.vm {
+            // VMs require waiting for lxd-agent/incus-agent before any exec
+            // (including mount probes, shells, or transfers) can succeed.
+            self.wait_boot_ready(self.boot_timeout())?;
+        }
+        Ok(())
     }
 
     fn container_stop(&self) -> anyhow::Result<()> {
@@ -993,6 +1012,36 @@ impl DriverLxd {
         }
     }
 
+    /// Spawn an exec child directly inside this container with explicit stdio
+    /// wiring.
+    fn spawn_exec_with_stderr(
+        &self,
+        cmd: &[&str],
+        user: Option<&str>,
+        tty: bool,
+        stdin: Stdio,
+        stdout: Stdio,
+        stderr: Stdio,
+    ) -> std::io::Result<std::process::Child> {
+        let mut exec_cmd = self.lxd_cmd("exec");
+        exec_cmd.arg(&self.container_name);
+        if tty {
+            exec_cmd.arg("--force-interactive");
+        } else {
+            exec_cmd.arg("--force-noninteractive");
+        }
+        if let Some(user) = user {
+            exec_cmd.args(Self::user_exec_args(&self.container_passwd(user)?));
+        }
+        exec_cmd
+            .arg("--")
+            .args(cmd)
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(stderr);
+        exec_cmd.spawn()
+    }
+
     /// Spawn an exec child directly inside this container with explicit stdin
     /// and stdout wiring (stderr is always piped for error reporting).
     fn spawn_exec(
@@ -1002,18 +1051,58 @@ impl DriverLxd {
         stdin: Stdio,
         stdout: Stdio,
     ) -> std::io::Result<std::process::Child> {
-        let mut exec_cmd = self.lxd_cmd("exec");
-        exec_cmd.arg(&self.container_name);
-        if let Some(user) = user {
-            exec_cmd.args(Self::user_exec_args(&self.container_passwd(user)?));
+        self.spawn_exec_with_stderr(cmd, user, false, stdin, stdout, Stdio::piped())
+    }
+
+    fn boot_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(if self.vm {
+            VM_BOOT_TIMEOUT_SECS
+        } else {
+            CONTAINER_BOOT_TIMEOUT_SECS
+        })
+    }
+
+    fn read_boot_marker(&self) -> Option<String> {
+        // On a VM `/proc/sys/kernel/random/boot_id` changes on every reboot; in
+        // a container it mirrors the host kernel, so pair it with PID 1's start
+        // time from `/proc/1/stat` (field 22).
+        let out = self
+            .exec_in_container(
+                &[
+                    "sh",
+                    "-c",
+                    "cat /proc/sys/kernel/random/boot_id; awk '{print $22}' /proc/1/stat",
+                ],
+                None,
+                true,
+                &[],
+                Capture::ALL,
+            )
+            .ok()?;
+        (out.exit_code == 0)
+            .then(|| out.stdout.unwrap_or_default().trim().to_string())
+            .filter(|id| !id.is_empty())
+    }
+
+    fn wait_boot_marker_change(&self, initial: &str) -> anyhow::Result<()> {
+        let deadline = std::time::Instant::now() + self.boot_timeout();
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            if let Some(current) = self.read_boot_marker()
+                && current != initial
+            {
+                return Ok(());
+            }
+            if std::time::Instant::now() >= deadline {
+                anyhow::bail!(
+                    "{} {} {} did not complete guest-initiated reboot within {}s",
+                    self.variant.binary(),
+                    self.instance_noun(),
+                    self.container_name,
+                    self.boot_timeout().as_secs()
+                );
+            }
         }
-        exec_cmd
-            .arg("--")
-            .args(cmd)
-            .stdin(stdin)
-            .stdout(stdout)
-            .stderr(Stdio::piped());
-        exec_cmd.spawn()
     }
 
     fn container_passwd(&self, user: &str) -> std::io::Result<crate::driver::PasswdEntry> {
@@ -1141,6 +1230,44 @@ impl EnvironmentDriver for DriverLxd {
             crate::driver::pull_via_tar(remote, local, recursive, |cmd, u, stdin, stdout| {
                 driver.spawn_exec(cmd, u, stdin, stdout)
             })
+            .map_err(std::io::Error::other)
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn push_tar_stream(
+        &self,
+        reader: &mut dyn std::io::Read,
+        remote: &str,
+        is_dir: bool,
+        user: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.with_running_container(|driver| {
+            crate::driver::push_tar_stream_via_exec(
+                reader,
+                remote,
+                is_dir,
+                user,
+                |cmd, u, stdin, stdout| driver.spawn_exec(cmd, u, stdin, stdout),
+            )
+            .map_err(std::io::Error::other)
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn pull_tar_stream(
+        &self,
+        remote: &str,
+        is_dir: bool,
+        writer: &mut dyn std::io::Write,
+    ) -> anyhow::Result<()> {
+        self.with_running_container(|driver| {
+            crate::driver::pull_tar_stream_via_exec(
+                remote,
+                is_dir,
+                writer,
+                |cmd, u, stdin, stdout| driver.spawn_exec(cmd, u, stdin, stdout),
+            )
             .map_err(std::io::Error::other)
         })
         .map_err(|e| anyhow::anyhow!("{e}"))
@@ -1321,6 +1448,204 @@ impl EnvironmentDriver for DriverLxd {
             let _ = self.container_start();
         }
         publish_result
+    }
+
+    fn supports_revert(&self) -> bool {
+        true
+    }
+
+    fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        if self.vm {
+            // Flush guest-cached writes before taking a disk-only VM snapshot.
+            let _ = self.exec_in_container(&["sync"], None, true, &[], Capture::ALL);
+        }
+        let mut cmd = self.lxd_cmd("snapshot");
+        match self.variant {
+            LxdVariant::Lxd => {
+                cmd.args(["--reuse", "--no-expiry", &self.container_name, name]);
+            }
+            LxdVariant::Incus => {
+                cmd.args([
+                    "create",
+                    "--reuse",
+                    "--no-expiry",
+                    &self.container_name,
+                    name,
+                ]);
+            }
+        }
+        run_checked(
+            &mut cmd,
+            &format!(
+                "creating {} snapshot '{name}' for {}",
+                self.variant.binary(),
+                self.container_name
+            ),
+        )
+    }
+
+    fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        let entry = self.container_list_entry()?.ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} {} {} not found",
+                self.variant.binary(),
+                self.instance_noun(),
+                self.container_name
+            )
+        })?;
+        // Stateless VM snapshots require the VM to be stopped before restore.
+        if self.vm && Self::is_entry_running(&entry) {
+            self.container_stop()?;
+        }
+        let mut cmd = match self.variant {
+            LxdVariant::Lxd => {
+                let mut c = self.lxd_cmd("restore");
+                c.args([&self.container_name, name]);
+                c
+            }
+            LxdVariant::Incus => {
+                let mut c = self.lxd_cmd("snapshot");
+                c.args(["restore", &self.container_name, name]);
+                c
+            }
+        };
+        run_checked(
+            &mut cmd,
+            &format!(
+                "restoring {} snapshot '{name}' for {}",
+                self.variant.binary(),
+                self.container_name
+            ),
+        )?;
+        let after = self.container_list_entry()?;
+        let started = !after.as_ref().is_some_and(Self::is_entry_running);
+        if started {
+            self.container_start()?;
+        }
+        // Only run full `Boot` readiness (including `cloud-init status --wait`)
+        // when the instance had to be booted from stopped (`container_start()`
+        // already does that for VMs). An already-running container restored from
+        // a snapshot only needs exec + network readiness.
+        let timeout = self.boot_timeout();
+        if started {
+            let readiness: &[StartupReadiness] = if self.vm {
+                &[StartupReadiness::Network]
+            } else {
+                &[StartupReadiness::Boot, StartupReadiness::Network]
+            };
+            self.wait_ready(readiness, timeout)
+        } else {
+            self.wait_exec_only(timeout)?;
+            self.wait_network_ready(timeout)
+        }
+    }
+
+    fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        let mut cmd = match self.variant {
+            LxdVariant::Lxd => {
+                let mut c = self.lxd_cmd("delete");
+                c.arg(format!("{}/{name}", self.container_name));
+                c
+            }
+            LxdVariant::Incus => {
+                let mut c = self.lxd_cmd("snapshot");
+                c.args(["delete", &self.container_name, name]);
+                c
+            }
+        };
+        let output = cmd
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .with_context(|| {
+                format!(
+                    "deleting {} snapshot '{name}' for {} failed",
+                    self.variant.binary(),
+                    self.container_name
+                )
+            })?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let lower = stderr.to_ascii_lowercase();
+            if lower.contains("not found") || lower.contains("doesn't exist") {
+                return Ok(());
+            }
+            anyhow::bail!(
+                "deleting {} snapshot '{name}' for {} failed: {}",
+                self.variant.binary(),
+                self.container_name,
+                stderr.trim()
+            );
+        }
+        Ok(())
+    }
+
+    fn supports_reboot(&self) -> bool {
+        true
+    }
+
+    fn reboot_resource(&self, prepare_only: bool) -> anyhow::Result<()> {
+        let initial_marker = if prepare_only {
+            self.read_boot_marker()
+        } else {
+            None
+        };
+        // Release any test waiting on `/tmp/autopkgtest-reboot-prepare` once
+        // we have captured the pre-reboot marker.
+        let _ = self.exec_in_container(
+            &["rm", "-f", "/run/autopkgtest-reboot-prepare-mark"],
+            None,
+            true,
+            &[],
+            Capture::ALL,
+        );
+
+        if prepare_only {
+            if let Some(ref marker) = initial_marker {
+                self.wait_boot_marker_change(marker)?;
+            } else {
+                // Fallback when the boot marker could not be read: wait briefly
+                // for shutdown to begin, then wait for boot readiness.
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+        } else {
+            run_checked(
+                self.lxd_cmd("restart").arg(&self.container_name),
+                &format!(
+                    "rebooting {} {} {}",
+                    self.variant.binary(),
+                    self.instance_noun(),
+                    self.container_name
+                ),
+            )?;
+        }
+        self.wait_ready(
+            &[StartupReadiness::Boot, StartupReadiness::Network],
+            self.boot_timeout(),
+        )
+    }
+
+    fn spawn_raw_exec(
+        &self,
+        cmd: &[&str],
+        user: Option<&str>,
+        tty: bool,
+        stdin: Stdio,
+        stdout: Stdio,
+        stderr: Stdio,
+    ) -> std::io::Result<std::process::Child> {
+        self.spawn_exec_with_stderr(cmd, user, tty, stdin, stdout, stderr)
+    }
+
+    fn normal_user(&self) -> Option<String> {
+        self.container_passwd(&BUILD_USER_UID.to_string())
+            .ok()
+            .map(|entry| entry.name)
+            .or_else(|| {
+                self.container_passwd("debmagic")
+                    .ok()
+                    .map(|entry| entry.name)
+            })
     }
 
     fn destroy_resource(&self) -> anyhow::Result<()> {

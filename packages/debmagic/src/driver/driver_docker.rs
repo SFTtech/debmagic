@@ -476,6 +476,32 @@ impl DriverDocker {
         }
     }
 
+    /// Spawn an exec child directly inside this container with explicit stdio
+    /// wiring.
+    fn spawn_exec_with_stderr(
+        &self,
+        cmd: &[&str],
+        user: Option<&str>,
+        tty: bool,
+        stdin: Stdio,
+        stdout: Stdio,
+        stderr: Stdio,
+    ) -> std::io::Result<std::process::Child> {
+        let mut exec_cmd = Command::new("docker");
+        exec_cmd.args(["exec", "--interactive"]);
+        if tty {
+            exec_cmd.arg("--tty");
+        }
+        exec_cmd.args(["--user", user.unwrap_or("root")]);
+        exec_cmd
+            .arg(&self.container_name)
+            .args(cmd)
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(stderr);
+        exec_cmd.spawn()
+    }
+
     /// Spawn an exec child directly inside this container with explicit stdin
     /// and stdout wiring (stderr is always piped for error reporting).
     fn spawn_exec(
@@ -485,16 +511,15 @@ impl DriverDocker {
         stdin: Stdio,
         stdout: Stdio,
     ) -> std::io::Result<std::process::Child> {
-        let mut exec_cmd = Command::new("docker");
-        exec_cmd.args(["exec", "--interactive"]);
-        exec_cmd.args(["--user", user.unwrap_or("root")]);
-        exec_cmd
-            .arg(&self.container_name)
-            .args(cmd)
-            .stdin(stdin)
-            .stdout(stdout)
-            .stderr(Stdio::piped());
-        exec_cmd.spawn()
+        self.spawn_exec_with_stderr(cmd, user, false, stdin, stdout, Stdio::piped())
+    }
+
+    fn snapshot_image_name(&self, name: &str) -> String {
+        format!(
+            "debmagic-snap-{}-{}",
+            sanitize_docker_reference(&self.environment.id()),
+            sanitize_docker_reference(name)
+        )
     }
 
     fn with_running_container<T>(
@@ -619,6 +644,44 @@ impl EnvironmentDriver for DriverDocker {
             crate::driver::pull_via_tar(remote, local, recursive, |cmd, u, stdin, stdout| {
                 driver.spawn_exec(cmd, u, stdin, stdout)
             })
+            .map_err(std::io::Error::other)
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn push_tar_stream(
+        &self,
+        reader: &mut dyn std::io::Read,
+        remote: &str,
+        is_dir: bool,
+        user: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.with_running_container(|driver| {
+            crate::driver::push_tar_stream_via_exec(
+                reader,
+                remote,
+                is_dir,
+                user,
+                |cmd, u, stdin, stdout| driver.spawn_exec(cmd, u, stdin, stdout),
+            )
+            .map_err(std::io::Error::other)
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn pull_tar_stream(
+        &self,
+        remote: &str,
+        is_dir: bool,
+        writer: &mut dyn std::io::Write,
+    ) -> anyhow::Result<()> {
+        self.with_running_container(|driver| {
+            crate::driver::pull_tar_stream_via_exec(
+                remote,
+                is_dir,
+                writer,
+                |cmd, u, stdin, stdout| driver.spawn_exec(cmd, u, stdin, stdout),
+            )
             .map_err(std::io::Error::other)
         })
         .map_err(|e| anyhow::anyhow!("{e}"))
@@ -794,6 +857,107 @@ impl EnvironmentDriver for DriverDocker {
                 self.container_name
             ),
         )
+    }
+
+    fn supports_revert(&self) -> bool {
+        true
+    }
+
+    fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        let image = self.snapshot_image_name(name);
+        run_checked(
+            Command::new("docker").args(["commit", &self.container_name, &image]),
+            &format!(
+                "creating Docker snapshot '{name}' for {}",
+                self.container_name
+            ),
+        )
+    }
+
+    fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        let image = self.snapshot_image_name(name);
+        if !Self::image_exists(&image)? {
+            anyhow::bail!("Docker snapshot image '{image}' does not exist");
+        }
+        let fingerprint = container_environment_fingerprint(&self.container_name)?;
+        let mounts = self.list_mounts()?;
+        self.container_remove_force()?;
+
+        let mut run = Command::new("docker");
+        run.args(["run", "--detach", "--name", &self.container_name]);
+        if let Some(fp) = fingerprint {
+            run.args(["--label", &format!("{ENVIRONMENT_LABEL}={fp}")]);
+        }
+        if mounts.is_empty() {
+            run.arg("--mount").arg(bind_mount_arg(
+                &self.environment.root_dir,
+                ENVIRONMENT_DIR_IN_CONTAINER,
+                false,
+            ));
+        } else {
+            for mount in &mounts {
+                run.arg("--mount").arg(bind_mount_arg(
+                    &mount.host_path,
+                    &mount.container_path,
+                    mount.readonly,
+                ));
+            }
+        }
+        run.arg(&image);
+        run_checked(
+            &mut run,
+            &format!(
+                "restoring Docker container {} from snapshot '{name}'",
+                self.container_name
+            ),
+        )?;
+        self.wait_ready(
+            &[StartupReadiness::Boot],
+            std::time::Duration::from_secs(15),
+        )
+    }
+
+    fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        let image = self.snapshot_image_name(name);
+        let output = Command::new("docker")
+            .args(["rmi", "-f", &image])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .output()
+            .with_context(|| format!("deleting Docker snapshot image '{image}' failed"))?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let lower = stderr.to_ascii_lowercase();
+            if lower.contains("no such image") || lower.contains("not known") {
+                return Ok(());
+            }
+            anyhow::bail!(
+                "deleting Docker snapshot image '{image}' failed: {}",
+                stderr.trim()
+            );
+        }
+        Ok(())
+    }
+
+    fn spawn_raw_exec(
+        &self,
+        cmd: &[&str],
+        user: Option<&str>,
+        tty: bool,
+        stdin: Stdio,
+        stdout: Stdio,
+        stderr: Stdio,
+    ) -> std::io::Result<std::process::Child> {
+        self.spawn_exec_with_stderr(cmd, user, tty, stdin, stdout, stderr)
+    }
+
+    fn normal_user(&self) -> Option<String> {
+        let uid = unsafe { libc::geteuid() };
+        let lookup_uid = if uid == 0 { 1000 } else { uid };
+        self.account(&lookup_uid.to_string())
+            .ok()
+            .map(|entry| entry.name)
+            .or_else(|| self.account("debmagic").ok().map(|entry| entry.name))
     }
 
     fn destroy_resource(&self) -> anyhow::Result<()> {

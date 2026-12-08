@@ -588,6 +588,13 @@ pub struct CommonBuildArgs {
         help = "After building (and signing, if enabled), upload the resulting .changes to this upload target ('name' or 'name:parameter', e.g. 'ppa:user/repo')"
     )]
     pub upload: Option<String>,
+
+    #[arg(
+        long,
+        action = clap::ArgAction::SetTrue,
+        help = "Emit machine-readable build summary JSON on stdout (routes build logs to stderr)"
+    )]
+    pub json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -1228,6 +1235,13 @@ pub struct TestSubcommandArgs {
         help = "Run an interactive shell in the testbed after every test"
     )]
     pub shell: bool,
+
+    #[arg(
+        long,
+        action = clap::ArgAction::SetTrue,
+        help = "Emit machine-readable test summary JSON on stdout (routes autopkgtest output to stderr)"
+    )]
+    pub json: bool,
 
     #[arg(
         long,

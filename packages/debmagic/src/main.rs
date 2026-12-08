@@ -170,6 +170,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 bare_ignore_release: build_args.bare_ignore_release,
                 changes_options: build_args.changes_options.clone(),
                 upload: build_args.upload.clone(),
+                json: build_args.json,
             })
             .await?;
         }
@@ -423,6 +424,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 test_names: args.test_names.clone(),
                 shell_fail: args.shell_fail,
                 shell: args.shell,
+                json: args.json,
                 extra_args: args.extra_args.clone(),
                 apt_overrides: args.environment.apt_overrides(),
                 driver_overrides: args.environment.driver_overrides(),
@@ -431,11 +433,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let outcome = test::run_test(&intent)
                 .await
                 .context("running tests failed")?;
-            return Ok(match outcome {
-                test::TestOutcome::Passed => ExitCode::SUCCESS,
-                test::TestOutcome::Failed => ExitCode::from(1),
-                test::TestOutcome::StrictFailure => ExitCode::from(2),
-            });
+            return Ok(ExitCode::from(outcome.exit_code()));
         }
         Commands::AutopkgtestVirt(args) => {
             let code =

@@ -24,49 +24,73 @@ use crate::package::load_package;
 use anyhow::{Context, anyhow, bail};
 use debian_control::lossless::changes::Changes;
 use debmagic_common::apt::names_package;
+use debmagic_common::debian::control::TestsControl;
 use debmagic_common::distro::{DistroTable, DistroVersion};
 use debmagic_common::package::SourcePackage;
 
 /// autopkgtest(1) exit status values (Debian autopkgtest 6.x).
-/// Some codes combine categories (e.g. 6 = 4|2); treat them as bitmasks where noted.
 pub const AUTOPKGTEST_EXIT_PASS: i32 = 0;
 pub const AUTOPKGTEST_EXIT_SKIP: i32 = 2;
-pub const AUTOPKGTEST_EXIT_FAIL: i32 = 4;
 pub const AUTOPKGTEST_EXIT_NO_TESTS: i32 = 8;
-pub const AUTOPKGTEST_EXIT_ERRONEOUS_PKG: i32 = 12;
 pub const AUTOPKGTEST_EXIT_TESTBED_FAILURE: i32 = 16;
-pub const AUTOPKGTEST_EXIT_OTHER: i32 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestOutcome {
     Passed,
     Failed,
     StrictFailure,
+    TestbedFailure,
+}
+
+impl TestOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::StrictFailure => "strict-failure",
+            Self::TestbedFailure => "testbed-failure",
+        }
+    }
+
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::Passed => 0,
+            Self::Failed => 1,
+            Self::StrictFailure => 2,
+            Self::TestbedFailure => 16,
+        }
+    }
+}
+
+/// Structured machine-readable report emitted by `debmagic test --json`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TestReport {
+    pub package: String,
+    pub version: String,
+    pub distro: String,
+    pub driver: String,
+    pub vm: bool,
+    pub controller_location: String,
+    pub outcome: String,
+    pub exit_code: u8,
+    pub autopkgtest_exit_code: i32,
+    pub capabilities: Vec<String>,
+    pub tests: Vec<SummaryEntry>,
+    pub output_dir: PathBuf,
+    pub summary_path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
 }
 
 fn map_autopkgtest_exit(exit_code: i32, strict: bool) -> TestOutcome {
-    if exit_code == AUTOPKGTEST_EXIT_PASS {
-        return TestOutcome::Passed;
+    match exit_code {
+        AUTOPKGTEST_EXIT_PASS => TestOutcome::Passed,
+        AUTOPKGTEST_EXIT_SKIP | AUTOPKGTEST_EXIT_NO_TESTS if strict => TestOutcome::StrictFailure,
+        AUTOPKGTEST_EXIT_SKIP | AUTOPKGTEST_EXIT_NO_TESTS => TestOutcome::Passed,
+        ..0 | AUTOPKGTEST_EXIT_TESTBED_FAILURE => TestOutcome::TestbedFailure,
+        // Launchers and container drivers can return non-autopkgtest errors.
+        _ => TestOutcome::Failed,
     }
-    if exit_code < 0 {
-        return TestOutcome::Failed;
-    }
-
-    let has_fail = (exit_code & AUTOPKGTEST_EXIT_FAIL) != 0
-        || exit_code == AUTOPKGTEST_EXIT_TESTBED_FAILURE
-        || exit_code == AUTOPKGTEST_EXIT_OTHER
-        || exit_code == AUTOPKGTEST_EXIT_ERRONEOUS_PKG;
-    if has_fail {
-        return TestOutcome::Failed;
-    }
-
-    let has_skip = (exit_code & AUTOPKGTEST_EXIT_SKIP) != 0;
-    let has_no_tests = (exit_code & AUTOPKGTEST_EXIT_NO_TESTS) != 0;
-    if strict && (has_skip || has_no_tests) {
-        return TestOutcome::StrictFailure;
-    }
-
-    TestOutcome::Passed
 }
 
 /// Resolve an explicit `--distro` override like a build would: built-in
@@ -234,101 +258,6 @@ pub fn parse_autopkgtest_summary(content: &str) -> Vec<SummaryEntry> {
     entries
 }
 
-/// Whether `debian/tests/control` declares any test with `isolation-machine`
-/// (filtered to `selected_tests` when non-empty).
-pub(crate) fn tests_require_machine_isolation(
-    source_dir: &Path,
-    selected_tests: &[String],
-) -> bool {
-    let Ok(content) = fs::read_to_string(source_dir.join("debian/tests/control")) else {
-        return false;
-    };
-    let Ok(paragraphs) = debmagic_common::debian::deb822::parse(&content).into_result() else {
-        return false;
-    };
-    let mut command_idx = 0usize;
-    for paragraph in paragraphs {
-        let restrictions: Vec<&str> = paragraph
-            .get("Restrictions")
-            .map(|r| {
-                r.split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|s| !s.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let needs_machine = restrictions.contains(&"isolation-machine");
-
-        let mut names: Vec<String> = Vec::new();
-        if let Some(tests) = paragraph.get("Tests") {
-            names.extend(
-                tests
-                    .split(|c: char| c == ',' || c.is_whitespace())
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string),
-            );
-        } else if paragraph.get("Test-Command").is_some() {
-            command_idx += 1;
-            let explicit = paragraph.get("Features").and_then(|f| {
-                f.split(|c: char| c == ',' || c.is_whitespace())
-                    .find_map(|tok| tok.strip_prefix("test-name="))
-                    .map(str::to_string)
-            });
-            names.push(explicit.unwrap_or_else(|| format!("command{command_idx}")));
-        }
-
-        if !needs_machine {
-            continue;
-        }
-        if selected_tests.is_empty()
-            || names
-                .iter()
-                .any(|name| selected_tests.iter().any(|sel| sel == name))
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Extract a direct reproduction hint from `debian/tests/control` for a failed
-/// test name (`Test-Command:` or `debian/tests/<name>`).
-fn direct_test_hint(source_dir: &Path, test_name: &str) -> Option<String> {
-    let control_path = source_dir.join("debian/tests/control");
-    let content = fs::read_to_string(&control_path).ok()?;
-    let paragraphs = debmagic_common::debian::deb822::parse(&content)
-        .into_result()
-        .ok()?;
-    let mut command_idx = 0usize;
-    for paragraph in paragraphs {
-        if let Some(tests) = paragraph.get("Tests") {
-            let found = tests
-                .split(|c: char| c == ',' || c.is_whitespace())
-                .any(|name| name == test_name);
-            if found {
-                let dir = paragraph
-                    .get("Tests-Directory")
-                    .map(str::trim)
-                    .filter(|d| !d.is_empty())
-                    .unwrap_or("debian/tests");
-                return Some(format!("{dir}/{test_name}"));
-            }
-        } else if let Some(cmd) = paragraph.get("Test-Command") {
-            command_idx += 1;
-            let explicit_name = paragraph.get("Features").and_then(|f| {
-                f.split(|c: char| c == ',' || c.is_whitespace())
-                    .find_map(|tok| tok.strip_prefix("test-name="))
-            });
-            let expected = explicit_name
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("command{command_idx}"));
-            if expected == test_name {
-                return Some(cmd.trim().to_string());
-            }
-        }
-    }
-    None
-}
-
 fn find_in_path(name: &Path) -> Option<PathBuf> {
     let path_var = std::env::var_os("PATH")?;
     std::env::split_paths(&path_var)
@@ -415,7 +344,7 @@ fn push_common_autopkgtest_args(
 }
 
 fn build_failure_lines(
-    source_dir: &Path,
+    tests: &TestsControl,
     exit_code: i32,
     summary_entries: &[SummaryEntry],
     exported_test_dir: &Path,
@@ -425,21 +354,17 @@ fn build_failure_lines(
         format!("Tests failed (autopkgtest exit code {exit_code})."),
         format!("Test logs: {}", exported_test_dir.display()),
     ];
-    let failed: Vec<&SummaryEntry> = summary_entries
-        .iter()
-        .filter(|e| e.status == "FAIL")
-        .collect();
-    if let Some(first_fail) = failed.first() {
+    if let Some(last_fail) = summary_entries.iter().rfind(|entry| entry.status == "FAIL") {
         if reverted_after_failure {
             lines.push(format!(
                 "Note: later tests ran after '{}' failed; rerun with `--test-name {}` or `--shell-fail` to inspect its exact state.",
-                first_fail.name, first_fail.name
+                last_fail.name, last_fail.name
             ));
         }
-        if let Some(cmd) = direct_test_hint(source_dir, &first_fail.name) {
+        if let Some(cmd) = tests.command(&last_fail.name) {
             lines.push(format!(
                 "To re-run '{}' directly inside the shell: {cmd}",
-                first_fail.name
+                last_fail.name
             ));
         }
     }
@@ -465,7 +390,7 @@ fn later_test_ran_after_failure(entries: &[SummaryEntry]) -> bool {
 /// actually provides is the same honesty rule: isolation-container tests
 /// run on Docker/LXD/Incus and still skip on Bare; isolation-machine runs
 /// on LXD/Incus VMs.
-fn autopkgtest_isolation_args(
+fn in_testbed_isolation(
     isolation: IsolationCapability,
     extra_capabilities: &[String],
 ) -> Vec<String> {
@@ -484,6 +409,14 @@ fn autopkgtest_isolation_args(
             ignored.push(cap.clone());
         }
     }
+    ignored
+}
+
+fn autopkgtest_isolation_args(
+    isolation: IsolationCapability,
+    extra_capabilities: &[String],
+) -> Vec<String> {
+    let ignored = in_testbed_isolation(isolation, extra_capabilities);
     if ignored.is_empty() {
         Vec::new()
     } else {
@@ -679,6 +612,7 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
 
     // Resolve `--vm=auto` for LXD/Incus testbeds: promote to a VM when any
     // selected test in `debian/tests/control` declares `isolation-machine`.
+    let tests = package.tests_control()?;
     let mut driver_overrides = intent.driver_overrides.clone();
     if existing_env.is_none() && matches!(driver, DriverType::Lxd | DriverType::Incus) {
         let vm_mode = driver_overrides
@@ -686,7 +620,7 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
             .vm
             .unwrap_or(intent.config.driver.lxd.vm);
         if vm_mode == crate::driver::driver_lxd::VmMode::Auto
-            && tests_require_machine_isolation(&intent.source_dir, &intent.test_names)
+            && tests.requires_machine(&intent.test_names)
         {
             crate::output::step(
                 "Detected isolation-machine in debian/tests/control; launching a VM testbed",
@@ -815,6 +749,11 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
                     vec!["autopkgtest"]
                 };
                 cmd.extend(autopkgtest_args.iter().map(String::as_str));
+                let capture = if intent.json && !(intent.shell_fail || intent.shell) {
+                    crate::subprocess::Capture::ToStderr
+                } else {
+                    crate::subprocess::Capture::None
+                };
                 claimed
                     .driver()
                     .run_command(
@@ -823,6 +762,7 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
                         crate::driver::CommandOptions {
                             requires_root: true,
                             terminal: intent.shell_fail || intent.shell,
+                            capture,
                             ..Default::default()
                         },
                     )
@@ -868,7 +808,13 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
 
                 let mut cmd = Command::new(launch_cmd);
                 cmd.args(&args).current_dir(&work_dir);
+                let capture = if intent.json && !(intent.shell_fail || intent.shell) {
+                    crate::subprocess::Capture::ToStderr
+                } else {
+                    crate::subprocess::Capture::None
+                };
                 let result = crate::subprocess::command(cmd)
+                    .capture(capture)
                     .run()
                     .map(|r| r.exit_code)
                     .unwrap_or(-1);
@@ -901,7 +847,7 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
                             autopkgtest_out_host: &autopkgtest_out_host,
                             common_args: &common_args,
                             interactive: intent.shell_fail || intent.shell,
-                            quiet_stdout: false,
+                            quiet_stdout: intent.json,
                             preserve_on_close,
                         },
                     ))
@@ -924,10 +870,30 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
             fs::create_dir_all(&exported_test_dir)?;
         }
         fs::write(exported_test_dir.join(TEST_OUTPUT_MARKER), "")?;
-        println!("Test output written to {}", exported_test_dir.display());
+        if intent.json {
+            eprintln!("Test output written to {}", exported_test_dir.display());
+        } else {
+            println!("Test output written to {}", exported_test_dir.display());
+        }
 
         let outcome = map_autopkgtest_exit(exit_code, intent.strict);
-        let is_shell_worthy = outcome == TestOutcome::Failed;
+        let is_shell_worthy = matches!(outcome, TestOutcome::Failed | TestOutcome::TestbedFailure);
+        let kept_env_id = if existing_env.is_some() {
+            Some(claimed.environment().id())
+        } else {
+            match claimed.environment().persistence {
+                Persistence::Always => Some(claimed.environment().id()),
+                Persistence::OnFailure if is_shell_worthy => Some(claimed.environment().id()),
+                _ => None,
+            }
+        };
+        let remote_caps =
+            crate::environment::remote::RemoteCapabilities::from_driver(claimed.driver());
+        let capabilities = super::autopkgtest_virt::format_capabilities(
+            &remote_caps,
+            &intent.config.test.capabilities,
+        );
+        let vm = claimed.driver().isolation_capability() == IsolationCapability::Machine;
         if controller_location != ControllerLocation::InTestbed
             && claimed.driver().supports_revert()
         {
@@ -940,12 +906,32 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
             let _ = claimed.driver().delete_snapshot(CLEAN_SNAPSHOT_NAME);
         }
 
-        let failure_lines = if outcome == TestOutcome::Failed {
+        if intent.json {
+            let report = TestReport {
+                package: package.name().to_string(),
+                version: version.clone(),
+                distro: claimed.environment().distro.codename.clone(),
+                driver: claimed.driver().driver_type().as_str().to_string(),
+                vm,
+                controller_location: controller_location.as_str().to_string(),
+                outcome: outcome.as_str().to_string(),
+                exit_code: outcome.exit_code(),
+                autopkgtest_exit_code: exit_code,
+                capabilities,
+                tests: summary_entries.clone(),
+                output_dir: exported_test_dir.clone(),
+                summary_path: exported_test_dir.join("summary"),
+                environment_id: kept_env_id,
+            };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+
+        let failure_lines = if is_shell_worthy {
             let reverted_after_failure = claimed.driver().supports_revert()
                 && controller_location != ControllerLocation::InTestbed
                 && later_test_ran_after_failure(&summary_entries);
             build_failure_lines(
-                &intent.source_dir,
+                tests,
                 exit_code,
                 &summary_entries,
                 &exported_test_dir,
@@ -957,7 +943,7 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
         Ok(CommandCompletion {
             value: Ok(outcome),
             success: outcome == TestOutcome::Passed,
-            shell_worthy: outcome == TestOutcome::Failed,
+            shell_worthy: is_shell_worthy,
             finish_error_fails_command: false,
             changes_path: None,
             failure_lines,
@@ -1015,6 +1001,7 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
         let summary = match &result {
             Ok(TestOutcome::Passed) => "debmagic: tests passed",
             Ok(TestOutcome::Failed | TestOutcome::StrictFailure) => "debmagic: tests failed",
+            Ok(TestOutcome::TestbedFailure) => "debmagic: testbed failed",
             Err(_) => "debmagic: test run failed",
         };
         crate::output::notify_send_bell(summary, &format!("{} {version}", package.name()));
@@ -1128,14 +1115,7 @@ mod tests {
 
     #[test]
     fn map_exit_fail_and_testbed_failure() {
-        for code in [
-            AUTOPKGTEST_EXIT_FAIL,
-            6,
-            AUTOPKGTEST_EXIT_ERRONEOUS_PKG,
-            14,
-            AUTOPKGTEST_EXIT_TESTBED_FAILURE,
-            AUTOPKGTEST_EXIT_OTHER,
-        ] {
+        for code in [1, 4, 6, 12, 14, 20, 127] {
             assert_eq!(
                 map_autopkgtest_exit(code, false),
                 TestOutcome::Failed,
@@ -1147,11 +1127,23 @@ mod tests {
                 "code {code} strict"
             );
         }
+        assert_eq!(
+            map_autopkgtest_exit(AUTOPKGTEST_EXIT_TESTBED_FAILURE, false),
+            TestOutcome::TestbedFailure
+        );
+        assert_eq!(
+            map_autopkgtest_exit(AUTOPKGTEST_EXIT_TESTBED_FAILURE, true),
+            TestOutcome::TestbedFailure
+        );
+        assert_eq!(TestOutcome::TestbedFailure.exit_code(), 16);
+        assert_eq!(TestOutcome::Failed.exit_code(), 1);
+        assert_eq!(TestOutcome::StrictFailure.exit_code(), 2);
+        assert_eq!(TestOutcome::Passed.exit_code(), 0);
     }
 
     #[test]
-    fn map_exit_spawn_failure_is_failed() {
-        assert_eq!(map_autopkgtest_exit(-1, false), TestOutcome::Failed);
+    fn map_exit_spawn_failure_is_testbed_failure() {
+        assert_eq!(map_autopkgtest_exit(-1, false), TestOutcome::TestbedFailure);
     }
 
     #[test]
@@ -1216,34 +1208,6 @@ mod tests {
     }
 
     #[test]
-    fn detects_isolation_machine_and_respects_test_name_filter() -> anyhow::Result<()> {
-        let dir = tempfile::Builder::new()
-            .prefix("debmagic-vm-auto-")
-            .tempdir()?;
-        fs::create_dir_all(dir.path().join("debian/tests"))?;
-        fs::write(
-            dir.path().join("debian/tests/control"),
-            "Tests: fast-unit\nRestrictions: isolation-container\n\n\
-             Tests: kernel-nbd\nRestrictions: needs-root, isolation-machine\n\n\
-             Features: test-name=custom-cmd\nTest-Command: true\nRestrictions: isolation-machine\n",
-        )?;
-        assert!(tests_require_machine_isolation(dir.path(), &[]));
-        assert!(!tests_require_machine_isolation(
-            dir.path(),
-            &["fast-unit".into()]
-        ));
-        assert!(tests_require_machine_isolation(
-            dir.path(),
-            &["kernel-nbd".into()]
-        ));
-        assert!(tests_require_machine_isolation(
-            dir.path(),
-            &["custom-cmd".into()]
-        ));
-        Ok(())
-    }
-
-    #[test]
     fn parse_summary_and_failure_hints() {
         let summary = "\
 unit                 PASS
@@ -1262,8 +1226,16 @@ testbed failure: unexpected eof from the testbed
         );
         assert!(later_test_ran_after_failure(&entries));
 
-        let last_failed = parse_autopkgtest_summary("unit PASS\nintegration FAIL\n");
+        let last_failed = parse_autopkgtest_summary("unit FAIL\ncommand1 FAIL\n");
         assert!(!later_test_ran_after_failure(&last_failed));
+        let tests =
+            TestsControl::parse("Tests: unit\n\nTest-Command: check integration\n").unwrap();
+        let lines = build_failure_lines(&tests, 4, &last_failed, Path::new("logs"), false);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.ends_with(": check integration"))
+        );
     }
 
     #[test]

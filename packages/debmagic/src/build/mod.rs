@@ -138,6 +138,42 @@ fn deb_build_options(existing: Option<&str>, build_debug_symbols: bool, run_test
 }
 
 /// Everything needed to run one package build.
+/// Structured machine-readable report emitted by `debmagic build --json`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BuildReport {
+    pub package: String,
+    pub version: String,
+    pub kind: String,
+    pub distro: String,
+    pub driver: String,
+    pub changes_path: std::path::PathBuf,
+    pub artifacts: Vec<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
+}
+
+/// Output returned by [`run_build`] alongside the exported `.changes` path.
+struct BuildOutput {
+    changes_path: std::path::PathBuf,
+    environment_id: Option<String>,
+}
+
+/// Collect artifact paths listed in `changes_path`'s `Files` section.
+fn changes_artifact_paths(changes_path: &Path) -> Vec<std::path::PathBuf> {
+    let parent = changes_path.parent().unwrap_or_else(|| Path::new("."));
+    let Ok(changes) = debian_control::lossless::changes::Changes::from_file(changes_path) else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    for entry in changes.files().into_iter().flatten() {
+        let p = parent.join(entry.filename);
+        if !paths.contains(&p) {
+            paths.push(p);
+        }
+    }
+    paths
+}
+
 struct BuildRequest<'a> {
     intent: &'a BuildIntent,
     target: &'a PackageTarget,
@@ -150,7 +186,7 @@ struct BuildRequest<'a> {
 async fn run_build(
     request: &BuildRequest<'_>,
     build_commands: impl FnOnce(&ClaimedEnvironment) -> anyhow::Result<()>,
-) -> anyhow::Result<std::path::PathBuf> {
+) -> anyhow::Result<BuildOutput> {
     let sign = &request.intent.config.sign;
     let registry = Registry::open_default_or_ephemeral().await?;
 
@@ -214,15 +250,25 @@ async fn run_build(
                 };
                 crate::sign::sign_file(&changes_file, sign, sign.source, notice.as_ref())?;
             }
-            Ok(changes_file)
+            let kept_env_id = if planned.existing.is_some()
+                || environment.persistence == crate::driver::Persistence::Always
+            {
+                Some(environment.id())
+            } else {
+                None
+            };
+            Ok(BuildOutput {
+                changes_path: changes_file,
+                environment_id: kept_env_id,
+            })
         });
         let success = result.is_ok();
         let changes_path = match (&result, build_kind) {
-            (Ok(path), BuildKind::Binary) => Some(path.clone()),
+            (Ok(out), BuildKind::Binary) => Some(out.changes_path.clone()),
             _ => None,
         };
         let (value, failure_lines) = match result {
-            Ok(path) => (Ok(path), Vec::new()),
+            Ok(out) => (Ok(out), Vec::new()),
             Err(error) => {
                 let failure_lines = vec![format!("Build failed: {error}")];
                 (Err(error), failure_lines)
@@ -270,12 +316,13 @@ async fn run_build(
     }
 }
 
-pub async fn build_binary_package(
+async fn build_binary_package_with_output(
     intent: &BuildIntent,
     target: &PackageTarget,
     apt: &AptPlan,
     changes_options: &[String],
-) -> anyhow::Result<std::path::PathBuf> {
+    quiet_stdout: bool,
+) -> anyhow::Result<BuildOutput> {
     let request = BuildRequest {
         intent,
         target,
@@ -336,15 +383,40 @@ pub async fn build_binary_package(
         dpkg_buildpackage_args.push("-b".into());
         let dpkg_buildpackage_args: Vec<&str> =
             dpkg_buildpackage_args.iter().map(String::as_str).collect();
-        claimed.driver().run_command_checked(
+        let capture = if quiet_stdout {
+            crate::subprocess::Capture::ToStderr
+        } else {
+            crate::subprocess::Capture::None
+        };
+        let res = claimed.driver().run_command(
             &dpkg_buildpackage_args,
             &staged_source_dir,
-            false,
-            &env_add,
+            crate::driver::CommandOptions {
+                requires_root: false,
+                env_add: &env_add,
+                capture,
+                ..Default::default()
+            },
         )?;
+        if res.exit_code != 0 {
+            anyhow::bail!("Command failed with exit code: {}", res.exit_code);
+        }
         Ok(())
     })
     .await
+}
+
+pub async fn build_binary_package(
+    intent: &BuildIntent,
+    target: &PackageTarget,
+    apt: &AptPlan,
+    changes_options: &[String],
+) -> anyhow::Result<std::path::PathBuf> {
+    Ok(
+        build_binary_package_with_output(intent, target, apt, changes_options, false)
+            .await?
+            .changes_path,
+    )
 }
 
 /// `fakeroot` if `dpkg-buildpackage` will demand it for this package. It is
@@ -445,13 +517,14 @@ fn check_dpkg_buildpackage_available() -> anyhow::Result<()> {
 /// to `dpkg-buildpackage` verbatim, e.g.
 /// `--changes-option=-DVcs-Git=https://...` for git-ubuntu's
 /// upload/git correlation.
-pub async fn build_source_package(
+async fn build_source_package_with_output(
     intent: &BuildIntent,
     target: &PackageTarget,
     apt: &AptPlan,
     changes_options: &[String],
     include_orig: bool,
-) -> anyhow::Result<std::path::PathBuf> {
+    quiet_stdout: bool,
+) -> anyhow::Result<BuildOutput> {
     if intent.driver == DriverType::Bare {
         check_dpkg_buildpackage_available()?;
     }
@@ -564,10 +637,32 @@ pub async fn build_source_package(
             args.push(format!("--changes-option={option}"));
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let result =
-            claimed
-                .driver()
-                .run_command_checked(&args, &staged_source_dir, false, &[]);
+        let capture = if quiet_stdout {
+            crate::subprocess::Capture::ToStderr
+        } else {
+            crate::subprocess::Capture::None
+        };
+        let result = claimed
+            .driver()
+            .run_command(
+                &args,
+                &staged_source_dir,
+                crate::driver::CommandOptions {
+                    requires_root: false,
+                    capture,
+                    ..Default::default()
+                },
+            )
+            .and_then(|res| {
+                if res.exit_code == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::other(format!(
+                        "Command failed with exit code: {}",
+                        res.exit_code
+                    )))
+                }
+            });
         if result.is_err()
             && needs_quilt_unapply(target.package.source_format(), &staged_source_dir)
         {
@@ -580,6 +675,20 @@ pub async fn build_source_package(
     })
     .await
     .context("failed to build source package")
+}
+
+pub async fn build_source_package(
+    intent: &BuildIntent,
+    target: &PackageTarget,
+    apt: &AptPlan,
+    changes_options: &[String],
+    include_orig: bool,
+) -> anyhow::Result<std::path::PathBuf> {
+    Ok(
+        build_source_package_with_output(intent, target, apt, changes_options, include_orig, false)
+            .await?
+            .changes_path,
+    )
 }
 
 /// Inputs for the `debmagic build` command: the resolved
@@ -599,6 +708,8 @@ pub struct BuildCommand {
     /// `--upload <target>`: after building (and signing, if enabled),
     /// upload the resulting `.changes` to this target.
     pub upload: Option<String>,
+    /// `--json`: emit a machine-readable JSON build report on stdout.
+    pub json: bool,
 }
 
 /// Run the `debmagic build` command: resolve the intent and target,
@@ -676,15 +787,26 @@ async fn build_and_upload(
     apt: &AptPlan,
     command: &BuildCommand,
 ) -> anyhow::Result<()> {
+    let package_name = target.package.name().to_string();
+    let package_version = target.package.version().to_string();
     let upstream_version = target.package.version().upstream_version().to_string();
-    let changes_file = if intent.kind.is_source() {
+    let (build_output, distro_codename) = if intent.kind.is_source() {
         let include_orig = match command.include_orig {
             Some(mode) => crate::upload::orig::decide_orig_upload(mode, &intent.source_dir)?,
             None => true,
         };
-        build_source_package(intent, &target, apt, &command.changes_options, include_orig)
-            .await
-            .context("Building the source package failed")?
+        let distro = target.distro.codename.clone();
+        let out = build_source_package_with_output(
+            intent,
+            &target,
+            apt,
+            &command.changes_options,
+            include_orig,
+            command.json,
+        )
+        .await
+        .context("Building the source package failed")?;
+        (out, distro)
     } else {
         let mut target = target;
         if intent.driver == DriverType::Bare && !command.bare_ignore_release {
@@ -694,10 +816,19 @@ async fn build_and_upload(
             )
             .context("host's /etc/os-release does not match the build target distro")?;
         }
-        build_binary_package(intent, &target, apt, &command.changes_options)
-            .await
-            .context("Building the package failed")?
+        let distro = target.distro.codename.clone();
+        let out = build_binary_package_with_output(
+            intent,
+            &target,
+            apt,
+            &command.changes_options,
+            command.json,
+        )
+        .await
+        .context("Building the package failed")?;
+        (out, distro)
     };
+    let changes_file = build_output.changes_path;
 
     if let Some(spec) = &command.upload {
         let upload_target = crate::upload::resolve_target(spec, Some(&intent.config.upload))?;
@@ -716,6 +847,25 @@ async fn build_and_upload(
                 changes_file.display()
             )
         })?;
+    }
+
+    if command.json {
+        let kind = if intent.kind.is_source() {
+            "source"
+        } else {
+            "binary"
+        };
+        let report = BuildReport {
+            package: package_name,
+            version: package_version,
+            kind: kind.to_string(),
+            distro: distro_codename,
+            driver: intent.driver.as_str().to_string(),
+            artifacts: changes_artifact_paths(&changes_file),
+            changes_path: changes_file,
+            environment_id: build_output.environment_id,
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
     }
     Ok(())
 }

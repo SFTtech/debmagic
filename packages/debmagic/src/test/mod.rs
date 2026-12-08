@@ -1,5 +1,6 @@
 //! Run a package's declared Debian autopkgtest tests.
 
+pub mod autopkgtest_virt;
 pub mod intent;
 mod run;
 

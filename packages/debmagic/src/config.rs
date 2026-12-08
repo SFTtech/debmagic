@@ -305,13 +305,66 @@ impl Default for BuildConfig {
     }
 }
 
+/// Where the autopkgtest controller runs relative to the testbed.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum ControllerLocation {
+    /// Run `autopkgtest` on the host, controlling the testbed via `debmagic autopkgtest-virt`.
+    #[default]
+    Host,
+    /// Run `autopkgtest` inside a lightweight sibling controller container.
+    Isolated,
+    /// Run `autopkgtest -- null` directly inside the testbed environment.
+    InTestbed,
+}
+
+impl ControllerLocation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Isolated => "isolated",
+            Self::InTestbed => "in-testbed",
+        }
+    }
+}
+
+fn default_launch_command() -> String {
+    "autopkgtest".to_string()
+}
+
 /// `[test]` section: `debmagic test` behavior.
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(default)]
 pub struct TestConfig {
+    /// Where the autopkgtest controller runs (`host`, `isolated`, or `in-testbed`).
+    pub controller_location: ControllerLocation,
+    /// Command used to launch autopkgtest (binary name, path, or
+    /// `mount:<host-dir>:<cmd>` for `isolated` mode).
+    pub launch_command: String,
+    /// Driver used for the sibling controller container in `isolated` mode.
+    /// Defaults to the testbed driver (using container mode if the testbed is a VM).
+    pub controller_driver: Option<DriverType>,
+    /// Optional base image alias/tag for the sibling controller container.
+    pub controller_image: Option<String>,
+    /// Additional autopkgtest virt capabilities to advertise (useful for `bare`
+    /// or custom environments).
+    pub capabilities: Vec<String>,
     /// Desktop notification and terminal bell when the tests finish;
     /// the top-level `notify` when unset.
     pub notify: Option<bool>,
+}
+
+impl Default for TestConfig {
+    fn default() -> Self {
+        Self {
+            controller_location: ControllerLocation::Host,
+            launch_command: default_launch_command(),
+            controller_driver: None,
+            controller_image: None,
+            capabilities: Vec::new(),
+            notify: None,
+        }
+    }
 }
 
 impl Config {

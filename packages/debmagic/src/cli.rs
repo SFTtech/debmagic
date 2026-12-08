@@ -72,6 +72,12 @@ pub enum Commands {
     #[command(about = "Run the package's declared Debian autopkgtest tests against a prior build")]
     Test(Box<TestSubcommandArgs>),
     #[command(
+        name = "autopkgtest-virt",
+        hide = true,
+        about = "Autopkgtest virtualisation server backed by debmagic Environments"
+    )]
+    AutopkgtestVirt(Box<AutopkgtestVirtArgs>),
+    #[command(
         about = "Lint a package: source tree, binary package (.deb/.udeb/.ddeb), or source package (.dsc)"
     )]
     Lint(LintSubcommandArgs),
@@ -1170,6 +1176,60 @@ pub struct TestSubcommandArgs {
     pub changes: Option<PathBuf>,
 
     #[arg(
+        long = "controller-location",
+        value_enum,
+        help = "Where the autopkgtest controller runs: 'host' (default), 'isolated' (sibling controller container), or 'in-testbed' (null backend inside the testbed). Defaults to 'test.controller_location' in debmagic.toml"
+    )]
+    pub controller_location: Option<crate::config::ControllerLocation>,
+
+    #[arg(
+        long = "launch-command",
+        value_name = "CMD",
+        help = "Command to invoke autopkgtest (binary name, path to a git checkout's runner/autopkgtest, or 'mount:<host-dir>:<cmd>' for --controller-location=isolated). Defaults to 'test.launch_command'"
+    )]
+    pub launch_command: Option<String>,
+
+    #[arg(
+        long = "controller-driver",
+        help = "Driver for the sibling controller container when --controller-location=isolated. Defaults to 'test.controller_driver' or the testbed driver"
+    )]
+    pub controller_driver: Option<DriverType>,
+
+    #[arg(
+        long = "controller-image",
+        help = "Base image for the sibling controller container when --controller-location=isolated. Defaults to 'test.controller_image'"
+    )]
+    pub controller_image: Option<String>,
+
+    #[arg(
+        long = "capability",
+        value_name = "CAP",
+        help = "Declare an additional autopkgtest capability (e.g. 'isolation-container', 'reboot'; repeatable). Useful with --driver bare inside an externally managed container/VM"
+    )]
+    pub capabilities: Vec<String>,
+
+    #[arg(
+        long = "test-name",
+        value_name = "NAME",
+        help = "Run only the named autopkgtest test from debian/tests/control (repeatable)"
+    )]
+    pub test_names: Vec<String>,
+
+    #[arg(
+        long = "shell-fail",
+        action = clap::ArgAction::SetTrue,
+        help = "Run an interactive shell in the testbed immediately when a test or setup step fails"
+    )]
+    pub shell_fail: bool,
+
+    #[arg(
+        long = "shell",
+        action = clap::ArgAction::SetTrue,
+        help = "Run an interactive shell in the testbed after every test"
+    )]
+    pub shell: bool,
+
+    #[arg(
         long,
         action = clap::ArgAction::SetTrue,
         help = "Allow running tests with the bare driver, which executes autopkgtest as root on the host"
@@ -1181,6 +1241,67 @@ pub struct TestSubcommandArgs {
 
     #[command(flatten)]
     pub common: CommonCli,
+
+    #[arg(
+        last = true,
+        value_name = "AUTOPKGTEST_ARG",
+        help = "Extra arguments forwarded verbatim to autopkgtest (after '--')"
+    )]
+    pub extra_args: Vec<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct AutopkgtestVirtArgs {
+    #[arg(
+        long = "env-controller",
+        value_name = "SOCKET",
+        help = "Connect to an existing debmagic environment remote controller Unix socket"
+    )]
+    pub env_controller: Option<PathBuf>,
+
+    #[arg(
+        long,
+        action = clap::ArgAction::SetTrue,
+        help = "Preserve the testbed on 'close' instead of reverting/destroying it"
+    )]
+    pub preserve_on_close: bool,
+
+    #[arg(
+        long,
+        action = clap::ArgAction::SetTrue,
+        help = "Internal print-execute-command helper: execute COMMAND over --env-controller"
+    )]
+    pub exec: bool,
+
+    #[arg(
+        short,
+        long,
+        help = "Driver type for standalone mode (when --env-controller is omitted)"
+    )]
+    pub driver: Option<DriverType>,
+
+    #[arg(
+        long,
+        help = "Target distribution for standalone mode (when --env-controller is omitted)"
+    )]
+    pub distro: Option<String>,
+
+    #[arg(
+        long = "capability",
+        value_name = "CAP",
+        help = "Extra autopkgtest capability to advertise (repeatable)"
+    )]
+    pub capabilities: Vec<String>,
+
+    #[command(flatten)]
+    pub environment: EnvironmentArgs,
+
+    #[arg(
+        last = true,
+        value_name = "COMMAND",
+        help = "Command and arguments executed when --exec is set"
+    )]
+    pub command: Vec<String>,
 }
 
 #[derive(Args, Debug)]

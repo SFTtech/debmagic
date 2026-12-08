@@ -62,7 +62,7 @@ pub struct ClaimedEnvironment<'a> {
     driver_config: &'a DriverConfig,
     apt: &'a AptPlan,
     environment: Environment,
-    driver: Driver,
+    driver: std::sync::Arc<Driver>,
     /// `on-failure` keeps the Environment only when the build or TestRun
     /// command itself failed. Set before [`Self::finish`].
     keep_after_failure: bool,
@@ -125,6 +125,12 @@ impl<'a> ClaimedEnvironment<'a> {
 
     pub fn driver(&self) -> &Driver {
         &self.driver
+    }
+
+    /// Shared handle to the live [`Driver`] (e.g. for serving it through
+    /// [`remote::EnvironmentControllerServer`]).
+    pub fn driver_arc(&self) -> std::sync::Arc<Driver> {
+        std::sync::Arc::clone(&self.driver)
     }
 
     /// Where the Environment's packages come from.
@@ -199,7 +205,7 @@ impl<'a> ClaimedEnvironment<'a> {
             driver_config,
             apt,
             environment,
-            driver,
+            driver: std::sync::Arc::new(driver),
             keep_after_failure: false,
             preserve_on_finish: false,
         };
@@ -246,7 +252,7 @@ impl<'a> ClaimedEnvironment<'a> {
             None => {
                 crate::output::step("Upgrading the packages in the Environment");
                 crate::subprocess::run_blocking(|| {
-                    crate::apt::refresh(&self.driver, &self.environment.root_dir)
+                    crate::apt::refresh(self.driver.as_ref(), &self.environment.root_dir)
                 })?;
                 std::time::SystemTime::now()
             }
@@ -694,7 +700,7 @@ impl<'a> ClaimedEnvironment<'a> {
             driver_config,
             apt,
             environment: registered.environment.clone(),
-            driver,
+            driver: std::sync::Arc::new(driver),
             keep_after_failure: false,
             preserve_on_finish: true,
         };

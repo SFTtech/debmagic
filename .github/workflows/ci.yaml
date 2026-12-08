@@ -197,13 +197,15 @@ jobs:
               .
             echo "image_built=true" >> "$GITHUB_ENV"
           fi
+      - name: Install host autopkgtest
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends autopkgtest
       - name: Run Debmagic build on ourself
         run: |
           cargo run --locked -p debmagic -- build binary \
             --driver=docker \
             --driver-docker-base-image="${{ steps.image.outputs.tag }}" \
             --sign=no
-      - name: Run Debmagic test on ourself
+      - name: Run Debmagic test on ourself (host controller)
         run: |
           cargo run --locked -p debmagic -- test \
             --driver=docker \

@@ -107,6 +107,16 @@ pub enum ControllerRequest {
         #[serde(default)]
         is_dir: Option<bool>,
     },
+    /// Serve an autopkgtest virt protocol session directly over this socket
+    /// connection (used by the thin container relay so all protocol logic stays
+    /// in Rust on the host).
+    VirtSession {
+        #[serde(default)]
+        preserve_on_close: bool,
+        #[serde(default)]
+        extra_capabilities: Vec<String>,
+        exec_prefix: Vec<String>,
+    },
 }
 
 /// JSON response line sent by the controller.
@@ -381,8 +391,104 @@ fn handle_connection(
             let _ = stream.shutdown(std::net::Shutdown::Write);
             res?;
         }
+        ControllerRequest::VirtSession {
+            preserve_on_close,
+            extra_capabilities,
+            exec_prefix,
+        } => {
+            write_response(&mut stream, &ControllerResponse::Ok)?;
+            let mut backend = DriverVirtBackend::new(driver);
+            let options = crate::test::autopkgtest_virt::VirtSessionOptions {
+                extra_capabilities,
+                preserve_on_close,
+                exec_prefix,
+            };
+            let reader_stream = stream.try_clone()?;
+            let mut reader = BufReader::new(reader_stream);
+            // Ignore BrokenPipe on shutdown (autopkgtest closes stdout before `quit`).
+            let _ = crate::test::autopkgtest_virt::serve_autopkgtest_virt(
+                &mut backend,
+                &options,
+                &mut reader,
+                &mut stream,
+            );
+        }
     }
     Ok(())
+}
+
+/// [`crate::test::autopkgtest_virt::VirtBackend`] backed directly by an in-process
+/// [`EnvironmentDriver`] (used when the host serves a `VirtSession` directly over
+/// a Unix socket for the thin container relay).
+struct DriverVirtBackend<'a> {
+    driver: &'a dyn EnvironmentDriver,
+}
+
+impl<'a> DriverVirtBackend<'a> {
+    fn new(driver: &'a dyn EnvironmentDriver) -> Self {
+        Self { driver }
+    }
+}
+
+impl crate::test::autopkgtest_virt::VirtBackend for DriverVirtBackend<'_> {
+    fn capabilities(&mut self) -> anyhow::Result<RemoteCapabilities> {
+        Ok(RemoteCapabilities::from_driver(self.driver))
+    }
+
+    fn snapshot(&mut self, name: &str) -> anyhow::Result<()> {
+        self.driver.create_snapshot(name)
+    }
+
+    fn restore(&mut self, name: &str) -> anyhow::Result<()> {
+        self.driver.restore_snapshot(name)
+    }
+
+    fn delete_snapshot(&mut self, name: &str) -> anyhow::Result<()> {
+        self.driver.delete_snapshot(name)
+    }
+
+    fn reboot(&mut self, prepare_only: bool) -> anyhow::Result<()> {
+        self.driver.reboot_resource(prepare_only)
+    }
+
+    fn exec_capture(&mut self, cmd: &[&str]) -> anyhow::Result<(i32, String, String)> {
+        let child = self.driver.spawn_raw_exec(
+            cmd,
+            None,
+            false,
+            Stdio::null(),
+            Stdio::piped(),
+            Stdio::piped(),
+        )?;
+        let out = child.wait_with_output()?;
+        Ok((
+            crate::subprocess::shell_exit_code(out.status),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ))
+    }
+
+    fn push_path(
+        &mut self,
+        _local: &Path,
+        _remote: &str,
+        _is_dir: Option<bool>,
+    ) -> anyhow::Result<()> {
+        bail!("copydown in remote VirtSession must be streamed by the relay via push_tar")
+    }
+
+    fn pull_path(
+        &mut self,
+        _remote: &str,
+        _local: &Path,
+        _is_dir: Option<bool>,
+    ) -> anyhow::Result<()> {
+        bail!("copyup in remote VirtSession must be streamed by the relay via pull_tar")
+    }
+
+    fn shell(&mut self, _cwd: Option<&str>, _env: &[String]) -> anyhow::Result<i32> {
+        bail!("shell in remote VirtSession must pass TTY fds from the relay via shell")
+    }
 }
 
 /// Handle an `Exec` or `Shell` request by receiving `[stdin, stdout, stderr]`

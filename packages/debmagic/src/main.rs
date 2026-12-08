@@ -415,6 +415,15 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 changes: args.changes.clone(),
                 allow_host_test: args.allow_host_test,
                 distro: args.distro.clone(),
+                controller_location: args.controller_location,
+                launch_command: args.launch_command.clone(),
+                controller_driver: args.controller_driver,
+                controller_image: args.controller_image.clone(),
+                capabilities: args.capabilities.clone(),
+                test_names: args.test_names.clone(),
+                shell_fail: args.shell_fail,
+                shell: args.shell,
+                extra_args: args.extra_args.clone(),
                 apt_overrides: args.environment.apt_overrides(),
                 driver_overrides: args.environment.driver_overrides(),
             })?;
@@ -427,6 +436,12 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 test::TestOutcome::Failed => ExitCode::from(1),
                 test::TestOutcome::StrictFailure => ExitCode::from(2),
             });
+        }
+        Commands::AutopkgtestVirt(args) => {
+            let code =
+                test::autopkgtest_virt::run_autopkgtest_virt_cli(cli.config.as_deref(), args)
+                    .await?;
+            return Ok(ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)));
         }
         Commands::Lint(args) => return lint_command(&cli, args),
         Commands::Upload(args) => {

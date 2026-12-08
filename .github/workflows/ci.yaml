@@ -210,6 +210,12 @@ jobs:
           cargo run --locked -p debmagic -- test \
             --driver=docker \
             --driver-docker-base-image="${{ steps.image.outputs.tag }}"
+      - name: Run Debmagic test on ourself (isolated controller)
+        run: |
+          cargo run --locked -p debmagic -- test \
+            --driver=docker \
+            --driver-docker-base-image="${{ steps.image.outputs.tag }}" \
+            --controller-location=isolated
       - name: Push the CI image
         if: github.ref == 'refs/heads/main' && env.image_built == 'true'
         run: |

@@ -186,9 +186,9 @@ fn read_autopkgtest_summary(
         }
     }
 
-    if (exit_code & AUTOPKGTEST_EXIT_NO_TESTS) != 0 || exit_code == AUTOPKGTEST_EXIT_NO_TESTS {
+    if exit_code == AUTOPKGTEST_EXIT_NO_TESTS {
         eprintln!(
-            "WARNING: autopkgtest reported no tests declared in this package (exit code {exit_code})"
+            "WARNING: autopkgtest reported no tests declared or only superficial tests ran (exit code {exit_code})"
         );
     }
     Ok(parse_autopkgtest_summary(&summary))
@@ -232,6 +232,62 @@ pub fn parse_autopkgtest_summary(content: &str) -> Vec<SummaryEntry> {
         });
     }
     entries
+}
+
+/// Whether `debian/tests/control` declares any test with `isolation-machine`
+/// (filtered to `selected_tests` when non-empty).
+pub(crate) fn tests_require_machine_isolation(
+    source_dir: &Path,
+    selected_tests: &[String],
+) -> bool {
+    let Ok(content) = fs::read_to_string(source_dir.join("debian/tests/control")) else {
+        return false;
+    };
+    let Ok(paragraphs) = debmagic_common::debian::deb822::parse(&content).into_result() else {
+        return false;
+    };
+    let mut command_idx = 0usize;
+    for paragraph in paragraphs {
+        let restrictions: Vec<&str> = paragraph
+            .get("Restrictions")
+            .map(|r| {
+                r.split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let needs_machine = restrictions.contains(&"isolation-machine");
+
+        let mut names: Vec<String> = Vec::new();
+        if let Some(tests) = paragraph.get("Tests") {
+            names.extend(
+                tests
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+            );
+        } else if paragraph.get("Test-Command").is_some() {
+            command_idx += 1;
+            let explicit = paragraph.get("Features").and_then(|f| {
+                f.split(|c: char| c == ',' || c.is_whitespace())
+                    .find_map(|tok| tok.strip_prefix("test-name="))
+                    .map(str::to_string)
+            });
+            names.push(explicit.unwrap_or_else(|| format!("command{command_idx}")));
+        }
+
+        if !needs_machine {
+            continue;
+        }
+        if selected_tests.is_empty()
+            || names
+                .iter()
+                .any(|name| selected_tests.iter().any(|sel| sel == name))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Extract a direct reproduction hint from `debian/tests/control` for a failed
@@ -588,7 +644,11 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
         None
     };
     if controller_location == ControllerLocation::Isolated {
-        bail!("--controller-location=isolated is not yet wired up (implementing next)");
+        // Validate launch_command / mount path upfront before provisioning the testbed.
+        let spec =
+            super::controller::ControllerLaunchSpec::parse(&intent.config.test.launch_command)?;
+        let _ = spec.extra_mount()?;
+        let _ = super::controller::resolve_controller_driver(&intent.config, driver)?;
     }
 
     let distro = if let Some(registered) = &existing_env {
@@ -616,6 +676,24 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
         .plan(&distro, &intent.config.sign)
         .await
         .context("resolving the apt archives failed")?;
+
+    // Resolve `--vm=auto` for LXD/Incus testbeds: promote to a VM when any
+    // selected test in `debian/tests/control` declares `isolation-machine`.
+    let mut driver_overrides = intent.driver_overrides.clone();
+    if existing_env.is_none() && matches!(driver, DriverType::Lxd | DriverType::Incus) {
+        let vm_mode = driver_overrides
+            .lxd
+            .vm
+            .unwrap_or(intent.config.driver.lxd.vm);
+        if vm_mode == crate::driver::driver_lxd::VmMode::Auto
+            && tests_require_machine_isolation(&intent.source_dir, &intent.test_names)
+        {
+            crate::output::step(
+                "Detected isolation-machine in debian/tests/control; launching a VM testbed",
+            );
+            driver_overrides.lxd.vm = Some(crate::driver::driver_lxd::VmMode::Yes);
+        }
+    }
 
     let version = package.version().to_string();
     let stage = |environment: &Environment, _: Option<&crate::driver::Driver>| {
@@ -722,7 +800,20 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
                 autopkgtest_args.push("--".to_string());
                 autopkgtest_args.push("null".to_string());
 
-                let mut cmd: Vec<&str> = vec!["autopkgtest"];
+                let mut cmd: Vec<&str> = if matches!(
+                    claimed.driver().driver_type(),
+                    DriverType::Lxd | DriverType::Incus
+                ) {
+                    vec![
+                        "bash",
+                        "-c",
+                        "exec 2> >(cat >&2); exec \"$@\"",
+                        "_",
+                        "autopkgtest",
+                    ]
+                } else {
+                    vec!["autopkgtest"]
+                };
                 cmd.extend(autopkgtest_args.iter().map(String::as_str));
                 claimed
                     .driver()
@@ -784,7 +875,38 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
                 server.stop();
                 result
             }
-            ControllerLocation::Isolated => unreachable!("checked above"),
+            ControllerLocation::Isolated => {
+                let output_dir_str = autopkgtest_out_host.to_string_lossy().into_owned();
+                let summary_str = autopkgtest_out_host
+                    .join("summary")
+                    .to_string_lossy()
+                    .into_owned();
+                let mut common_args: Vec<String> = Vec::new();
+                push_common_autopkgtest_args(
+                    &mut common_args,
+                    intent,
+                    &output_dir_str,
+                    &summary_str,
+                );
+                let handle = tokio::runtime::Handle::current();
+                crate::subprocess::run_blocking(|| {
+                    handle.block_on(super::controller::run_in_isolated_controller(
+                        super::controller::IsolatedRunRequest {
+                            registry: &registry,
+                            config: &intent.config,
+                            testbed: claimed,
+                            driver_overrides: &driver_overrides,
+                            staged_source_dir: &staged_source_dir,
+                            changes_filename,
+                            autopkgtest_out_host: &autopkgtest_out_host,
+                            common_args: &common_args,
+                            interactive: intent.shell_fail || intent.shell,
+                            quiet_stdout: false,
+                            preserve_on_close,
+                        },
+                    ))
+                })?
+            }
         };
 
         let summary_path = autopkgtest_out_host.join("summary");
@@ -880,7 +1002,7 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
             environment,
             &intent.config.driver,
             &apt,
-            &intent.driver_overrides,
+            &driver_overrides,
             HostRootPolicy::Reset,
             stage,
             InvocationKind::Test,
@@ -1091,6 +1213,34 @@ mod tests {
                 "virt-null --fake-capability isolation-* crashes autopkgtest 5.49+ (downtmp_prefix assert); isolation={isolation:?} args={args:?}"
             );
         }
+    }
+
+    #[test]
+    fn detects_isolation_machine_and_respects_test_name_filter() -> anyhow::Result<()> {
+        let dir = tempfile::Builder::new()
+            .prefix("debmagic-vm-auto-")
+            .tempdir()?;
+        fs::create_dir_all(dir.path().join("debian/tests"))?;
+        fs::write(
+            dir.path().join("debian/tests/control"),
+            "Tests: fast-unit\nRestrictions: isolation-container\n\n\
+             Tests: kernel-nbd\nRestrictions: needs-root, isolation-machine\n\n\
+             Features: test-name=custom-cmd\nTest-Command: true\nRestrictions: isolation-machine\n",
+        )?;
+        assert!(tests_require_machine_isolation(dir.path(), &[]));
+        assert!(!tests_require_machine_isolation(
+            dir.path(),
+            &["fast-unit".into()]
+        ));
+        assert!(tests_require_machine_isolation(
+            dir.path(),
+            &["kernel-nbd".into()]
+        ));
+        assert!(tests_require_machine_isolation(
+            dir.path(),
+            &["custom-cmd".into()]
+        ));
+        Ok(())
     }
 
     #[test]

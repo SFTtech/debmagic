@@ -138,18 +138,14 @@ impl FromStr for Selection {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, String> {
-        match value.to_ascii_lowercase().as_str() {
-            "y" | "yes" | "t" | "true" | "on" | "1" => Ok(Self::All),
-            "n" | "no" | "f" | "false" | "off" | "0" => Ok(Self::Off),
-            _ => {
-                let packages: Vec<String> =
-                    value.split(',').map(|p| p.trim().to_string()).collect();
-                for package in &packages {
-                    validate_pattern(package)?;
-                }
-                Ok(Self::Only(packages))
-            }
+        if let Some(flag) = crate::parse_boolish(value) {
+            return Ok(if flag { Self::All } else { Self::Off });
         }
+        let packages: Vec<String> = value.split(',').map(|p| p.trim().to_string()).collect();
+        for package in &packages {
+            validate_pattern(package)?;
+        }
+        Ok(Self::Only(packages))
     }
 }
 

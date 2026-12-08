@@ -42,9 +42,69 @@ const BUILD_USER_UID: u32 = 1000;
 const BUILD_USER_GID: u32 = 1000;
 const ENVIRONMENT_CONFIG_KEY: &str = "user.debmagic.environment";
 const PROJECT_KEY: &str = "project";
+const VM_KEY: &str = "vm";
 const ENVIRONMENT_SETUP_VERSION: &str = "build-user-v1; raw.idmap-v1";
+const CONTAINER_BOOT_TIMEOUT_SECS: u64 = 30;
+const VM_BOOT_TIMEOUT_SECS: u64 = 120;
 
 // ── Config ────────────────────────────────────────────────────────────────────
+
+/// Whether LXD/Incus launches a virtual machine instead of a system container.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VmMode {
+    /// Automatically promote `debmagic test` to a VM when `debian/tests/control`
+    /// declares `isolation-machine` (for any selected test); containers elsewhere.
+    #[default]
+    Auto,
+    /// Always launch a VM (`--vm` / `vm = true` / `vm = "yes"`).
+    Yes,
+    /// Always launch a container (`--vm=no` / `vm = false` / `vm = "no"`).
+    No,
+}
+
+impl VmMode {
+    pub fn resolve(self, auto_wants_vm: bool) -> bool {
+        match self {
+            Self::Yes => true,
+            Self::No => false,
+            Self::Auto => auto_wants_vm,
+        }
+    }
+}
+
+impl std::str::FromStr for VmMode {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.eq_ignore_ascii_case("auto") {
+            return Ok(Self::Auto);
+        }
+        match debmagic_common::parse_boolish(s) {
+            Some(true) => Ok(Self::Yes),
+            Some(false) => Ok(Self::No),
+            None => Err(format!(
+                "invalid --vm value '{s}': expected 'auto', 'yes', or 'no'"
+            )),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for VmMode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bool(bool),
+            Str(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Bool(true) => Ok(Self::Yes),
+            Raw::Bool(false) => Ok(Self::No),
+            Raw::Str(s) => s.parse().map_err(serde::de::Error::custom),
+        }
+    }
+}
 
 /// Persistent configuration for both LXD and Incus drivers (from `debmagic.toml`).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -56,6 +116,10 @@ pub struct DriverLxdConfig {
     pub profiles: Vec<String>,
     /// Enable `security.nesting=true` on newly created containers.
     pub nesting: bool,
+    /// Virtual machine mode (`"auto"` | `"yes"` | `"no"`, or boolean): `"auto"`
+    /// (default) promotes `debmagic test` to a VM when `debian/tests/control`
+    /// requires `isolation-machine`.
+    pub vm: VmMode,
     /// Override base image per distro, keyed by `"<distro>:<codename>"`.
     /// If absent, falls back to `"images:<distro>/<codename>"`.
     pub base_images: std::collections::HashMap<String, String>,
@@ -105,6 +169,7 @@ pub struct DriverLxdConfigOverrides {
     pub project: Option<String>,
     pub profiles: Vec<String>,
     pub nesting: Option<bool>,
+    pub vm: Option<VmMode>,
 }
 
 // ── Shared implementation ─────────────────────────────────────────────────────
@@ -115,6 +180,8 @@ pub struct DriverLxd {
     container_name: String,
     /// Resolved project name (None → omit `--project` flag).
     project: Option<String>,
+    /// Whether this instance is a virtual machine (`--vm`).
+    vm: bool,
     reused_environment: bool,
     /// Creation time of the local base image when freshly launched from one,
     /// so `apt::refresh` can skip redundant upgrades while the image is fresh.
@@ -477,17 +544,25 @@ impl DriverLxd {
         cmd.args(["device", "add", &self.container_name, device_name, "disk"])
             .arg(format!("source={}", host_path.display()))
             .arg(format!("path={container_path}"));
+        if self.vm {
+            cmd.arg("shift=true");
+        }
         if readonly {
             cmd.arg("readonly=true");
         }
         run_checked(
             &mut cmd,
             &format!(
-                "mounting {} at {container_path} in {} container",
+                "mounting {} at {container_path} in {} {}",
                 host_path.display(),
-                self.variant.binary()
+                self.variant.binary(),
+                self.instance_noun()
             ),
         )
+    }
+
+    fn instance_noun(&self) -> &'static str {
+        if self.vm { "VM" } else { "container" }
     }
 
     fn container_environment_fingerprint(&self) -> anyhow::Result<Option<String>> {
@@ -527,16 +602,31 @@ impl DriverLxd {
             .or_else(|| driver_config.lxd.project.clone())
     }
 
-    fn metadata_for(container_name: &str, project: Option<&str>) -> HashMap<String, String> {
+    pub(crate) fn resolve_vm(
+        driver_config: &DriverConfig,
+        overrides: &DriverLxdConfigOverrides,
+    ) -> bool {
+        overrides.vm.unwrap_or(driver_config.lxd.vm).resolve(false)
+    }
+
+    fn metadata_for(
+        container_name: &str,
+        project: Option<&str>,
+        vm: bool,
+    ) -> HashMap<String, String> {
         let mut meta = container_name_metadata(container_name);
         if let Some(project) = project {
             meta.insert(PROJECT_KEY.to_string(), project.to_string());
         }
+        if vm {
+            meta.insert(VM_KEY.to_string(), "true".to_string());
+        }
         meta
     }
 
-    /// Driver metadata known before the container exists. The project must be
-    /// recorded up front: reattachment cannot recover it from the config.
+    /// Driver metadata known before the container exists. The project and VM
+    /// flag must be recorded up front: reattachment cannot recover them from
+    /// the config.
     pub fn planned_metadata(
         environment: &Environment,
         driver_config: &DriverConfig,
@@ -545,6 +635,7 @@ impl DriverLxd {
         Self::metadata_for(
             &Self::container_name_for(environment),
             Self::resolve_project(driver_config, overrides).as_deref(),
+            Self::resolve_vm(driver_config, overrides),
         )
     }
 
@@ -559,6 +650,7 @@ impl DriverLxd {
     ) -> anyhow::Result<Self> {
         let container_name = Self::container_name_for(environment);
         let project = Self::resolve_project(driver_config, overrides);
+        let vm = Self::resolve_vm(driver_config, overrides);
         let base_image = overrides.base_image.clone().unwrap_or_else(|| {
             driver_config
                 .lxd
@@ -595,7 +687,10 @@ impl DriverLxd {
         if let Some(purpose) = environment.purpose.fingerprint_part() {
             fingerprint_parts.push(purpose);
         }
-        if nesting {
+        if vm {
+            fingerprint_parts.push("vm=true");
+        }
+        if nesting && !vm {
             fingerprint_parts.push("nesting=true");
         }
         if !lxd_profiles_key.is_empty() {
@@ -609,6 +704,7 @@ impl DriverLxd {
             environment: environment.clone(),
             container_name: container_name.clone(),
             project,
+            vm,
             reused_environment: false,
             image_created: None,
         };
@@ -659,61 +755,76 @@ impl DriverLxd {
                 // `lxc init` reads instance YAML from stdin whenever stdin is
                 // a non-TTY pipe, which deadlocks under `env launch --wait`.
                 init.stdin(Stdio::null());
-                if environment.persistence == crate::driver::Persistence::No {
+                if vm {
+                    init.arg("--vm");
+                }
+                // Skip `--ephemeral` for testbed VMs: restoring a stateless VM
+                // snapshot requires stopping the VM first, and LXD/Incus
+                // auto-deletes ephemeral instances on stop. Non-test VMs (e.g.
+                // builds or standalone launches) still use `--ephemeral` under
+                // Persistence::No; testbed VMs are torn down by `cleanup()`.
+                let allow_ephemeral =
+                    !(vm && environment.purpose == crate::driver::EnvironmentPurpose::Test);
+                if environment.persistence == crate::driver::Persistence::No && allow_ephemeral {
                     init.arg("--ephemeral");
                 }
                 for profile in &lxd_profiles {
                     init.args(["--profile", profile]);
                 }
-                if nesting {
+                if nesting && !vm {
                     init.args(["--config", "security.nesting=true"]);
                 }
                 init.args([&base_image, &container_name]);
                 run_checked(
                     &mut init,
-                    &format!("initialising {} container", variant.binary()),
+                    &format!("initialising {} {}", variant.binary(), base.instance_noun()),
                 )?;
                 initialized_container = true;
 
-                // Map the host user's uid/gid to BUILD_USER_UID inside the container
+                // Map the host user's uid/gid to BUILD_USER_UID inside containers
                 // so that files in the bind-mounted build root are writable.
-                let host_uid = unsafe { libc::geteuid() };
-                let host_gid = unsafe { libc::getegid() };
-                if host_uid != 0 {
-                    let idmap = format!(
-                        "uid {} {}\ngid {} {}",
-                        host_uid, BUILD_USER_UID, host_gid, BUILD_USER_GID
-                    );
-                    run_checked(
-                        base.lxd_cmd("config")
-                            .arg("set")
-                            .arg(&container_name)
-                            .arg("raw.idmap")
-                            .arg(&idmap),
-                        "setting raw.idmap on container",
-                    )?;
+                // VMs do not use user-namespace raw.idmap (they use `shift=true`
+                // on disk devices instead).
+                if !vm {
+                    let host_uid = unsafe { libc::geteuid() };
+                    let host_gid = unsafe { libc::getegid() };
+                    if host_uid != 0 {
+                        let idmap = format!(
+                            "uid {} {}\ngid {} {}",
+                            host_uid, BUILD_USER_UID, host_gid, BUILD_USER_GID
+                        );
+                        run_checked(
+                            base.lxd_cmd("config")
+                                .arg("set")
+                                .arg(&container_name)
+                                .arg("raw.idmap")
+                                .arg(&idmap),
+                            "setting raw.idmap on container",
+                        )?;
+                    }
                 }
 
                 let device_name = base.source_device_name();
-                run_checked(
-                    base.lxd_cmd("config")
-                        .arg("device")
-                        .arg("add")
-                        .arg(&container_name)
-                        .arg(&device_name)
-                        .arg("disk")
-                        .arg(format!("source={}", environment.root_dir.display()))
-                        .arg(format!("path={}", ENVIRONMENT_DIR_IN_CONTAINER)),
-                    &format!("mounting build root into {} container", variant.binary()),
+                base.add_or_replace_disk_device(
+                    &device_name,
+                    &environment.root_dir,
+                    ENVIRONMENT_DIR_IN_CONTAINER,
+                    false,
                 )?;
 
                 run_checked(
                     base.lxd_cmd("start").arg(&container_name),
-                    &format!("starting {} container", variant.binary()),
+                    &format!("starting {} {}", variant.binary(), base.instance_noun()),
                 )?;
 
-                if matches!(environment.distro.distro, Distro::Ubuntu) {
-                    base.wait_boot_ready(std::time::Duration::from_secs(30))?;
+                // VMs always require waiting for lxd-agent/incus-agent before
+                // the first exec; Ubuntu containers also wait for cloud-init.
+                if vm {
+                    base.wait_boot_ready(std::time::Duration::from_secs(VM_BOOT_TIMEOUT_SECS))?;
+                } else if matches!(environment.distro.distro, Distro::Ubuntu) {
+                    base.wait_boot_ready(std::time::Duration::from_secs(
+                        CONTAINER_BOOT_TIMEOUT_SECS,
+                    ))?;
                 }
             }
 
@@ -778,12 +889,17 @@ impl DriverLxd {
         metadata: &EnvironmentMetadata,
     ) -> anyhow::Result<Self> {
         let project = metadata.driver_metadata.get(PROJECT_KEY).cloned();
+        let vm = metadata
+            .driver_metadata
+            .get(VM_KEY)
+            .is_some_and(|v| v == "true");
 
         Ok(Self {
             variant,
             environment: environment.clone(),
             container_name: container_name_from_metadata(metadata),
             project,
+            vm,
             reused_environment: true,
             image_created: None,
         })
@@ -941,7 +1057,7 @@ impl DriverLxd {
 
 impl EnvironmentDriver for DriverLxd {
     fn driver_metadata(&self) -> std::collections::HashMap<String, String> {
-        Self::metadata_for(&self.container_name, self.project.as_deref())
+        Self::metadata_for(&self.container_name, self.project.as_deref(), self.vm)
     }
 
     fn run_command(
@@ -1098,7 +1214,11 @@ impl EnvironmentDriver for DriverLxd {
     }
 
     fn isolation_capability(&self) -> IsolationCapability {
-        IsolationCapability::Container
+        if self.vm {
+            IsolationCapability::Machine
+        } else {
+            IsolationCapability::Container
+        }
     }
 
     fn probe_resource(&self) -> ResourceStatus {
@@ -1208,5 +1328,73 @@ impl EnvironmentDriver for DriverLxd {
             Ok(None) => Ok(()),
             Ok(Some(_)) | Err(_) => self.container_delete_force(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::driver::{EnvironmentPurpose, Persistence};
+    use debmagic_common::distro::Distro;
+
+    fn sample_env(driver: DriverType) -> Environment {
+        Environment::new(
+            driver,
+            "foo",
+            "foo-1.0-1",
+            Path::new("/src"),
+            DistroVersion::new(Distro::Ubuntu, "noble", "24.04"),
+            Persistence::Always,
+            EnvironmentPurpose::Test,
+            Path::new("/envs"),
+        )
+    }
+
+    #[test]
+    fn vm_metadata_and_isolation_capability_roundtrip() -> anyhow::Result<()> {
+        let env = sample_env(DriverType::Lxd);
+        let cfg = DriverConfig::default();
+
+        let container_meta =
+            DriverLxd::planned_metadata(&env, &cfg, &DriverLxdConfigOverrides::default());
+        assert!(!container_meta.contains_key(VM_KEY));
+        let container = DriverLxd::from_metadata(
+            LxdVariant::Lxd,
+            &env,
+            &cfg,
+            &EnvironmentMetadata {
+                environment: env.clone(),
+                driver_metadata: container_meta,
+            },
+        )?;
+        assert_eq!(
+            container.isolation_capability(),
+            IsolationCapability::Container
+        );
+
+        let vm_meta = DriverLxd::planned_metadata(
+            &env,
+            &cfg,
+            &DriverLxdConfigOverrides {
+                vm: Some(VmMode::Yes),
+                ..Default::default()
+            },
+        );
+        assert_eq!(vm_meta.get(VM_KEY).map(String::as_str), Some("true"));
+        let vm = DriverLxd::from_metadata(
+            LxdVariant::Lxd,
+            &env,
+            &cfg,
+            &EnvironmentMetadata {
+                environment: env.clone(),
+                driver_metadata: vm_meta,
+            },
+        )?;
+        assert_eq!(vm.isolation_capability(), IsolationCapability::Machine);
+        assert_eq!(
+            vm.driver_metadata().get(VM_KEY).map(String::as_str),
+            Some("true")
+        );
+        Ok(())
     }
 }

@@ -254,6 +254,8 @@ pub struct EnvironmentSetupState {
     #[serde(default)]
     pub nesting: Option<bool>,
     #[serde(default)]
+    pub vm: Option<bool>,
+    #[serde(default)]
     pub lxd_profiles: Vec<String>,
     #[serde(default)]
     pub apt_mirror: Option<String>,
@@ -297,7 +299,7 @@ impl EnvironmentSetupState {
             }
             DriverType::Bare => None,
         };
-        let (project, nesting, lxd_profiles) = match environment.driver {
+        let (project, nesting, vm, lxd_profiles) = match environment.driver {
             DriverType::Lxd | DriverType::Incus => {
                 let project = overrides
                     .lxd
@@ -305,14 +307,15 @@ impl EnvironmentSetupState {
                     .clone()
                     .or_else(|| driver_config.lxd.project.clone());
                 let nesting = Some(overrides.lxd.nesting.unwrap_or(driver_config.lxd.nesting));
+                let vm = Some(DriverLxd::resolve_vm(driver_config, &overrides.lxd));
                 let lxd_profiles = if !overrides.lxd.profiles.is_empty() {
                     overrides.lxd.profiles.clone()
                 } else {
                     driver_config.lxd.profiles.clone()
                 };
-                (project, nesting, lxd_profiles)
+                (project, nesting, vm, lxd_profiles)
             }
-            DriverType::Docker | DriverType::Bare => (None, None, Vec::new()),
+            DriverType::Docker | DriverType::Bare => (None, None, None, Vec::new()),
         };
         let apt_pins = apt
             .archives
@@ -341,6 +344,7 @@ impl EnvironmentSetupState {
             base_image,
             project,
             nesting,
+            vm,
             lxd_profiles,
             apt_mirror: apt.mirror.clone(),
             apt_sources: apt.sources,

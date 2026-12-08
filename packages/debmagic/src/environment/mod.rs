@@ -510,6 +510,18 @@ fn validate_existing_env_overrides(
                 });
             }
         }
+        if let Some(vm_mode) = driver_overrides.lxd.vm
+            && vm_mode != crate::driver::driver_lxd::VmMode::Auto
+        {
+            let vm = vm_mode.resolve(false);
+            let recorded = state.as_ref().and_then(|s| s.vm);
+            if recorded != Some(vm) {
+                conflicts.push(match recorded {
+                    Some(actual) => format!("--vm={vm} (environment has {actual})"),
+                    None => format!("--vm={vm}"),
+                });
+            }
+        }
         if !driver_overrides.lxd.profiles.is_empty() {
             let recorded = state.as_ref().map(|s| s.lxd_profiles.as_slice());
             if recorded != Some(driver_overrides.lxd.profiles.as_slice()) {
@@ -1947,6 +1959,7 @@ mod tests {
             base_image: Some("ubuntu:24.04".into()),
             project: Some("work".into()),
             nesting: Some(true),
+            vm: Some(false),
             lxd_profiles: vec!["default".into(), "dev".into()],
             apt_mirror: Some("http://mirror.local/ubuntu".into()),
             apt_sources: true,

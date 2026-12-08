@@ -62,6 +62,15 @@ pub(super) fn apply_provisioning(
     if driver_overrides.lxd.nesting.is_none() {
         driver_overrides.lxd.nesting = provisioning.nesting;
     }
+    if driver_overrides.lxd.vm.is_none() {
+        driver_overrides.lxd.vm = provisioning.vm.map(|v| {
+            if v {
+                crate::driver::driver_lxd::VmMode::Yes
+            } else {
+                crate::driver::driver_lxd::VmMode::No
+            }
+        });
+    }
     if driver_overrides.lxd.profiles.is_empty() && !provisioning.lxd_profiles.is_empty() {
         driver_overrides.lxd.profiles = provisioning.lxd_profiles.clone();
     }

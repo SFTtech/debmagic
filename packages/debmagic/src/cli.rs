@@ -352,6 +352,16 @@ pub struct EnvironmentArgs {
     )]
     pub nesting: Option<bool>,
 
+    #[arg(
+        long,
+        num_args = 0..=1,
+        default_missing_value = "yes",
+        action = clap::ArgAction::Set,
+        value_name = "MODE",
+        help = "Launch a virtual machine instead of a container on LXD/Incus: 'auto' (default: VM only when needed, e.g. isolation-machine tests), 'yes', or 'no'. Bare --vm means yes"
+    )]
+    pub vm: Option<crate::driver::driver_lxd::VmMode>,
+
     #[command(flatten)]
     pub docker: DockerArgs,
 
@@ -1434,6 +1444,7 @@ impl EnvironmentArgs {
                 project: self.lxd.project.clone(),
                 profiles: self.lxd.profiles.clone(),
                 nesting: self.nesting,
+                vm: self.vm,
             },
             ..Default::default()
         }
@@ -1452,6 +1463,17 @@ mod tests {
             Commands::Test(args) => *args,
             other => panic!("unexpected command {other:?}"),
         }
+    }
+
+    #[test_case(&[], None; "absent")]
+    #[test_case(&["--vm"], Some(crate::driver::driver_lxd::VmMode::Yes); "bare flag")]
+    #[test_case(&["--vm=yes"], Some(crate::driver::driver_lxd::VmMode::Yes); "yes")]
+    #[test_case(&["--vm=no"], Some(crate::driver::driver_lxd::VmMode::No); "no")]
+    #[test_case(&["--vm=auto"], Some(crate::driver::driver_lxd::VmMode::Auto); "auto")]
+    fn vm_flag(args: &[&str], expected: Option<crate::driver::driver_lxd::VmMode>) {
+        let parsed = parse_test(args);
+        assert_eq!(parsed.environment.vm, expected);
+        assert_eq!(parsed.environment.driver_overrides().lxd.vm, expected);
     }
 
     #[test_case(&[], None; "absent")]

@@ -211,6 +211,8 @@ pub struct EnvironmentProfile {
     pub mounts: Vec<String>,
     /// Enable nested containers (`security.nesting=true` on LXD/Incus).
     pub nesting: Option<bool>,
+    /// Launch a virtual machine (`--vm` on LXD/Incus).
+    pub vm: Option<bool>,
     /// Enable `deb-src` apt sources.
     pub deb_src: Option<bool>,
     /// Additional LXD/Incus profiles to attach on container creation.
@@ -229,6 +231,7 @@ pub struct ResolvedProvisioning {
     pub setup_commands: Vec<String>,
     pub mounts: Vec<MountSpec>,
     pub nesting: Option<bool>,
+    pub vm: Option<bool>,
     pub deb_src: Option<bool>,
     pub lxd_profiles: Vec<String>,
 }
@@ -349,6 +352,9 @@ impl EnvironmentConfig {
             }
             if let Some(nesting) = profile.nesting {
                 resolved.nesting = Some(nesting);
+            }
+            if let Some(vm) = profile.vm {
+                resolved.vm = Some(vm);
             }
             if let Some(deb_src) = profile.deb_src {
                 resolved.deb_src = Some(deb_src);

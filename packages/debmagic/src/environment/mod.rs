@@ -4,6 +4,7 @@ pub mod launch;
 mod process;
 pub mod profile;
 mod registry;
+pub mod remote;
 
 pub use commands::{
     EnvironmentInfo, add_mount_environment, clean_environments, keep_environment,

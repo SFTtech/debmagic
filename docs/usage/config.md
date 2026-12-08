@@ -29,6 +29,7 @@ All keys are optional.
 | `driver.lxd.project` | string | — | `--driver-lxd-project` | LXD/Incus project to use. |
 | `driver.lxd.profiles` | list | `[]` | `--driver-lxd-profile` | LXD/Incus profiles attached to newly created containers. |
 | `driver.lxd.nesting` | bool | `false` | `--nesting` | Enable `security.nesting=true` on newly created containers. |
+| `driver.lxd.vm` | enum / bool | `"auto"` | `--vm` | Virtual machine mode on LXD/Incus: `"auto"` (default: launches a VM in `debmagic test` when `debian/tests/control` requires `isolation-machine`, container otherwise), `"yes"`/`true`, or `"no"`/`false`. |
 | `driver.lxd.base_images` | map | — | — | Base image per distro, keyed by `"<distro>:<codename>"`. Falls back to the driver's default remote image. Same custom-suite registry role as Docker's map for LXD/Incus. |
 | `apt.mirror` | string | — | `--apt-mirror` | Mirror replacing the image's apt sources. |
 | `apt.sources` | bool | `false` | `--deb-src` | Enable `deb-src` source entries alongside binary `deb` entries. |
@@ -55,6 +56,11 @@ All keys are optional.
 | `build.notify` | bool | `notify` | `--notify` | Desktop notification via `notify-send` and terminal bell when a build finishes; a build that signs notifies once, when signing starts (see [Notifications](build.md#notifications)). |
 | `build.sign_source` | bool | `true` | `--sign` | Sign `build source` results without `--sign`, if a signing key is configured (see [Signing](build.md#signing)). |
 | `build.sign_binary` | bool | `false` | `--sign` | Sign `build binary` results without `--sign`, if a signing key is configured. |
+| `test.controller_location` | enum | `"host"` | `--controller-location` | Where `autopkgtest` runs: `"host"`, `"isolated"`, or `"in-testbed"`. |
+| `test.launch_command` | string | `"autopkgtest"` | `--launch-command` | Command launching `autopkgtest` (binary name, path, or `"mount:<host-dir>:<cmd>"` for `"isolated"`). |
+| `test.controller_driver` | enum | testbed driver | `--controller-driver` | Container driver for the sibling controller in `"isolated"` mode. |
+| `test.controller_image` | string | — | `--controller-image` | Base image alias/tag for the sibling controller in `"isolated"` mode. |
+| `test.capabilities` | list | `[]` | `--capability` | Extra autopkgtest capabilities to advertise (useful for `bare` or custom testbeds). |
 | `test.notify` | bool | `notify` | `--notify` | Desktop notification via `notify-send` and terminal bell when `debmagic test` finishes. |
 | `host_arch_variant` | string | — | `--host-arch-variant` | Build for a dpkg architecture variant (e.g. `"amd64v3"` on Ubuntu) -> `DEB_HOST_ARCH_VARIANT`. |
 | `upstream.signature_check` | bool | `true` | `--signature-check` | Verify the upstream tarball's PGP signature against `debian/upstream/signing-key.asc` during `upstream fetch`/`switch` (see [Upstream](upstream.md#signature-verification)). |
@@ -81,6 +87,7 @@ Profiles merge by name across `~/.config/debmagic/config.toml`, `debian/debmagic
 | `mounts` | list | `[]` | Host bind mounts in `HOST:CONTAINER[:ro\|rw]` syntax (defaults to `rw`). Applied at launch time; skipped when baking images. |
 | `deb_src` | bool | — | Enable or disable `deb-src` apt entries. |
 | `nesting` | bool | — | Enable or disable container nesting (`security.nesting=true` on LXD/Incus). |
+| `vm` | bool | — | Launch a virtual machine (`--vm` on LXD/Incus) instead of a container. |
 | `lxd_profiles` | list | `[]` | LXD/Incus profiles attached to newly created containers. |
 
 ```toml

@@ -44,6 +44,7 @@ The build stages its own source tree even when the checkout is mounted.
 | `--apt-update-age <when>` | [When a persistent environment re-runs `apt-get update` and `upgrade`](#apt-update-age) |
 | `--source-dir <dir>` | Use this exact package root instead of searching the current directory and its parents |
 | `--output-dir <dir>` | Directory to put the resulting build artifacts |
+| `--json` | Emit a machine-readable JSON build report (`changes_path`, `artifacts`, `package`, `version`, `distro`, `driver`, `environment_id`) on stdout |
 
 [`debmagic env shell`](#inspecting-a-failed-build) — attach an interactive shell to an Environment
 
@@ -200,7 +201,7 @@ debmagic build binary --pin libbaz1=1.2-3/proposed
 
 `--with` takes a concrete binary package name (with optional `:<arch>`, `=<version>`, and `/<archive>`).
 `--pin` takes any [apt preferences](https://manpages.debian.org/apt_preferences) pattern: a binary package, `src:<source>` for all binaries of a source, or a glob, each with an optional `:<arch>`, and requires `=<version>` or `/<archive>`.
-The archive is `release` (with its updates), `proposed`, `experimental` or an [extra archive](#extra-archives); an archive packages come from is added to the environment.
+The archive is `archive` (the release plus its `-updates` and `-security` pockets), `release` (GA release pocket only), `updates` (`-updates` pocket only), `security` (`-security` pocket only), `proposed`, `experimental` or an [extra archive](#extra-archives); an archive packages come from is added to the environment.
 A version is installed even if older than the installed one, from whichever archive has it.
 
 The [config](config.md) takes the same pins as a table:

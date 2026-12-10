@@ -24,12 +24,12 @@ The driver *is* the testbed: `autopkgtest` runs with the `null` backend inside t
 
 ## Testing the archive's build
 
-Naming the package (`src:<source>`) or one of its binaries in a [`--package`](build.md#package-versions-and-archives), `--proposed` or `--experimental` runs the source tree's tests against that build instead of a local one, so no prior build is needed:
+Naming the package (`src:<source>`) or one of its binaries in a [`--pin`](build.md#package-versions-and-archives), `--with`, `--proposed` or `--experimental` runs the source tree's tests against that build instead of a local one, so no prior build is needed:
 
 ```shell
-debmagic test --driver lxd --proposed=libfoo1           # proposed's build
-debmagic test --driver lxd --package src:foo/release    # what the release ships
-debmagic test --driver lxd --package src:foo=1.2-3      # a version
+debmagic test --driver lxd --proposed=libfoo1       # proposed's build
+debmagic test --driver lxd --pin src:foo/release    # what the release ships
+debmagic test --driver lxd --pin src:foo=1.2-3      # a version
 ```
 
 All binaries of the source get the same setting, so their versions match.
@@ -46,8 +46,9 @@ The distro comes from `--distro` or the changelog, and the test output goes to `
 | `--distro <name>` | Override the target distro for the test environment (defaults to the prior binary-build Invocation's distro, not the changelog) |
 | `--proposed[=<packages>]` | Test against packages from the [proposed suite](build.md#proposed-dependencies): all newer ones, or only the listed ones. Naming this package [tests the archive's build](#testing-the-archives-build) |
 | `--experimental[=<packages>]` | Test against the listed packages from [experimental](build.md#experimental); without a list, only what nothing else provides. Naming this package [tests the archive's build](#testing-the-archives-build) |
-| `--package <package>[=<version>][/<archive>]` | Test against a [package in a version or from an archive](build.md#package-versions-and-archives). Naming this package [tests the archive's build](#testing-the-archives-build) |
-| `--archive [<name>=]<spec>` | Add an [archive like a PPA](build.md#extra-archives), e.g. to test a PPA's build with `--package src:<source>/<name>` |
+| `--with <package>[=<version>][/<archive>]` | Install an extra [package, optionally in a version or from an archive](build.md#package-versions-and-archives) (short `-p`) |
+| `--pin <pattern>[=<version>][/<archive>]` | Pin a [package, `src:<source>`, or glob to a version or archive](build.md#package-versions-and-archives). Naming this package [tests the archive's build](#testing-the-archives-build) |
+| `--archive [<name>=]<spec>` | Add an [archive like a PPA](build.md#extra-archives), e.g. to test a PPA's build with `--pin src:<source>/<name>` |
 | `--apt-mirror <url>` | Mirror URL (same as [`debmagic build`](build.md)) |
 | `--apt-update-age <when>` | Configure when to run `apt-get update` (same as [`debmagic build`](build.md#apt-update-age)) |
 | `--source-dir <dir>` | Directory containing the `debian/` package directory |
@@ -82,12 +83,12 @@ If no `debian/tests/control` exists (or it declares no tests), the run exits 0 w
 
 ## Inspecting a failed test run
 
-When the tests themselves fail and this run's Persistence is `on-failure` (the default) or `always`, the Environment stays and debmagic prints `debmagic env shell <id>`. A strict skip tears the Environment down. `no` always tears it down and prints no hint.
+When the tests themselves fail and this run's Persistence is `on-failure` (the default) or `always`, the Environment stays and debmagic prints `debmagic env shell --id <id>`. A strict skip tears the Environment down. `no` always tears it down and prints no hint.
 
 Test output and logs are exported to a `<changes name>.test/` directory next to the `.changes` file (for `pkg_1.0-1_amd64.changes`, that is `pkg_1.0-1_amd64.test/`); the path is printed at the end of the run. A later run replaces that directory only if debmagic wrote it; otherwise the run fails rather than deleting it.
 
 ```shell
-debmagic env shell <id>
+debmagic env shell --id <id>
 ```
 
 ## Prior build required

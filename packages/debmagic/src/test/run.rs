@@ -11,8 +11,8 @@ use crate::build_intent::BuildKind;
 use crate::driver::{DriverType, Environment, EnvironmentDriver, EnvironmentPurpose};
 use crate::driver::{IsolationCapability, config::DriverConfig};
 use crate::environment::{
-    CommandCompletion, HostRootPolicy, InvocationKind, RecordedInvocation, Registry, claim_command,
-    prior_binary_invocation,
+    ClaimedEnvironment, CommandCompletion, HostRootPolicy, InvocationKind, RecordedInvocation,
+    Registry, claim_command, claim_existing_command, prior_binary_invocation, resolve_managed_slot,
 };
 use crate::package::distro_resolve_mode_for_driver;
 use crate::package::load_package;
@@ -240,7 +240,12 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
     let distros = crate::distro_info::load()
         .await
         .context("loading the Debian and Ubuntu releases failed")?;
-    let registry = Registry::open_default_or_ephemeral().await?;
+    let registry = match intent.env.as_deref() {
+        Some(reference) => Registry::open_default_if_exists()
+            .await?
+            .with_context(|| format!("no Environment matching '{reference}'"))?,
+        None => Registry::open_default_or_ephemeral().await?,
+    };
     let archive_apt = archive_build_apt(&package, &intent.config.apt)?;
     let from_archive = archive_apt.is_some();
     let apt = archive_apt.as_ref().unwrap_or(&intent.config.apt);
@@ -252,18 +257,34 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
         );
     }
 
-    // `--changes` overrides only the artifact path. Driver and distro still
-    // default to the prior binary-build Invocation when one exists.
+    let requested_distro = intent.distro.as_deref().map(|suite| {
+        distros
+            .get(suite)
+            .map_or_else(|| suite.to_string(), |distro| distro.codename)
+    });
+    let existing_env = if let Some(env_ref) = intent.env.as_deref() {
+        Some(
+            crate::environment::resolve_existing_env_for_command(
+                &registry,
+                env_ref,
+                intent.driver,
+                requested_distro.as_deref(),
+                &intent.driver_overrides,
+                &intent.apt_overrides,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let invocations = registry
         .binary_build_changes_for_tree(&intent.source_dir)
         .await
-        .unwrap_or_else(|error| {
-            eprintln!("Warning: cannot read prior binary builds from the registry: {error}");
-            Vec::new()
-        });
+        .context("reading prior binary builds from the registry failed")?;
     let prior_invocation = prior_binary_invocation(
         &invocations,
-        intent.distro.as_deref(),
+        existing_env.as_ref(),
+        requested_distro.as_deref(),
         intent.changes.is_some(),
     );
     // the archive's build needs a prior one at most for its driver
@@ -305,8 +326,10 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
     };
     ensure_exported_test_dir_replaceable(&exported_test_dir)?;
 
-    let driver = intent
-        .driver
+    let driver = existing_env
+        .as_ref()
+        .map(|row| row.environment.driver)
+        .or(intent.driver)
         .or_else(|| {
             prior_invocation
                 .as_ref()
@@ -325,7 +348,9 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
         );
     }
 
-    let distro = if from_archive {
+    let distro = if let Some(registered) = &existing_env {
+        registered.environment.distro.clone()
+    } else if from_archive {
         let mode = distro_resolve_mode_for_driver(
             driver,
             &intent.config.driver.docker.base_images,
@@ -349,145 +374,185 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
         .await
         .context("resolving the apt archives failed")?;
 
-    let environment = Environment::new(
-        driver,
-        package.name(),
-        &format!("{}-{}", package.name(), package.version()),
-        &intent.source_dir,
-        distro,
-        intent.config.driver.persistent,
-        EnvironmentPurpose::Test,
-        &intent.config.environments_dir,
-    );
     let version = package.version().to_string();
-
-    let result = claim_command(
-        &registry,
-        environment,
-        &intent.config.driver,
-        &apt,
-        &intent.driver_overrides,
-        HostRootPolicy::Reset,
-        |environment, _| {
-            stage_source_tree(
-                environment,
-                BuildKind::Binary,
-                &package,
-                intent.config.source_sync_mode,
-                false,
-                &crate::output_dir::resolve(&intent.source_dir, &intent.config, None)?,
-            )?;
-            match &changes_path {
-                Some(changes_path) => copy_changes_artifacts(changes_path, &environment.work_dir()),
-                None => Ok(()),
+    let stage = |environment: &Environment, _: Option<&crate::driver::Driver>| {
+        stage_source_tree(
+            environment,
+            BuildKind::Binary,
+            &package,
+            intent.config.source_sync_mode,
+            false,
+            &crate::output_dir::resolve(&intent.source_dir, &intent.config, None)?,
+        )?;
+        match &changes_path {
+            Some(changes_path) => copy_changes_artifacts(changes_path, &environment.work_dir()),
+            None => Ok(()),
+        }
+    };
+    let run_fn = |claimed: &ClaimedEnvironment<'_>| {
+        crate::output::stage("Installing autopkgtest");
+        let staged_source_dir = stage_dir(claimed.environment(), &package, BuildKind::Binary);
+        // the former recommends autopkgtest needs for generated tests
+        // and build-needed ones
+        let mut packages: Vec<&str> = vec!["autopkgtest", "autodep8", "fakeroot"];
+        let tested_binaries = package
+            .control()
+            .map(|c| c.binaries.as_slice())
+            .unwrap_or(&[]);
+        for extra in &claimed.apt().install {
+            // If `--with` named the tested package itself (to test the archive
+            // build), let autopkgtest install it under test rather than pre-installing.
+            if names_package(extra, package.name(), tested_binaries) {
+                continue;
             }
-        },
-        InvocationKind::Test,
-        &version,
-        |claimed| {
-            crate::output::stage("Installing autopkgtest");
-            let staged_source_dir = stage_dir(claimed.environment(), BuildKind::Binary);
-            // the former recommends autopkgtest needs for generated tests
-            // and build-needed ones
-            let install = crate::apt::Install {
-                packages: vec!["autopkgtest", "autodep8", "fakeroot"],
-                ..Default::default()
-            };
-            let distro = &claimed.environment().distro;
-            let archives = &claimed.apt().archives;
-            crate::apt::install(
-                claimed.driver(),
-                &staged_source_dir,
-                distro,
-                archives,
-                &install,
-            )
-            .context("installing autopkgtest failed")?;
-
-            let work_dir = claimed.environment().work_dir();
-            let changes_filename = changes_path
-                .as_ref()
-                .map(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .ok_or_else(|| anyhow!("invalid .changes path: {}", path.display()))
-                })
-                .transpose()?;
-            let source_tree_name = staged_source_dir
-                .file_name()
-                .and_then(|name| name.to_str())
-                .context("stage dir has no file name")?;
-            let autopkgtest_out_host = claimed.environment().root_dir.join("autopkgtest-out");
-            if autopkgtest_out_host.exists() {
-                fs::remove_dir_all(&autopkgtest_out_host)?;
+            if !packages.contains(&extra.as_str()) {
+                packages.push(extra.as_str());
             }
-            let output_dir_arg = "../autopkgtest-out";
-            let summary_arg = "../autopkgtest-out/summary";
+        }
+        let install = crate::apt::Install {
+            packages,
+            ..Default::default()
+        };
+        let distro = &claimed.environment().distro;
+        let archives = &claimed.apt().archives;
+        crate::apt::install(
+            claimed.driver(),
+            &staged_source_dir,
+            distro,
+            archives,
+            &install,
+        )
+        .context("installing autopkgtest failed")?;
 
-            // Binary-only builds have no .dsc in the .changes; pass the staged source
-            // tree alongside the .changes so debian/tests/ is found without rebuilding
-            // (-B). See autopkgtest(1) "TESTING A DEBIAN PACKAGE" (.changes + tree).
-            // Without a .changes, -B takes the source's binaries from the archive.
-            // IsolationCapabilities become `--ignore-restrictions` (autopkgtest args,
-            // not virt-null `--fake-capability`; see autopkgtest_isolation_args).
-            let output_dir_flag = format!("--output-dir={output_dir_arg}");
-            let summary_flag = format!("--summary={summary_arg}");
-            let source_tree_arg = format!("{source_tree_name}/");
-            let isolation_args =
-                autopkgtest_isolation_args(claimed.driver().isolation_capability());
-            let mut autopkgtest_cmd = vec!["autopkgtest", "-B", "--no-auto-control"];
-            autopkgtest_cmd.extend(isolation_args);
-            autopkgtest_cmd.extend([output_dir_flag.as_str(), summary_flag.as_str()]);
-            autopkgtest_cmd.extend(changes_filename);
-            autopkgtest_cmd.extend([source_tree_arg.as_str(), "--", "null"]);
-
-            crate::output::stage(&format!("Running autopkgtest for {}", package.name()));
-            let exit_code = claimed
-                .driver()
-                .run_command(
-                    &autopkgtest_cmd,
-                    &work_dir,
-                    crate::driver::CommandOptions {
-                        requires_root: true,
-                        ..Default::default()
-                    },
-                )
-                .map(|result| result.exit_code)
-                .unwrap_or(-1);
-
-            let summary_path = autopkgtest_out_host.join("summary");
-            print_autopkgtest_notices(exit_code, &summary_path);
-
-            replace_exported_test_dir(&exported_test_dir)?;
-            copy_dir_all(&autopkgtest_out_host, &exported_test_dir).with_context(|| {
-                format!(
-                    "failed to copy test output to {}",
-                    exported_test_dir.display()
-                )
-            })?;
-            fs::write(exported_test_dir.join(TEST_OUTPUT_MARKER), "")?;
-            println!("Test output written to {}", exported_test_dir.display());
-
-            let outcome = map_autopkgtest_exit(exit_code, intent.strict);
-            let failure_lines = if outcome == TestOutcome::Failed {
-                vec![
-                    format!("Tests failed (autopkgtest exit code {exit_code})."),
-                    format!("Test logs: {}", exported_test_dir.display()),
-                ]
-            } else {
-                Vec::new()
-            };
-            Ok(CommandCompletion {
-                value: Ok(outcome),
-                success: outcome == TestOutcome::Passed,
-                shell_worthy: outcome == TestOutcome::Failed,
-                finish_error_fails_command: false,
-                changes_path: None,
-                failure_lines,
+        let work_dir = claimed.environment().work_dir();
+        let changes_filename = changes_path
+            .as_ref()
+            .map(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| anyhow!("invalid .changes path: {}", path.display()))
             })
-        },
-    )
-    .await;
+            .transpose()?;
+        let source_tree_name = staged_source_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("stage dir has no file name")?;
+        let autopkgtest_out_host = claimed.environment().root_dir.join("autopkgtest-out");
+        if autopkgtest_out_host.exists() {
+            fs::remove_dir_all(&autopkgtest_out_host)?;
+        }
+        let output_dir_arg = "../autopkgtest-out";
+        let summary_arg = "../autopkgtest-out/summary";
+
+        // Binary-only builds have no .dsc in the .changes; pass the staged source
+        // tree alongside the .changes so debian/tests/ is found without rebuilding
+        // (-B). See autopkgtest(1) "TESTING A DEBIAN PACKAGE" (.changes + tree).
+        // Without a .changes, -B takes the source's binaries from the archive.
+        // IsolationCapabilities become `--ignore-restrictions` (autopkgtest args,
+        // not virt-null `--fake-capability`; see autopkgtest_isolation_args).
+        let output_dir_flag = format!("--output-dir={output_dir_arg}");
+        let summary_flag = format!("--summary={summary_arg}");
+        let source_tree_arg = format!("{source_tree_name}/");
+        let isolation_args = autopkgtest_isolation_args(claimed.driver().isolation_capability());
+        let mut autopkgtest_cmd = vec!["autopkgtest", "-B", "--no-auto-control"];
+        autopkgtest_cmd.extend(isolation_args);
+        autopkgtest_cmd.extend([output_dir_flag.as_str(), summary_flag.as_str()]);
+        autopkgtest_cmd.extend(changes_filename);
+        autopkgtest_cmd.extend([source_tree_arg.as_str(), "--", "null"]);
+
+        crate::output::stage(&format!("Running autopkgtest for {}", package.name()));
+        let exit_code = claimed
+            .driver()
+            .run_command(
+                &autopkgtest_cmd,
+                &work_dir,
+                crate::driver::CommandOptions {
+                    requires_root: true,
+                    ..Default::default()
+                },
+            )
+            .map(|result| result.exit_code)
+            .unwrap_or(-1);
+
+        let summary_path = autopkgtest_out_host.join("summary");
+        print_autopkgtest_notices(exit_code, &summary_path);
+
+        replace_exported_test_dir(&exported_test_dir)?;
+        copy_dir_all(&autopkgtest_out_host, &exported_test_dir).with_context(|| {
+            format!(
+                "failed to copy test output to {}",
+                exported_test_dir.display()
+            )
+        })?;
+        fs::write(exported_test_dir.join(TEST_OUTPUT_MARKER), "")?;
+        println!("Test output written to {}", exported_test_dir.display());
+
+        let outcome = map_autopkgtest_exit(exit_code, intent.strict);
+        let failure_lines = if outcome == TestOutcome::Failed {
+            vec![
+                format!("Tests failed (autopkgtest exit code {exit_code})."),
+                format!("Test logs: {}", exported_test_dir.display()),
+            ]
+        } else {
+            Vec::new()
+        };
+        Ok(CommandCompletion {
+            value: Ok(outcome),
+            success: outcome == TestOutcome::Passed,
+            shell_worthy: outcome == TestOutcome::Failed,
+            finish_error_fails_command: false,
+            changes_path: None,
+            failure_lines,
+        })
+    };
+
+    let result = if let Some(existing) = &existing_env {
+        claim_existing_command(
+            &registry,
+            existing,
+            &intent.config.driver,
+            &apt,
+            HostRootPolicy::Reset,
+            stage,
+            &intent.source_dir,
+            package.name(),
+            InvocationKind::Test,
+            &version,
+            run_fn,
+        )
+        .await
+    } else {
+        let default_env = Environment::new(
+            driver,
+            package.name(),
+            &format!("{}-{}", package.name(), package.version()),
+            &intent.source_dir,
+            distro,
+            intent.config.driver.persistent,
+            EnvironmentPurpose::Test,
+            &intent.config.environments_dir,
+        );
+        let environment = resolve_managed_slot(
+            &registry,
+            &intent.config.driver,
+            default_env,
+            &intent.config.environments_dir,
+        )
+        .await?;
+        claim_command(
+            &registry,
+            environment,
+            &intent.config.driver,
+            &apt,
+            &intent.driver_overrides,
+            HostRootPolicy::Reset,
+            stage,
+            InvocationKind::Test,
+            &version,
+            run_fn,
+        )
+        .await
+    };
     if intent.config.test_notify() {
         let summary = match &result {
             Ok(TestOutcome::Passed) => "debmagic: tests passed",

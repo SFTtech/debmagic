@@ -5,7 +5,7 @@ use std::rc::Rc;
 use anyhow::Context;
 
 use crate::debian::changelog::ChangelogHead;
-use crate::debian::control::Control;
+use crate::debian::control::{Control, TestsControl};
 use crate::debian::copyright::Copyright;
 use crate::debian::source::SourceFormat;
 use crate::debian::version::PackageVersion;
@@ -13,7 +13,8 @@ use crate::debian::version::PackageVersion;
 /// Reads the raw content of a `debian/` metadata file, given its
 /// location relative to the package root (e.g. `"changelog"`,
 /// `"source/format"`, `"copyright"`). Implemented by the consumer,
-/// so this crate never touches the filesystem.
+/// so this crate never touches the filesystem. Use [`std::io::ErrorKind::NotFound`]
+/// for absent optional files.
 pub type FileReader = Box<dyn Fn(&str) -> anyhow::Result<String>>;
 
 /// Where a package's files come from.
@@ -40,6 +41,7 @@ pub struct SourcePackage {
     changelog: ChangelogHead,
     source_format: SourceFormat,
     control: OnceCell<Control>,
+    tests_control: OnceCell<TestsControl>,
     copyright: OnceCell<Copyright>,
 }
 
@@ -75,6 +77,7 @@ impl SourcePackage {
             changelog,
             source_format,
             control: OnceCell::new(),
+            tests_control: OnceCell::new(),
             copyright: OnceCell::new(),
         })
     }
@@ -94,10 +97,13 @@ impl SourcePackage {
             .map(|(k, v)| (k.into(), v.into()))
             .collect();
         let reader: FileReader = Box::new(move |name: &str| {
-            files
-                .get(name)
-                .cloned()
-                .ok_or_else(|| anyhow::anyhow!("no such file: {name}"))
+            files.get(name).cloned().ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("no such file: {name}"),
+                )
+                .into()
+            })
         });
         SourcePackage::from_reader(Rc::new(reader), Location::InMemory)
     }
@@ -158,6 +164,23 @@ impl SourcePackage {
             Ok((self.reader)("copyright")
                 .map(|content| Copyright::parse(&content))
                 .unwrap_or_default())
+        })
+    }
+
+    /// The package's declared tests. An absent `debian/tests/control` declares none.
+    pub fn tests_control(&self) -> anyhow::Result<&TestsControl> {
+        lazy(&self.tests_control, || {
+            match (self.reader)("tests/control") {
+                Ok(content) => TestsControl::parse(&content),
+                Err(err)
+                    if err
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    Ok(TestsControl::default())
+                }
+                Err(err) => Err(err.context("reading debian/tests/control failed")),
+            }
         })
     }
 }
@@ -253,6 +276,17 @@ mod tests {
         assert!(!package.control().unwrap().needs_gain_root());
         assert!(!package.control().unwrap().needs_gain_root());
         assert_eq!(*reads.borrow(), ["changelog", "source/format", "control"]);
+    }
+
+    #[test]
+    fn tests_control_distinguishes_absence_from_reader_failure() -> anyhow::Result<()> {
+        let package = SourcePackage::from_files([("changelog", CHANGELOG)])?;
+        assert!(!package.tests_control()?.requires_machine(&[]));
+
+        let (reader, _) = reader(&[("changelog", CHANGELOG)]);
+        let package = SourcePackage::from_reader(reader, Location::InMemory)?;
+        assert!(package.tests_control().is_err());
+        Ok(())
     }
 
     #[test]

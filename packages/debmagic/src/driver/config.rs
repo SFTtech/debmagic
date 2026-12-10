@@ -65,4 +65,37 @@ pub struct DriverOverrides {
     pub docker: DriverDockerConfigOverrides,
     pub bare: DriverBareConfigOverrides,
     pub lxd: DriverLxdConfigOverrides,
+    /// Extra host-to-container bind mounts applied at container launch time.
+    /// Excluded from image/container fingerprints (overlays, not content).
+    #[serde(default)]
+    pub mounts: Vec<crate::environment::MountSpec>,
+    /// Unlike ordinary mounts, `--mount-source` also selects the working directory.
+    #[serde(default)]
+    pub source_mount: Option<crate::environment::MountSpec>,
+    /// Force recreating the container even if an existing matching one exists.
+    #[serde(default)]
+    pub force_recreate: bool,
+    /// Skip automatic local base-image discovery (used by `env image build` so
+    /// rebuilding `debmagic-<distro>-<kind>` starts cleanly from the upstream
+    /// distro image rather than layering on top of itself).
+    #[serde(default)]
+    pub skip_base_image_discovery: bool,
+}
+
+impl DriverOverrides {
+    pub fn base_image_for(&self, driver: DriverType) -> Option<&str> {
+        match driver {
+            DriverType::Docker => self.docker.base_image.as_deref(),
+            DriverType::Lxd | DriverType::Incus => self.lxd.base_image.as_deref(),
+            DriverType::Bare => None,
+        }
+    }
+
+    pub fn set_base_image_for(&mut self, driver: DriverType, image: String) {
+        match driver {
+            DriverType::Docker => self.docker.base_image = Some(image),
+            DriverType::Lxd | DriverType::Incus => self.lxd.base_image = Some(image),
+            DriverType::Bare => {}
+        }
+    }
 }

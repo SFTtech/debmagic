@@ -1,6 +1,21 @@
+pub mod commands;
+pub mod image;
+pub mod launch;
 mod process;
+pub mod profile;
 mod registry;
 
+pub use commands::{
+    EnvironmentInfo, add_mount_environment, clean_environments, keep_environment,
+    list_environments, list_mounts_environment, pull_file_environment, push_file_environment,
+    remove_environments, remove_mount_environment, start_environment, status_environment,
+    stop_environment,
+};
+pub use image::{build_image, list_images, publish_environment, remove_image};
+pub use launch::launch_environment;
+pub use profile::{
+    EnvironmentConfig, EnvironmentProfile, MountSpec, ProfileActivation, ResolvedProvisioning,
+};
 pub use registry::{InvocationKind, RecordedInvocation, RegisteredEnvironment, Registry};
 
 use std::collections::HashMap;
@@ -13,7 +28,8 @@ use sqlx::sqlite::SqliteConnection;
 
 use crate::apt::AptPlan;
 use crate::driver::{
-    Driver, Environment, EnvironmentDriver, EnvironmentMetadata, Persistence, ResourceStatus,
+    Driver, Environment, EnvironmentDriver, EnvironmentMetadata, EnvironmentOrigin, Persistence,
+    ResourceState, ResourceStatus,
     config::{DriverConfig, DriverOverrides},
     create_driver_from_metadata, planned_driver_metadata, remove_environment_root,
 };
@@ -39,8 +55,7 @@ pub enum HostRootPolicy {
 }
 
 /// An Environment this process has claimed in the Environment registry, with
-/// its Host root prepared and its Driver created. Only [`claim_command`]
-/// hands one out, and it always finishes the claim.
+/// its Host root prepared and its Driver created.
 pub struct ClaimedEnvironment<'a> {
     registry: &'a Registry,
     driver_config: &'a DriverConfig,
@@ -50,6 +65,9 @@ pub struct ClaimedEnvironment<'a> {
     /// `on-failure` keeps the Environment only when the build or TestRun
     /// command itself failed. Set before [`Self::finish`].
     keep_after_failure: bool,
+    /// When reusing an explicitly selected `--env` container, never destroy it
+    /// on command completion (only release ownership).
+    preserve_on_finish: bool,
 }
 
 impl<'a> ClaimedEnvironment<'a> {
@@ -73,7 +91,10 @@ impl<'a> ClaimedEnvironment<'a> {
             .await?
             .map(|row| row.metadata());
 
-        if environment.persistence.reuses() && environment.root_dir.exists() {
+        if !overrides.force_recreate
+            && environment.persistence.reuses()
+            && environment.root_dir.exists()
+        {
             let claimed =
                 Self::create_driver(registry, environment, driver_config, apt, overrides).await?;
             if let Err(error) = claimed.prepare_reused_root(root_policy, stage) {
@@ -111,6 +132,11 @@ impl<'a> ClaimedEnvironment<'a> {
     }
 
     async fn finish(self) -> anyhow::Result<()> {
+        if self.preserve_on_finish {
+            let id = self.environment.id();
+            wait_for_detach(self.registry, &id, false).await?;
+            return release(self.registry, &id).await;
+        }
         finish_environment(
             self.registry,
             &self.environment,
@@ -137,9 +163,22 @@ impl<'a> ClaimedEnvironment<'a> {
         apt: &'a AptPlan,
         overrides: &DriverOverrides,
     ) -> anyhow::Result<Self> {
-        let driver = match crate::driver::create_driver(&environment, driver_config, apt, overrides)
-        {
-            Ok(driver) => driver,
+        let env_for_create = environment.clone();
+        let cfg_for_create = driver_config.clone();
+        let apt_for_create = apt.clone();
+        let overrides_for_create = overrides.clone();
+        let create_result = tokio::task::spawn_blocking(move || {
+            crate::driver::create_driver(
+                &env_for_create,
+                &cfg_for_create,
+                &apt_for_create,
+                &overrides_for_create,
+            )
+        })
+        .await
+        .context("driver creation task panicked")?;
+        let (driver, setup_state) = match create_result {
+            Ok(pair) => pair,
             Err(error) => {
                 abandon_claim(registry, &environment, driver_config, true).await;
                 return Err(
@@ -149,18 +188,29 @@ impl<'a> ClaimedEnvironment<'a> {
         };
         // Best effort: the claim already recorded the planned Driver metadata,
         // which is enough to find the resource.
-        if let Err(error) = record_driver_metadata(registry, &environment, &driver).await {
+        if let Err(error) =
+            record_driver_metadata(registry, &environment, &driver, &setup_state).await
+        {
             eprintln!("Warning: failed to record Driver metadata: {error:#}");
         }
-        let claimed = Self {
+        let mut claimed = Self {
             registry,
             driver_config,
             apt,
             environment,
             driver,
             keep_after_failure: false,
+            preserve_on_finish: false,
         };
         if let Err(error) = claimed.upgrade_packages(apt.update_age).await {
+            // A freshly created container that failed during initial package
+            // upgrade is half-initialized: tear it down unless OnFailure was
+            // explicitly asked for, so partial startups do not leak containers.
+            if !claimed.driver.reused_environment()
+                && claimed.environment.persistence == Persistence::Always
+            {
+                claimed.environment.persistence = Persistence::No;
+            }
             return claimed
                 .abort(error.context("upgrading the packages in the Environment failed"))
                 .await;
@@ -194,7 +244,9 @@ impl<'a> ClaimedEnvironment<'a> {
             Some(image_refreshed_at) => image_refreshed_at,
             None => {
                 crate::output::step("Upgrading the packages in the Environment");
-                crate::apt::refresh(&self.driver, &self.environment.root_dir)?;
+                crate::subprocess::run_blocking(|| {
+                    crate::apt::refresh(&self.driver, &self.environment.root_dir)
+                })?;
                 std::time::SystemTime::now()
             }
         };
@@ -248,11 +300,7 @@ impl<'a> ClaimedEnvironment<'a> {
                         .context("failed to reset the source stage directory")?;
                 }
             }
-            Action::Keep => {
-                if !self.driver.reused_environment() {
-                    println!("Keeping incremental build tree in a fresh build environment");
-                }
-            }
+            Action::Keep => {}
         }
         self.environment
             .create_dirs()
@@ -265,9 +313,14 @@ async fn record_driver_metadata(
     registry: &Registry,
     environment: &Environment,
     driver: &Driver,
+    setup_state: &crate::driver::EnvironmentSetupState,
 ) -> anyhow::Result<()> {
+    let mut metadata = driver.driver_metadata();
+    if let Some(serialized) = setup_state.to_json() {
+        metadata.insert(crate::driver::SETUP_STATE_KEY.to_string(), serialized);
+    }
     let mut conn = registry.connection().await?;
-    registry::set_driver_metadata(&mut conn, &environment.id(), &driver.driver_metadata()).await
+    registry::set_driver_metadata(&mut conn, &environment.id(), &metadata).await
 }
 
 /// What a command finished with, once an Environment is claimed.
@@ -296,7 +349,429 @@ pub struct CommandCompletion<T> {
 
 /// Hint printed when a failed build or TestRun kept its Environment.
 pub fn inspection_hint(environment_id: &str) -> String {
-    format!("Get a shell with `debmagic env shell {environment_id}`")
+    format!("Get a shell with `debmagic env shell --id {environment_id}`")
+}
+
+/// Acquire an Environment and return a live [`ClaimedEnvironment`] whose
+/// lifecycle the caller drives explicitly (provision, wait/keep, or finish).
+#[allow(clippy::too_many_arguments)]
+pub async fn acquire_environment<'a>(
+    registry: &'a Registry,
+    environment: Environment,
+    driver_config: &'a DriverConfig,
+    apt: &'a AptPlan,
+    overrides: &DriverOverrides,
+    root_policy: HostRootPolicy,
+    stage: impl FnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+) -> anyhow::Result<ClaimedEnvironment<'a>> {
+    ClaimedEnvironment::acquire(
+        registry,
+        environment,
+        driver_config,
+        apt,
+        overrides,
+        root_policy,
+        stage,
+    )
+    .await
+}
+
+/// Open `environment` via its Driver and apply `during` on a blocking thread.
+async fn with_reattached_driver<T>(
+    driver_config: &DriverConfig,
+    metadata: EnvironmentMetadata,
+    during: impl FnOnce(&Driver) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let driver_config_owned = driver_config.clone();
+    let driver = tokio::task::spawn_blocking(move || {
+        create_driver_from_metadata(&driver_config_owned, &metadata)
+    })
+    .await
+    .context("reattaching to Environment driver panicked")??;
+    crate::subprocess::run_blocking(|| during(&driver))
+}
+
+/// Ensure a registered Environment is Live (returning its assessment), failing
+/// with actionable messages if Unreachable or Stale.
+async fn require_live(
+    registry: &Registry,
+    driver_config: &DriverConfig,
+    registered: &RegisteredEnvironment,
+) -> anyhow::Result<AssessedEnvironment> {
+    let id = registered.environment.id();
+    let assessed = assess_environment(registry, registered, driver_config).await?;
+    match assessed.status {
+        EnvironmentStatus::Unreachable => bail!("Environment {id} is Unreachable"),
+        EnvironmentStatus::Stale => {
+            bail!("Environment {id} is Stale; run `debmagic env rm {id}`")
+        }
+        EnvironmentStatus::Live => Ok(assessed),
+    }
+}
+
+/// Resolve an existing Environment passed via `--env <id|name>` for `build`
+/// or `test`, rejecting flags that contradict the existing container's state
+/// (`--driver`, `--distro`, `--base-image`, `--nesting`, `--driver-lxd-project`,
+/// `--driver-lxd-profile`, `--apt-mirror`, `--deb-src`, `--proposed`,
+/// `--experimental`, `--archive`, `--pin`, or pinned `--with`).
+pub async fn resolve_existing_env_for_command(
+    registry: &Registry,
+    env_ref: &str,
+    requested_driver: Option<crate::driver::DriverType>,
+    requested_distro: Option<&str>,
+    driver_overrides: &DriverOverrides,
+    apt_overrides: &crate::apt::AptOverrides,
+) -> anyhow::Result<RegisteredEnvironment> {
+    let registered = registry
+        .resolve_reference(env_ref)
+        .await?
+        .with_context(|| format!("no Environment matching '{env_ref}'"))?;
+    validate_existing_env_overrides(
+        env_ref,
+        &registered,
+        requested_driver,
+        requested_distro,
+        driver_overrides,
+        apt_overrides,
+    )?;
+    Ok(registered)
+}
+
+/// Check CLI setup overrides against an existing registered Environment,
+/// failing whenever a flag contradicts the container's recorded creation-time
+/// state (or cannot be verified on an older container with no recorded setup).
+fn validate_existing_env_overrides(
+    env_ref: &str,
+    registered: &RegisteredEnvironment,
+    requested_driver: Option<crate::driver::DriverType>,
+    requested_distro: Option<&str>,
+    driver_overrides: &DriverOverrides,
+    apt_overrides: &crate::apt::AptOverrides,
+) -> anyhow::Result<()> {
+    let driver = registered.environment.driver;
+    if let Some(requested) = requested_driver
+        && requested != driver
+    {
+        bail!(
+            "--env '{env_ref}' uses driver '{}', which conflicts with --driver '{}'",
+            driver.as_str(),
+            requested.as_str()
+        );
+    }
+    if let Some(requested_distro) = requested_distro
+        && requested_distro != registered.environment.distro.codename
+    {
+        bail!(
+            "--env '{env_ref}' runs '{}', which conflicts with --distro '{}'",
+            registered.environment.distro.codename,
+            requested_distro
+        );
+    }
+
+    let state = crate::driver::EnvironmentSetupState::from_metadata(registered.driver_metadata());
+    let mut conflicts: Vec<String> = Vec::new();
+
+    if let Some(image) = driver_overrides.base_image_for(driver) {
+        let recorded = state.as_ref().and_then(|s| s.base_image.as_deref());
+        if recorded != Some(image) {
+            conflicts.push(match recorded {
+                Some(actual) => format!("--base-image '{image}' (environment uses '{actual}')"),
+                None => format!("--base-image '{image}'"),
+            });
+        }
+    }
+    if matches!(
+        driver,
+        crate::driver::DriverType::Lxd | crate::driver::DriverType::Incus
+    ) {
+        if let Some(project) = driver_overrides.lxd.project.as_deref() {
+            let recorded = registered
+                .driver_metadata()
+                .get("project")
+                .map(String::as_str)
+                .or_else(|| state.as_ref().and_then(|s| s.project.as_deref()));
+            if recorded != Some(project) {
+                conflicts.push(match recorded {
+                    Some(actual) => {
+                        format!("--driver-lxd-project '{project}' (environment uses '{actual}')")
+                    }
+                    None => format!(
+                        "--driver-lxd-project '{project}' (environment uses default project)"
+                    ),
+                });
+            }
+        }
+        if let Some(nesting) = driver_overrides.lxd.nesting {
+            let recorded = state.as_ref().and_then(|s| s.nesting);
+            if recorded != Some(nesting) {
+                conflicts.push(match recorded {
+                    Some(actual) => format!("--nesting={nesting} (environment has {actual})"),
+                    None => format!("--nesting={nesting}"),
+                });
+            }
+        }
+        if !driver_overrides.lxd.profiles.is_empty() {
+            let recorded = state.as_ref().map(|s| s.lxd_profiles.as_slice());
+            if recorded != Some(driver_overrides.lxd.profiles.as_slice()) {
+                conflicts.push(format!(
+                    "--driver-lxd-profile={} (environment has [{}])",
+                    driver_overrides.lxd.profiles.join(","),
+                    recorded.unwrap_or(&[]).join(", ")
+                ));
+            }
+        }
+    }
+
+    if driver != crate::driver::DriverType::Bare {
+        if let Some(mirror) = apt_overrides.mirror.as_deref() {
+            let recorded = state.as_ref().and_then(|s| s.apt_mirror.as_deref());
+            if recorded != Some(mirror) {
+                conflicts.push(match recorded {
+                    Some(actual) => {
+                        format!("--apt-mirror '{mirror}' (environment uses '{actual}')")
+                    }
+                    None => format!("--apt-mirror '{mirror}' (environment uses default mirror)"),
+                });
+            }
+        }
+        if let Some(sources) = apt_overrides.sources {
+            let recorded = state.as_ref().map(|s| s.apt_sources);
+            if recorded != Some(sources) {
+                conflicts.push(match recorded {
+                    Some(actual) => format!("--deb-src={sources} (environment has {actual})"),
+                    None => format!("--deb-src={sources}"),
+                });
+            }
+        }
+        if let Some(proposed) = apt_overrides.proposed {
+            let recorded = state.as_ref().map(|s| s.apt_proposed);
+            if recorded != Some(proposed) {
+                conflicts.push(match recorded {
+                    Some(actual) => format!("--proposed={proposed} (environment has {actual})"),
+                    None => format!("--proposed={proposed}"),
+                });
+            }
+        }
+        if let Some(experimental) = apt_overrides.experimental {
+            let recorded = state.as_ref().map(|s| s.apt_experimental);
+            if recorded != Some(experimental) {
+                conflicts.push(match recorded {
+                    Some(actual) => {
+                        format!("--experimental={experimental} (environment has {actual})")
+                    }
+                    None => format!("--experimental={experimental}"),
+                });
+            }
+        }
+        for (name, _spec) in &apt_overrides.archives {
+            let present = state
+                .as_ref()
+                .is_some_and(|s| s.apt_archives.iter().any(|a| a == name));
+            if !present {
+                conflicts.push(format!(
+                    "--archive '{name}' (not configured in environment)"
+                ));
+            }
+        }
+        for (pattern, settings) in &apt_overrides.packages {
+            let expected = (
+                pattern.clone(),
+                settings.from.clone(),
+                settings.version.clone(),
+            );
+            let present = state
+                .as_ref()
+                .is_some_and(|s| s.apt_pins.contains(&expected));
+            if !present {
+                conflicts.push(format!(
+                    "apt pin for '{pattern}' (not configured in environment)"
+                ));
+            }
+        }
+    }
+
+    if !conflicts.is_empty() {
+        bail!(
+            "--env '{env_ref}' reuses an existing Environment and conflicts with setup option(s): {}\n\
+             recreate it with `debmagic env launch --force ...` or drop the conflicting flag(s)",
+            conflicts.join("; ")
+        );
+    }
+    Ok(())
+}
+
+/// Claim an already-existing Environment for exclusive ownership (used by
+/// `debmagic env keep` and `build`/`test --env`). Refuses if another live
+/// process owns it, if it has live Attachments (when `require_unattached`),
+/// or if it is Stale/Unreachable.
+pub async fn claim_existing(
+    registry: &Registry,
+    driver_config: &DriverConfig,
+    registered: &RegisteredEnvironment,
+) -> anyhow::Result<()> {
+    let id = registered.environment.id();
+    require_live(registry, driver_config, registered).await?;
+    let me = Process::current();
+    let mut tx = registry.write().await?;
+    let row = registry::get_environment(&mut tx, &id)
+        .await?
+        .with_context(|| format!("no Environment with id {id}"))?;
+    if row.destroying {
+        bail!("Environment {id} is being destroyed");
+    }
+    if let Some(holder) = row.owner
+        && holder.pid != me.pid
+        && holder.is_alive()
+    {
+        bail!(
+            "Environment {id} is already in use by process {}",
+            holder.pid
+        );
+    }
+    registry::set_claim(&mut tx, &id, Some(me), false).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Release this process's exclusive claim on an Environment (leaving it alive).
+pub async fn release_claim(registry: &Registry, id: &str) -> anyhow::Result<()> {
+    release(registry, id).await
+}
+
+/// Finish a [`ClaimedEnvironment`] acquired via [`acquire_environment`],
+/// applying its persistence policy (keeping or destroying it).
+impl<'a> ClaimedEnvironment<'a> {
+    /// Claim an already-existing Environment selected explicitly via `--env`:
+    /// reattach to its Driver without recreating it, prepare its Host root,
+    /// run `command`, record the Invocation, and release ownership without
+    /// destroying the Environment.
+    async fn acquire_existing(
+        registry: &'a Registry,
+        registered: &RegisteredEnvironment,
+        driver_config: &'a DriverConfig,
+        apt: &'a AptPlan,
+        root_policy: HostRootPolicy,
+        stage: impl FnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<Self> {
+        let id = registered.environment.id();
+        claim_existing(registry, driver_config, registered).await?;
+        let live_attachments = reap_attachments(registry, &id).await?;
+        if live_attachments > 0 {
+            let _ = release(registry, &id).await;
+            bail!(
+                "Environment {id} has {live_attachments} live Attachment(s) \
+                 (`debmagic env shell`); exit them first"
+            );
+        }
+        let driver = match crate::subprocess::run_blocking(|| {
+            create_driver_from_metadata(driver_config, &registered.metadata())
+        }) {
+            Ok(driver) => driver,
+            Err(error) => {
+                let _ = release(registry, &id).await;
+                return Err(error.context(format!("reattaching to Environment {id} failed")));
+            }
+        };
+        if let Err(error) = crate::subprocess::run_blocking(|| driver.start_resource()) {
+            let _ = release(registry, &id).await;
+            return Err(error.context(format!("starting Environment {id} failed")));
+        }
+        let claimed = Self {
+            registry,
+            driver_config,
+            apt,
+            environment: registered.environment.clone(),
+            driver,
+            keep_after_failure: false,
+            preserve_on_finish: true,
+        };
+        if let Err(error) = claimed.upgrade_packages(apt.update_age).await {
+            return claimed
+                .abort(error.context("upgrading the packages in the Environment failed"))
+                .await;
+        }
+        if let Err(error) = claimed.prepare_reused_root(root_policy, stage) {
+            return claimed.abort(error).await;
+        }
+        Ok(claimed)
+    }
+
+    pub async fn complete(self) -> anyhow::Result<()> {
+        self.finish().await
+    }
+
+    /// Tear down a newly created environment after a startup/provisioning
+    /// failure, preserving `error`. If `keep_on_failure` is false and the
+    /// container was newly created (not reused), force-destroys it so partial
+    /// startups do not leave broken containers behind.
+    pub async fn abort_launch<T>(
+        mut self,
+        error: anyhow::Error,
+        keep_on_failure: bool,
+    ) -> anyhow::Result<T> {
+        if keep_on_failure {
+            self.keep_after_failure = true;
+        } else if !self.driver.reused_environment() {
+            self.environment.persistence = Persistence::No;
+        }
+        self.abort(error).await
+    }
+}
+
+/// Block until stdin reaches EOF or SIGINT/SIGTERM arrives. Used by
+/// `debmagic env launch --wait` and `debmagic env keep` so an external
+/// controller (or terminal) holds an exclusive lease whose lifetime is tied
+/// to the pipe/process.
+pub async fn wait_until_released() {
+    use std::io::Read;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static SIGNALED: AtomicBool = AtomicBool::new(false);
+    SIGNALED.store(false, Ordering::SeqCst);
+
+    extern "C" fn handle_signal(_: libc::c_int) {
+        SIGNALED.store(true, Ordering::SeqCst);
+    }
+
+    // Install SIGINT/SIGTERM handlers without SA_RESTART so a blocking read on
+    // stdin returns EINTR immediately on signal delivery.
+    #[cfg(unix)]
+    let previous_handlers = unsafe {
+        let mut action: libc::sigaction = std::mem::zeroed();
+        action.sa_sigaction = handle_signal as *const () as usize;
+        libc::sigemptyset(&mut action.sa_mask);
+        action.sa_flags = 0;
+
+        let mut old_int: libc::sigaction = std::mem::zeroed();
+        let mut old_term: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGINT, &action, &mut old_int);
+        libc::sigaction(libc::SIGTERM, &action, &mut old_term);
+        (old_int, old_term)
+    };
+
+    let _ = tokio::task::spawn_blocking(|| {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = [0u8; 256];
+        while !SIGNALED.load(Ordering::SeqCst) {
+            match stdin.read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                    if SIGNALED.load(Ordering::SeqCst) {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    })
+    .await;
+
+    #[cfg(unix)]
+    unsafe {
+        libc::sigaction(libc::SIGINT, &previous_handlers.0, std::ptr::null_mut());
+        libc::sigaction(libc::SIGTERM, &previous_handlers.1, std::ptr::null_mut());
+    }
 }
 
 /// Claim `environment`, stage it, run `command`, and on a completion record
@@ -318,7 +793,7 @@ pub async fn claim_command<T>(
     package_version: &str,
     command: impl FnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<T>>,
 ) -> anyhow::Result<T> {
-    let mut claimed = ClaimedEnvironment::acquire(
+    let claimed = ClaimedEnvironment::acquire(
         registry,
         environment,
         driver_config,
@@ -328,6 +803,64 @@ pub async fn claim_command<T>(
         stage,
     )
     .await?;
+    run_claimed_command(
+        registry,
+        claimed,
+        None,
+        None,
+        kind,
+        package_version,
+        command,
+    )
+    .await
+}
+
+/// Like [`claim_command`], but targets an existing Environment selected
+/// explicitly via `--env <id|name>` (preserving it on completion).
+#[allow(clippy::too_many_arguments)]
+pub async fn claim_existing_command<T>(
+    registry: &Registry,
+    registered: &RegisteredEnvironment,
+    driver_config: &DriverConfig,
+    apt: &AptPlan,
+    root_policy: HostRootPolicy,
+    stage: impl FnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+    invocation_source_dir: &std::path::Path,
+    invocation_package_name: &str,
+    kind: InvocationKind,
+    package_version: &str,
+    command: impl FnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<T>>,
+) -> anyhow::Result<T> {
+    let claimed = ClaimedEnvironment::acquire_existing(
+        registry,
+        registered,
+        driver_config,
+        apt,
+        root_policy,
+        stage,
+    )
+    .await?;
+    run_claimed_command(
+        registry,
+        claimed,
+        Some(invocation_source_dir),
+        Some(invocation_package_name),
+        kind,
+        package_version,
+        command,
+    )
+    .await
+}
+
+async fn run_claimed_command<T>(
+    registry: &Registry,
+    mut claimed: ClaimedEnvironment<'_>,
+    source_dir_override: Option<&std::path::Path>,
+    package_name_override: Option<&str>,
+    kind: InvocationKind,
+    package_version: &str,
+    command: impl FnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<T>>,
+) -> anyhow::Result<T> {
     let completion = match command(&claimed) {
         Ok(completion) => completion,
         Err(error) => return claimed.abort(error).await,
@@ -338,8 +871,12 @@ pub async fn claim_command<T>(
     let purpose = environment.purpose.as_str();
     let invocation = RecordedInvocation {
         kind,
-        source_dir: environment.source_dir.clone(),
-        package_name: environment.package_name.clone(),
+        source_dir: source_dir_override
+            .map(PathBuf::from)
+            .unwrap_or_else(|| environment.source_dir.clone()),
+        package_name: package_name_override
+            .map(str::to_string)
+            .unwrap_or_else(|| environment.package_name.clone()),
         package_version: package_version.to_string(),
         distro: environment.distro.clone(),
         driver: Some(environment.driver),
@@ -355,8 +892,12 @@ pub async fn claim_command<T>(
         for line in &completion.failure_lines {
             eprintln!("{line}");
         }
-        if environment.persistence.reuses() {
-            eprintln!("{}", inspection_hint(&environment_id));
+        if claimed.preserve_on_finish || environment.persistence.reuses() {
+            let label = environment
+                .name
+                .as_deref()
+                .unwrap_or(environment_id.as_str());
+            eprintln!("{}", inspection_hint(label));
             claimed.keep_after_failure = true;
         }
     }
@@ -391,6 +932,7 @@ async fn begin_environment(
     let id = environment.id();
     let mut tx = registry.write().await?;
     let previous = registry::get_environment(&mut tx, &id).await?;
+    let mut environment = environment.clone();
     if let Some(previous) = &previous {
         if let Some(holder) = previous.owner
             && holder.pid != owner.pid
@@ -408,9 +950,40 @@ async fn begin_environment(
                  (`debmagic env shell`); exit them first"
             );
         }
+        // Reusing a user-launched environment (e.g. via `build --persistent`)
+        // preserves its Launched origin and custom name so later commands still
+        // recognize and protect it.
+        if previous.environment.origin == EnvironmentOrigin::Launched {
+            environment.origin = EnvironmentOrigin::Launched;
+        }
+        if environment.name.is_none() {
+            environment.name = previous.environment.name.clone();
+        }
     }
-    registry::upsert_environment(&mut tx, environment, Some(owner)).await?;
-    registry::set_driver_metadata(&mut tx, &id, planned_driver_metadata).await?;
+    // Check name uniqueness outside `if let Some(previous)` so a new
+    // Environment whose name collides with a different existing id fails
+    // cleanly rather than surfacing a raw SQLite UNIQUE constraint error.
+    if let Some(name) = environment.name.as_deref()
+        && let Some(clash) = registry::get_environment_by_name(&mut tx, name).await?
+        && clash.environment.id() != id
+    {
+        bail!(
+            "an Environment named '{name}' already exists (id {}); remove it with \
+             `debmagic env rm {name}` or choose another name",
+            clash.environment.id()
+        );
+    }
+    registry::upsert_environment(&mut tx, &environment, Some(owner)).await?;
+    // A failed attempt to reuse the same resource (e.g. changing a Docker
+    // mount) must leave its actual setup available for the next attachment.
+    let same_resource = previous.as_ref().is_some_and(|row| {
+        let mut metadata = row.driver_metadata.clone();
+        metadata.remove(crate::driver::SETUP_STATE_KEY);
+        &metadata == planned_driver_metadata
+    });
+    if !same_resource {
+        registry::set_driver_metadata(&mut tx, &id, planned_driver_metadata).await?;
+    }
     tx.commit().await?;
     Ok(previous)
 }
@@ -594,7 +1167,8 @@ async fn finish_environment(
     destroy_claimed(registry, &metadata, Some(driver), driver_config, false).await
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum EnvironmentStatus {
     Live,
     Stale,
@@ -611,15 +1185,16 @@ impl EnvironmentStatus {
     }
 }
 
-/// Live, Stale, or Unreachable, plus the live Attachment count. Assessing
-/// reaps dead Attachments.
+/// Live, Stale, or Unreachable, plus the live Attachment count and live Driver
+/// runtime state (running flag and reachable address when available).
 pub struct AssessedEnvironment {
     pub status: EnvironmentStatus,
     pub attachments: usize,
+    pub state: ResourceState,
 }
 
 /// Derive whether a registered Environment is Live, Stale, or Unreachable,
-/// and how many live Attachments it has.
+/// how many live Attachments it has, and (when Live) its runtime state.
 pub async fn assess_environment(
     registry: &Registry,
     registered: &RegisteredEnvironment,
@@ -633,20 +1208,103 @@ pub async fn assess_environment(
         && attachments == 0;
     let root_gone = !registered.environment.root_dir.exists();
 
-    let status = match create_driver_from_metadata(driver_config, &registered.metadata()) {
-        Err(_) if leftover || root_gone => EnvironmentStatus::Stale,
-        Err(_) => EnvironmentStatus::Unreachable,
-        Ok(driver) => match driver.probe_resource() {
-            ResourceStatus::Unreachable => EnvironmentStatus::Unreachable,
-            ResourceStatus::Absent => EnvironmentStatus::Stale,
-            ResourceStatus::Present if leftover || root_gone => EnvironmentStatus::Stale,
-            ResourceStatus::Present => EnvironmentStatus::Live,
-        },
-    };
+    let driver_config_owned = driver_config.clone();
+    let metadata = registered.metadata();
+    let (status, state) = tokio::task::spawn_blocking(move || {
+        match create_driver_from_metadata(&driver_config_owned, &metadata) {
+            Err(_) if leftover || root_gone => (EnvironmentStatus::Stale, ResourceState::default()),
+            Err(_) => (EnvironmentStatus::Unreachable, ResourceState::default()),
+            Ok(driver) => match driver.probe_resource() {
+                ResourceStatus::Unreachable => {
+                    (EnvironmentStatus::Unreachable, ResourceState::default())
+                }
+                ResourceStatus::Absent => (EnvironmentStatus::Stale, ResourceState::default()),
+                ResourceStatus::Present if leftover || root_gone => {
+                    (EnvironmentStatus::Stale, ResourceState::default())
+                }
+                ResourceStatus::Present => {
+                    let state = driver.resource_state().unwrap_or_default();
+                    (EnvironmentStatus::Live, state)
+                }
+            },
+        }
+    })
+    .await
+    .context("assessing Environment driver state panicked")?;
     Ok(AssessedEnvironment {
         status,
         attachments,
+        state,
     })
+}
+
+/// Assess a Live Environment, verify no active Attachment is open on it,
+/// reattach its Driver, and run `during`. Used for operations that stop or
+/// snapshot the container (`stop`, `publish`).
+pub async fn with_unattached_environment<T>(
+    registry: &Registry,
+    driver_config: &DriverConfig,
+    registered: &RegisteredEnvironment,
+    action_gerund: &str,
+    during: impl FnOnce(&Driver) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let id = registered.environment.id();
+    let assessed = require_live(registry, driver_config, registered).await?;
+    if assessed.attachments > 0 {
+        bail!(
+            "Environment {id} has {} live Attachment(s); exit them before {action_gerund}",
+            assessed.attachments
+        );
+    }
+    with_reattached_driver(driver_config, registered.metadata(), during).await
+}
+
+/// Choose the slot for a build or test run so it never clobbers a manually
+/// launched or `always`-persistent Environment:
+/// - `Persistence::No`: always gets a fresh unique slot so it never touches
+///   any existing Environment (and concurrent ephemeral runs do not collide).
+/// - `Persistence::OnFailure`: if the default slot already holds a Live
+///   manually-launched or `always`-persistent Environment, run in a fresh
+///   isolated slot instead of overwriting or deleting it on success.
+/// - `Persistence::Always`: reuses the default slot (including an unnamed
+///   `debmagic env launch` of the same package/purpose/distro/driver).
+pub async fn resolve_managed_slot(
+    registry: &Registry,
+    driver_config: &DriverConfig,
+    mut environment: Environment,
+    environments_dir: &std::path::Path,
+) -> anyhow::Result<Environment> {
+    match environment.persistence {
+        Persistence::No => {
+            return Ok(environment.with_slot(Environment::fresh_slot(), environments_dir));
+        }
+        Persistence::Always => return Ok(environment),
+        Persistence::OnFailure => {}
+    }
+    let default_id = environment.id();
+    if let Some(existing) = registry.get(&default_id).await? {
+        let protected = existing.environment.origin == EnvironmentOrigin::Launched
+            || existing.environment.persistence == Persistence::Always;
+        if protected {
+            let status = assess_environment(registry, &existing, driver_config)
+                .await
+                .map(|a| a.status)
+                .unwrap_or(EnvironmentStatus::Live);
+            if status != EnvironmentStatus::Stale {
+                let label = existing
+                    .environment
+                    .name
+                    .as_deref()
+                    .unwrap_or(default_id.as_str());
+                eprintln!(
+                    "debmagic: note: persistent environment '{label}' exists; \
+                     running in an isolated environment (pass --persistent to reuse it)"
+                );
+                environment = environment.with_slot(Environment::fresh_slot(), environments_dir);
+            }
+        }
+    }
+    Ok(environment)
 }
 
 /// Open a login shell on a chosen Live Environment, holding its Attachment.
@@ -655,21 +1313,30 @@ pub async fn shell_environment(
     driver_config: &DriverConfig,
     registered: &RegisteredEnvironment,
     user: Option<&str>,
+    cwd: Option<&str>,
 ) -> anyhow::Result<i32> {
+    let host_default = shell_cwd(&registered.environment);
+    let workdir = match cwd {
+        Some(path) => crate::driver::Workdir::Container(path),
+        None => crate::driver::Workdir::Host(&host_default),
+    };
     with_attached_environment(registry, driver_config, registered, |driver| {
         driver
-            .interactive_shell(&shell_cwd(&registered.environment), user)
+            .interactive_shell(workdir, user)
             .map_err(|error| anyhow::anyhow!("interactive shell failed: {error}"))
     })
     .await
 }
 
 /// Execute a command directly on a chosen Live Environment, holding its Attachment.
+#[allow(clippy::too_many_arguments)]
 pub async fn exec_environment(
     registry: &Registry,
     driver_config: &DriverConfig,
     registered: &RegisteredEnvironment,
     user: Option<&str>,
+    cwd: Option<&str>,
+    env_add: &[(&str, &str)],
     command: &[&str],
 ) -> anyhow::Result<i32> {
     with_attached_environment(registry, driver_config, registered, |driver| {
@@ -679,6 +1346,8 @@ pub async fn exec_environment(
                 &shell_cwd(&registered.environment),
                 crate::driver::CommandOptions {
                     user,
+                    env_add,
+                    container_cwd: cwd,
                     terminal: true,
                     ..Default::default()
                 },
@@ -689,28 +1358,18 @@ pub async fn exec_environment(
     .await
 }
 
-/// Assess, hold an Attachment around `during`, then release it.
-async fn with_attached_environment<T>(
+/// Assess a Live Environment, hold an Attachment around `during`, then release it.
+pub async fn with_attached_environment<T>(
     registry: &Registry,
     driver_config: &DriverConfig,
     registered: &RegisteredEnvironment,
     during: impl FnOnce(&Driver) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     let id = registered.environment.id();
-    match assess_environment(registry, registered, driver_config)
-        .await?
-        .status
-    {
-        EnvironmentStatus::Unreachable => bail!("Environment {id} is Unreachable"),
-        EnvironmentStatus::Stale => {
-            bail!("Environment {id} is Stale; run `debmagic env rm {id}`")
-        }
-        EnvironmentStatus::Live => {}
-    }
+    require_live(registry, driver_config, registered).await?;
 
     let attachment = attach(registry, &id, Process::current()).await?;
-    let driver = create_driver_from_metadata(driver_config, &registered.metadata());
-    let result = driver.and_then(|driver| during(&driver));
+    let result = with_reattached_driver(driver_config, registered.metadata(), during).await;
     let detached =
         async { registry::delete_attachment(&mut *registry.connection().await?, attachment).await }
             .await;
@@ -724,19 +1383,39 @@ async fn with_attached_environment<T>(
 /// tree as fallback. Environments staged only by the Environment module
 /// itself use [`Environment::staged_source_dir`].
 fn shell_cwd(environment: &Environment) -> std::path::PathBuf {
-    let binary = environment
-        .work_dir()
-        .join(format!("{}-binary", environment.package_identifier));
-    let source = environment
-        .work_dir()
-        .join(format!("{}-source", environment.package_identifier));
+    let work_dir = environment.work_dir();
+    let binary = work_dir.join(format!("{}-binary", environment.package_identifier));
+    let source = work_dir.join(format!("{}-source", environment.package_identifier));
     if binary.is_dir() {
-        binary
-    } else if source.is_dir() {
-        source
-    } else {
-        environment.staged_source_dir()
+        return binary;
     }
+    if source.is_dir() {
+        return source;
+    }
+    // When `--env` was used to build/test a different package than the env was
+    // launched for, fall back to a unique `*-binary` / `*-source` tree in work_dir.
+    if let Ok(entries) = std::fs::read_dir(&work_dir) {
+        let mut dirs: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        dirs.sort();
+        for suffix in ["-binary", "-source"] {
+            let matching: Vec<&std::path::PathBuf> = dirs
+                .iter()
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(suffix))
+                })
+                .collect();
+            if matching.len() == 1 {
+                return matching[0].clone();
+            }
+        }
+    }
+    environment.staged_source_dir()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -788,7 +1467,9 @@ pub async fn claim_and_destroy(
 
     let force = when == DestroyWhen::Always;
     let metadata = claimed.metadata();
-    let driver = match create_driver_from_metadata(driver_config, &metadata) {
+    let driver = match crate::subprocess::run_blocking(|| {
+        create_driver_from_metadata(driver_config, &metadata)
+    }) {
         Ok(driver) => Some(driver),
         Err(error) if force => {
             eprintln!(
@@ -797,6 +1478,7 @@ pub async fn claim_and_destroy(
             None
         }
         Err(error) => {
+            let _ = release(registry, id).await;
             return Err(error.context(format!(
                 "cannot reattach to the Driver of Environment {id}; \
                  pass --force to destroy it without Driver cooperation"
@@ -820,54 +1502,71 @@ async fn destroy_claimed(
     force: bool,
 ) -> anyhow::Result<()> {
     let id = metadata.environment.id();
-    if let Some(driver) = driver {
-        if let Err(error) = driver.reset_root() {
-            eprintln!("Warning: failed to reset the Host root of {id} before destroy: {error}");
-        }
-        if let Err(error) = driver.destroy_resource() {
-            if !force {
-                return Err(error.context(format!(
-                    "failed to destroy the Driver resource of Environment {id}"
-                )));
+    crate::subprocess::run_blocking(|| {
+        if let Some(driver) = driver {
+            if let Err(error) = driver.reset_root() {
+                eprintln!("Warning: failed to reset the Host root of {id} before destroy: {error}");
             }
-            eprintln!("Warning: failed to destroy the Driver resource of {id}: {error}");
+            if let Err(error) = driver.destroy_resource() {
+                if !force {
+                    return Err(error.context(format!(
+                        "failed to destroy the Driver resource of Environment {id}"
+                    )));
+                }
+                eprintln!("Warning: failed to destroy the Driver resource of {id}: {error}");
+            }
         }
-    }
-    remove_environment_root(
-        &metadata.environment.root_dir,
-        driver_config,
-        Some(metadata),
-    )?;
+        remove_environment_root(
+            &metadata.environment.root_dir,
+            driver_config,
+            Some(metadata),
+        )
+    })?;
     delete_if_owned(registry, &id).await
 }
 
-/// 0 / 1 / 2+ selection for `debmagic env shell` with no explicit id.
+/// 0 / 1 / 2+ selection for `debmagic env` commands with no explicit `--id`.
 ///
-/// Environments of the Source tree's current `package_identifier` win over
-/// those left behind by earlier versions (each version is its own
-/// Environment), so a changelog bump does not make the choice ambiguous.
+/// Filters by `kind` when given, then prefers Environments matching the Source
+/// tree's current `package_identifier` over older versions so a changelog bump
+/// does not make the choice ambiguous.
 pub fn select_unique_environment<'a>(
     environments: &'a [RegisteredEnvironment],
     current_package_identifier: &str,
+    kind: Option<crate::driver::EnvironmentPurpose>,
 ) -> anyhow::Result<&'a RegisteredEnvironment> {
-    let current: Vec<&RegisteredEnvironment> = environments
+    let by_kind: Vec<&RegisteredEnvironment> = environments
         .iter()
+        .filter(|registered| kind.is_none_or(|k| registered.environment.purpose == k))
+        .collect();
+    let current: Vec<&RegisteredEnvironment> = by_kind
+        .iter()
+        .copied()
         .filter(|registered| {
             registered.environment.package_identifier == current_package_identifier
         })
         .collect();
-    let candidates: Vec<&RegisteredEnvironment> = if current.is_empty() {
-        environments.iter().collect()
-    } else {
-        current
-    };
+    let candidates = if current.is_empty() { by_kind } else { current };
     match candidates.as_slice() {
-        [] => bail!("no Environment found for this Source tree"),
+        [] => match kind {
+            Some(k) => bail!("no {} Environment found for this Source tree", k.as_str()),
+            None => bail!("no Environment found for this Source tree"),
+        },
         [only] => Ok(*only),
         many => {
-            let mut message = String::from(
-                "more than one Environment exists for this Source tree; pass an Environment id:\n",
-            );
+            let distinct_kinds = many
+                .iter()
+                .map(|r| r.environment.purpose)
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                > 1;
+            let hint = if distinct_kinds && kind.is_none() {
+                "pass --kind <build|test|none> or --id <id|name>"
+            } else {
+                "pass --id <id|name>"
+            };
+            let mut message =
+                format!("more than one Environment exists for this Source tree; {hint}:\n");
             for registered in many {
                 message.push_str(&format!(
                     "  {}  {}  {}  {}  {}\n",
@@ -903,12 +1602,19 @@ fn matching_binary_changes<'a>(
         .collect()
 }
 
-/// 0 / 1 / 2+ DistroVersions among binary-build Invocations with existing `.changes`.
-fn select_unique_binary_changes(
+/// `--env` selects the release just like `--distro`. An explicit `--changes`
+/// overrides the artifact path, but not the prior build's driver and distro defaults.
+pub fn prior_binary_invocation(
     invocations: &[RecordedInvocation],
-    distro_filter: Option<&str>,
-) -> anyhow::Result<RecordedInvocation> {
+    existing: Option<&RegisteredEnvironment>,
+    requested_distro: Option<&str>,
+    changes_explicit: bool,
+) -> anyhow::Result<Option<RecordedInvocation>> {
+    let distro_filter = existing
+        .map(|row| row.environment.distro.codename.as_str())
+        .or(requested_distro);
     match matching_binary_changes(invocations, distro_filter).as_slice() {
+        [] if changes_explicit => Ok(None),
         [] => {
             if let Some(codename) = distro_filter {
                 bail!(
@@ -919,7 +1625,7 @@ fn select_unique_binary_changes(
                 "no prior binary build found; run `debmagic build binary` first or pass --changes"
             )
         }
-        [only] => Ok((*only).clone()),
+        [only] => Ok(Some((*only).clone())),
         many => {
             let mut message = String::from(
                 "more than one DistroVersion has a binary-build Invocation; pass --distro:\n",
@@ -930,24 +1636,6 @@ fn select_unique_binary_changes(
             bail!("{}", message.trim_end());
         }
     }
-}
-
-/// Prior binary-build Invocation used to default driver and distro.
-///
-/// `--changes` overrides only the artifact path, so history is still consulted.
-/// An explicit `.changes` with no matching Invocation is not an error (the
-/// caller then requires `--driver` and `--distro`). Several DistroVersions
-/// still are.
-pub fn prior_binary_invocation(
-    invocations: &[RecordedInvocation],
-    distro_filter: Option<&str>,
-    changes_explicit: bool,
-) -> anyhow::Result<Option<RecordedInvocation>> {
-    let matching = matching_binary_changes(invocations, distro_filter);
-    if changes_explicit && matching.is_empty() {
-        return Ok(None);
-    }
-    select_unique_binary_changes(invocations, distro_filter).map(Some)
 }
 
 #[cfg(test)]
@@ -1020,7 +1708,12 @@ mod tests {
     {
         let (_dir, registry) = temp_registry().await;
         let environment = sample_environment(Path::new("/src/a"), EnvironmentPurpose::Build);
-        let first = HashMap::from([("project".to_string(), "old".to_string())]);
+        let same = HashMap::from([("project".to_string(), "old".to_string())]);
+        let mut first = same.clone();
+        first.insert(
+            crate::driver::SETUP_STATE_KEY.to_string(),
+            r#"{"source_mount_target":"/checkout"}"#.to_string(),
+        );
         let second = HashMap::from([("project".to_string(), "new".to_string())]);
 
         let me = Process::current();
@@ -1029,6 +1722,7 @@ mod tests {
                 .await?
                 .is_none()
         );
+        begin_environment(&registry, &environment, me, &same).await?;
         let previous = begin_environment(&registry, &environment, me, &second)
             .await?
             .expect("previous row");
@@ -1078,6 +1772,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn begin_environment_rejects_duplicate_name_on_new_environment() -> anyhow::Result<()> {
+        let (_dir, registry) = temp_registry().await;
+        let first = Environment::standalone(
+            DriverType::Docker,
+            Some("shared-name".into()),
+            DistroVersion::new(Distro::Ubuntu, "noble", "24.04"),
+            Persistence::Always,
+            EnvironmentPurpose::None,
+            Path::new("/envs"),
+        );
+        let second = Environment::standalone(
+            DriverType::Lxd,
+            Some("shared-name".into()),
+            DistroVersion::new(Distro::Ubuntu, "noble", "24.04"),
+            Persistence::Always,
+            EnvironmentPurpose::None,
+            Path::new("/envs"),
+        );
+        assert_ne!(first.id(), second.id());
+        begin_environment(&registry, &first, Process::current(), &HashMap::new()).await?;
+        let err = begin_environment(&registry, &second, Process::current(), &HashMap::new())
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("already exists"),
+            "expected actionable duplicate-name error, got: {err}"
+        );
+        assert!(err.contains("debmagic env rm shared-name"), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn claim_for_destroy_refuses_live_attachments() -> anyhow::Result<()> {
         let (_dir, registry) = temp_registry().await;
         let environment = sample_environment(Path::new("/src/a"), EnvironmentPurpose::Build);
@@ -1093,17 +1820,25 @@ mod tests {
     }
 
     #[test]
-    fn unique_shell_selection_is_zero_one_many() {
+    fn unique_shell_selection_is_zero_one_many_and_filters_by_kind() {
         let build = sample_environment(Path::new("/src/a"), EnvironmentPurpose::Build);
         let test = sample_environment(Path::new("/src/a"), EnvironmentPurpose::Test);
         let one = vec![registered(build.clone())];
-        assert!(select_unique_environment(&one, "pkg-1.0").is_ok());
-        assert!(select_unique_environment(&[], "pkg-1.0").is_err());
+        assert!(select_unique_environment(&one, "pkg-1.0", None).is_ok());
+        assert!(select_unique_environment(&[], "pkg-1.0", None).is_err());
         let two = vec![registered(build), registered(test)];
-        let error = select_unique_environment(&two, "pkg-1.0")
+        let error = select_unique_environment(&two, "pkg-1.0", None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("more than one Environment"));
+        assert!(error.contains("--kind"), "{error}");
+
+        let picked_test =
+            select_unique_environment(&two, "pkg-1.0", Some(EnvironmentPurpose::Test)).unwrap();
+        assert_eq!(picked_test.environment.purpose, EnvironmentPurpose::Test);
+        let missing_none =
+            select_unique_environment(&two, "pkg-1.0", Some(EnvironmentPurpose::None)).unwrap_err();
+        assert!(missing_none.to_string().contains("no none Environment"));
     }
 
     #[test]
@@ -1121,11 +1856,11 @@ mod tests {
             ))
         };
         let both = vec![version("pkg-1.0"), version("pkg-1.1")];
-        let picked = select_unique_environment(&both, "pkg-1.1").unwrap();
+        let picked = select_unique_environment(&both, "pkg-1.1", None).unwrap();
         assert_eq!(picked.environment.package_identifier, "pkg-1.1");
 
         // No Environment of the current version: fall back to all of them.
-        let error = select_unique_environment(&both, "pkg-2.0")
+        let error = select_unique_environment(&both, "pkg-2.0", None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("more than one Environment"));
@@ -1150,17 +1885,25 @@ mod tests {
         let trixie = recorded_binary("trixie", "/out/trixie.changes");
         let older_trixie = recorded_binary("trixie", "/out/old.changes");
         let sid = recorded_binary("sid", "/out/sid.changes");
-        let found = [trixie, older_trixie, sid];
+        let found = [sid, trixie, older_trixie];
 
-        let error = select_unique_binary_changes(&found, None)
+        let error = prior_binary_invocation(&found, None, None, false)
             .unwrap_err()
             .to_string();
         assert!(error.contains("more than one DistroVersion"));
-        let picked = select_unique_binary_changes(&found, Some("trixie")).unwrap();
-        assert_eq!(
-            picked.changes_path.as_deref(),
-            Some(Path::new("/out/trixie.changes"))
-        );
+        let env = registered(sample_environment(
+            Path::new("/other"),
+            EnvironmentPurpose::Build,
+        ));
+        for (existing, suite) in [(Some(&env), None), (None, Some("trixie"))] {
+            let picked = prior_binary_invocation(&found, existing, suite, false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                picked.changes_path.as_deref(),
+                Some(Path::new("/out/trixie.changes"))
+            );
+        }
     }
 
     #[test]
@@ -1168,21 +1911,123 @@ mod tests {
         let trixie = recorded_binary("trixie", "/out/trixie.changes");
         let sid = recorded_binary("sid", "/out/sid.changes");
 
-        let prior = prior_binary_invocation(std::slice::from_ref(&trixie), None, true)
+        let prior = prior_binary_invocation(std::slice::from_ref(&trixie), None, None, true)
             .unwrap()
             .unwrap();
         assert_eq!(prior.driver, Some(DriverType::Docker));
         assert_eq!(prior.distro.codename, "trixie");
 
-        assert!(prior_binary_invocation(&[], None, true).unwrap().is_none());
+        assert!(
+            prior_binary_invocation(&[], None, None, true)
+                .unwrap()
+                .is_none()
+        );
 
-        let error = prior_binary_invocation(&[trixie, sid], None, true)
+        let error = prior_binary_invocation(&[trixie, sid], None, None, true)
             .unwrap_err()
             .to_string();
         assert!(error.contains("more than one DistroVersion"));
 
-        let missing = prior_binary_invocation(&[], None, false).unwrap_err();
+        let missing = prior_binary_invocation(&[], None, None, false).unwrap_err();
         assert!(missing.to_string().contains("no prior binary build"));
+    }
+
+    #[test]
+    fn validate_existing_env_overrides_accepts_matching_and_rejects_conflicting() {
+        let env = Environment::standalone(
+            DriverType::Lxd,
+            Some("my-box".into()),
+            DistroVersion::new(Distro::Ubuntu, "noble", "24.04"),
+            Persistence::Always,
+            EnvironmentPurpose::Build,
+            Path::new("/envs"),
+        );
+        let state = crate::driver::EnvironmentSetupState {
+            source_mount_target: None,
+            base_image: Some("ubuntu:24.04".into()),
+            project: Some("work".into()),
+            nesting: Some(true),
+            lxd_profiles: vec!["default".into(), "dev".into()],
+            apt_mirror: Some("http://mirror.local/ubuntu".into()),
+            apt_sources: true,
+            apt_proposed: false,
+            apt_experimental: false,
+            apt_pins: vec![("jq".into(), Some("proposed".into()), None)],
+            apt_archives: vec!["ppa:me/stuff".into()],
+        };
+        let mut meta = HashMap::new();
+        meta.insert("project".into(), "work".into());
+        meta.insert(
+            crate::driver::SETUP_STATE_KEY.into(),
+            state.to_json().unwrap(),
+        );
+        let row = RegisteredEnvironment {
+            environment: env,
+            driver_metadata: meta,
+            owner: None,
+            destroying: false,
+        };
+
+        // Matching overrides and plain `--with` (without pins) succeed.
+        let mut matching_driver = DriverOverrides::default();
+        matching_driver.lxd.base_image = Some("ubuntu:24.04".into());
+        matching_driver.lxd.project = Some("work".into());
+        matching_driver.lxd.nesting = Some(true);
+        matching_driver.lxd.profiles = vec!["default".into(), "dev".into()];
+        let matching_apt = crate::apt::AptOverrides {
+            mirror: Some("http://mirror.local/ubuntu".into()),
+            sources: Some(true),
+            proposed: Some(false),
+            install: vec!["curl".into()],
+            packages: vec![(
+                "jq".into(),
+                debmagic_common::apt::PackageSettings {
+                    from: Some("proposed".into()),
+                    version: None,
+                },
+            )],
+            archives: vec![("ppa:me/stuff".into(), "ppa:me/stuff".into())],
+            ..Default::default()
+        };
+        validate_existing_env_overrides(
+            "my-box",
+            &row,
+            Some(DriverType::Lxd),
+            Some("noble"),
+            &matching_driver,
+            &matching_apt,
+        )
+        .unwrap();
+
+        // Contradictory setup flags error and name the conflicts.
+        let mut conflicting_driver = DriverOverrides::default();
+        conflicting_driver.lxd.base_image = Some("ubuntu:26.04".into());
+        conflicting_driver.lxd.nesting = Some(false);
+        conflicting_driver.lxd.project = Some("other".into());
+        let conflicting_apt = crate::apt::AptOverrides {
+            mirror: Some("http://other.example/ubuntu".into()),
+            sources: Some(false),
+            proposed: Some(true),
+            archives: vec![("mine".into(), "ppa:other/ppa".into())],
+            ..Default::default()
+        };
+        let err = validate_existing_env_overrides(
+            "my-box",
+            &row,
+            None,
+            None,
+            &conflicting_driver,
+            &conflicting_apt,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("--base-image"), "{err}");
+        assert!(err.contains("--driver-lxd-project"), "{err}");
+        assert!(err.contains("--nesting=false"), "{err}");
+        assert!(err.contains("--apt-mirror"), "{err}");
+        assert!(err.contains("--deb-src=false"), "{err}");
+        assert!(err.contains("--proposed=true"), "{err}");
+        assert!(err.contains("--archive 'mine'"), "{err}");
     }
 }
 
@@ -1441,6 +2286,7 @@ mod teardown_tests {
             &fixture.registry,
             &DriverConfig::default(),
             &registered,
+            None,
             None,
         )
         .await
@@ -1796,7 +2642,235 @@ mod claimed_environment_tests {
     fn inspection_hint_names_the_environment() {
         assert_eq!(
             inspection_hint("bld-abc"),
-            "Get a shell with `debmagic env shell bld-abc`"
+            "Get a shell with `debmagic env shell --id bld-abc`"
         );
+    }
+
+    #[tokio::test]
+    async fn resolve_managed_slot_isolates_non_persistent_and_protects_launched()
+    -> anyhow::Result<()> {
+        let fixture = Fixture::new().await;
+        let envs_dir = fixture.dir.join("environments");
+        let default_build = fixture.environment(Persistence::OnFailure);
+        let default_id = default_build.id();
+
+        // Persistence::No always receives an isolated slot.
+        let no_persist = fixture.environment(Persistence::No);
+        let resolved = resolve_managed_slot(
+            &fixture.registry,
+            &fixture.driver_config,
+            no_persist,
+            &envs_dir,
+        )
+        .await?;
+        assert_ne!(resolved.id(), default_id);
+        assert!(!resolved.slot.is_empty());
+
+        // Without a launched/always env in the default slot, OnFailure uses the default slot.
+        let resolved = resolve_managed_slot(
+            &fixture.registry,
+            &fixture.driver_config,
+            default_build.clone(),
+            &envs_dir,
+        )
+        .await?;
+        assert_eq!(resolved.id(), default_id);
+
+        // Once a user-launched env occupies the default slot, OnFailure runs in an isolated slot
+        // while Always reuses the launched slot.
+        let launched = fixture
+            .environment(Persistence::Always)
+            .with_origin(EnvironmentOrigin::Launched);
+        launched.create_dirs()?;
+        registry::tests::upsert(&fixture.registry, &launched, None).await;
+        assert_eq!(launched.id(), default_id);
+
+        let isolated = resolve_managed_slot(
+            &fixture.registry,
+            &fixture.driver_config,
+            default_build.clone(),
+            &envs_dir,
+        )
+        .await?;
+        assert_ne!(isolated.id(), default_id);
+
+        let reused = resolve_managed_slot(
+            &fixture.registry,
+            &fixture.driver_config,
+            fixture.environment(Persistence::Always),
+            &envs_dir,
+        )
+        .await?;
+        assert_eq!(reused.id(), default_id);
+
+        // Reusing preserves Launched origin on the registry row.
+        begin_environment(
+            &fixture.registry,
+            &reused,
+            Process::current(),
+            &HashMap::new(),
+        )
+        .await?;
+        let row = fixture.registry.get(&default_id).await?.unwrap();
+        assert_eq!(row.environment.origin, EnvironmentOrigin::Launched);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn registry_resolves_by_id_name_or_unique_prefix_and_round_trips_standalone()
+    -> anyhow::Result<()> {
+        let fixture = Fixture::new().await;
+        let envs_dir = fixture.dir.join("environments");
+        let standalone = Environment::standalone(
+            DriverType::Bare,
+            Some("my-sandbox".to_string()),
+            DistroVersion::new(Distro::Ubuntu, "noble", "24.04"),
+            Persistence::Always,
+            EnvironmentPurpose::None,
+            &envs_dir,
+        );
+        standalone.create_dirs()?;
+        registry::tests::upsert(&fixture.registry, &standalone, None).await;
+
+        let full_id = standalone.id();
+        let by_name = fixture
+            .registry
+            .resolve_reference("my-sandbox")
+            .await?
+            .expect("found by name");
+        let by_id = fixture
+            .registry
+            .resolve_reference(&full_id)
+            .await?
+            .expect("found by id");
+        let by_prefix = fixture
+            .registry
+            .resolve_reference(&full_id[..6])
+            .await?
+            .expect("found by unique prefix");
+        let by_upper_prefix = fixture
+            .registry
+            .resolve_reference(&full_id[..6].to_ascii_uppercase())
+            .await?
+            .expect("found by case-insensitive prefix");
+        assert_eq!(by_name.environment.id(), full_id);
+        assert_eq!(by_id.environment.id(), full_id);
+        assert_eq!(by_prefix.environment.id(), full_id);
+        assert_eq!(by_upper_prefix.environment.id(), full_id);
+        assert_eq!(by_name.environment.name.as_deref(), Some("my-sandbox"));
+        assert!(by_name.environment.is_standalone());
+        assert_eq!(by_name.environment.purpose, EnvironmentPurpose::None);
+        assert_eq!(by_name.environment.origin, EnvironmentOrigin::Launched);
+
+        // Non-hex unknown ref returns None cleanly.
+        assert!(
+            fixture
+                .registry
+                .resolve_reference("nonexistent")
+                .await?
+                .is_none()
+        );
+
+        // Ambiguous prefix lists candidates. Insert many envs until two share a first hex char.
+        let mut second = None;
+        for i in 0..64 {
+            let candidate = Environment::standalone(
+                DriverType::Bare,
+                Some(format!("box-{i}")),
+                DistroVersion::new(Distro::Ubuntu, "noble", "24.04"),
+                Persistence::Always,
+                EnvironmentPurpose::None,
+                &envs_dir,
+            );
+            if candidate.id().starts_with(&full_id[..1]) && candidate.id() != full_id {
+                registry::tests::upsert(&fixture.registry, &candidate, None).await;
+                second = Some(candidate);
+                break;
+            }
+        }
+        let second = second.expect("found second env sharing first hex digit");
+        let err = fixture
+            .registry
+            .resolve_reference(&full_id[..1])
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ambiguous"), "{err}");
+        assert!(err.contains(&full_id), "{err}");
+        assert!(err.contains(&second.id()), "{err}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn claim_existing_command_preserves_target_environment() -> anyhow::Result<()> {
+        let fixture = Fixture::new().await;
+        let envs_dir = fixture.dir.join("environments");
+        let launched = Environment::standalone(
+            DriverType::Bare,
+            Some("keep-me".to_string()),
+            DistroVersion::new(Distro::Debian, "trixie", "13"),
+            Persistence::Always,
+            EnvironmentPurpose::None,
+            &envs_dir,
+        );
+        let claimed = acquire_environment(
+            &fixture.registry,
+            launched.clone(),
+            &fixture.driver_config,
+            &fixture.apt,
+            &fixture.overrides,
+            HostRootPolicy::Keep,
+            |_, _| Ok(()),
+        )
+        .await?;
+        claimed.complete().await?;
+
+        let registered = fixture.registry.get_by_name("keep-me").await?.unwrap();
+        claim_existing_command(
+            &fixture.registry,
+            &registered,
+            &fixture.driver_config,
+            &fixture.apt,
+            HostRootPolicy::Reset,
+            |_, _| Ok(()),
+            Path::new("/src/other"),
+            "otherpkg",
+            SOURCE_BUILD,
+            "2.0",
+            |_| Ok(completion(Ok(()))),
+        )
+        .await?;
+
+        // Target environment still exists and is unowned after the command finishes.
+        let after = fixture.registry.get_by_name("keep-me").await?.unwrap();
+        assert_eq!(after.owner, None);
+        assert!(after.environment.root_dir.exists());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn claim_existing_blocks_concurrent_owner_and_releases_cleanly() -> anyhow::Result<()> {
+        let fixture = Fixture::new().await;
+        let envs_dir = fixture.dir.join("environments");
+        let launched = Environment::standalone(
+            DriverType::Bare,
+            Some("held".to_string()),
+            DistroVersion::new(Distro::Debian, "trixie", "13"),
+            Persistence::Always,
+            EnvironmentPurpose::None,
+            &envs_dir,
+        );
+        launched.create_dirs()?;
+        registry::tests::upsert(&fixture.registry, &launched, None).await;
+
+        let row = fixture.registry.get_by_name("held").await?.unwrap();
+        claim_existing(&fixture.registry, &fixture.driver_config, &row).await?;
+        assert_eq!(
+            fixture.owner(&launched).await,
+            Some(Some(std::process::id()))
+        );
+        release_claim(&fixture.registry, &launched.id()).await?;
+        assert_eq!(fixture.owner(&launched).await, Some(None));
+        Ok(())
     }
 }

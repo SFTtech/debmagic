@@ -14,6 +14,7 @@ pub struct TestIntentInput {
     pub source_dir: PathBuf,
     pub config_file: Option<PathBuf>,
     pub driver: Option<DriverType>,
+    pub env: Option<String>,
     pub persistent: Option<Persistence>,
     /// `--notify`, overriding the configured notifications.
     pub notify: Option<bool>,
@@ -32,11 +33,13 @@ pub struct TestIntentInput {
 pub struct TestIntent {
     pub source_dir: PathBuf,
     pub driver: Option<DriverType>,
+    pub env: Option<String>,
     pub strict: bool,
     pub changes: Option<PathBuf>,
     pub allow_host_test: bool,
     pub distro: Option<String>,
     pub config: Config,
+    pub apt_overrides: AptOverrides,
     pub driver_overrides: DriverOverrides,
 }
 
@@ -49,9 +52,15 @@ pub fn resolve_test_intent(input: TestIntentInput) -> anyhow::Result<TestIntent>
     let mut config = Config::load(Some(&source_dir), input.config_file.as_deref())?;
 
     if let Some(persistent) = input.persistent {
+        if input.env.is_some() && persistent == Persistence::No {
+            anyhow::bail!(
+                "--env targets an existing Environment and cannot be combined with --persistent=no"
+            );
+        }
         config.driver.persistent = persistent;
     }
     config.override_notify(input.notify);
+    let apt_overrides = input.apt_overrides.clone();
     input.apt_overrides.apply(&mut config.apt);
 
     let changes = if let Some(changes) = input.changes {
@@ -63,11 +72,13 @@ pub fn resolve_test_intent(input: TestIntentInput) -> anyhow::Result<TestIntent>
     Ok(TestIntent {
         source_dir,
         driver: input.driver,
+        env: input.env,
         strict: input.strict,
         changes,
         allow_host_test: input.allow_host_test,
         distro: input.distro,
         config,
+        apt_overrides,
         driver_overrides: input.driver_overrides,
     })
 }
@@ -75,10 +86,7 @@ pub fn resolve_test_intent(input: TestIntentInput) -> anyhow::Result<TestIntent>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{
-        config::DriverOverrides, driver_bare::DriverBareConfigOverrides,
-        driver_docker::DriverDockerConfigOverrides, driver_lxd::DriverLxdConfigOverrides,
-    };
+    use crate::driver::config::DriverOverrides;
 
     fn asset_config() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -92,6 +100,7 @@ mod tests {
             source_dir,
             config_file: Some(asset_config()),
             driver: None,
+            env: None,
             persistent: None,
             notify: None,
             strict: false,
@@ -99,14 +108,7 @@ mod tests {
             allow_host_test: false,
             distro: None,
             apt_overrides: AptOverrides::default(),
-            driver_overrides: DriverOverrides {
-                docker: DriverDockerConfigOverrides { base_image: None },
-                bare: DriverBareConfigOverrides {},
-                lxd: DriverLxdConfigOverrides {
-                    base_image: None,
-                    project: None,
-                },
-            },
+            driver_overrides: DriverOverrides::default(),
         }
     }
 

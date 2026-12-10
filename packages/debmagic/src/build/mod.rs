@@ -9,7 +9,8 @@ use crate::build::source::{source_manifest_path, stage_dir, stage_source_tree};
 use crate::build_intent::{BuildIntent, BuildIntentInput, BuildKind, resolve_build_intent};
 use crate::driver::{Driver, DriverType, Environment, EnvironmentDriver, EnvironmentPurpose};
 use crate::environment::{
-    ClaimedEnvironment, CommandCompletion, HostRootPolicy, InvocationKind, Registry, claim_command,
+    ClaimedEnvironment, CommandCompletion, HostRootPolicy, InvocationKind, RegisteredEnvironment,
+    Registry, claim_command, claim_existing_command, resolve_managed_slot,
 };
 use crate::package::PackageTarget;
 use crate::upstream::orig::link_or_copy;
@@ -25,43 +26,66 @@ pub use source::SourceSyncMode;
 
 struct PlannedBuild {
     environment: Environment,
+    existing: Option<RegisteredEnvironment>,
     root_policy: HostRootPolicy,
     incremental: bool,
 }
 
-fn plan_build(intent: &BuildIntent, target: &PackageTarget) -> PlannedBuild {
+async fn plan_build(
+    registry: &Registry,
+    intent: &BuildIntent,
+    target: &PackageTarget,
+) -> anyhow::Result<PlannedBuild> {
     let package = &target.package;
-    let environment = Environment::new(
-        intent.driver,
-        package.name(),
-        &format!("{}-{}", package.name(), package.version()),
-        &intent.source_dir,
-        target.distro.clone(),
-        intent.config.driver.persistent,
-        EnvironmentPurpose::Build,
-        &intent.config.environments_dir,
-    );
+    let (environment, existing) = if let Some(env_ref) = intent.env.as_deref() {
+        let registered = registry
+            .resolve_reference(env_ref)
+            .await?
+            .with_context(|| format!("no Environment matching '{env_ref}'"))?;
+        (registered.environment.clone(), Some(registered))
+    } else {
+        let default_env = Environment::new(
+            intent.driver,
+            package.name(),
+            &format!("{}-{}", package.name(), package.version()),
+            &intent.source_dir,
+            target.distro.clone(),
+            intent.config.driver.persistent,
+            EnvironmentPurpose::Build,
+            &intent.config.environments_dir,
+        );
+        let environment = resolve_managed_slot(
+            registry,
+            &intent.config.driver,
+            default_env,
+            &intent.config.environments_dir,
+        )
+        .await?;
+        (environment, None)
+    };
 
     // An incremental sync needs a manifest from a previous build of the same
-    // kind; without one the tree is reset so no stale files leak into the
-    // build. A source build shares the Environment with the binary tree, so
-    // only its own stage dir is restaged.
+    // kind and the matching package tree; without both the tree is reset so no
+    // stale files leak into the build. A source build shares the Environment
+    // with the binary tree, so only its own stage dir is restaged.
+    let target_stage_dir = stage_dir(&environment, package, intent.kind);
     let manifest = source_manifest_path(&environment, intent.kind);
-    let incremental = intent.config.incremental && manifest.is_file();
+    let incremental = intent.config.incremental && manifest.is_file() && target_stage_dir.is_dir();
     let root_policy = if incremental {
         HostRootPolicy::Keep
     } else if intent.kind.is_source() {
         HostRootPolicy::ResetStage {
-            stage_dir: stage_dir(&environment, intent.kind),
+            stage_dir: target_stage_dir,
         }
     } else {
         HostRootPolicy::Reset
     };
-    PlannedBuild {
+    Ok(PlannedBuild {
         environment,
+        existing,
         root_policy,
         incremental,
-    }
+    })
 }
 
 /// Whether an incremental sync must first unapply quilt patches in the
@@ -84,7 +108,7 @@ fn unapply_quilt_patches(
     kind: BuildKind,
     package: &SourcePackage,
 ) -> anyhow::Result<()> {
-    let staged_source_dir = stage_dir(environment, kind);
+    let staged_source_dir = stage_dir(environment, package, kind);
     if !needs_quilt_unapply(package.source_format(), &staged_source_dir) {
         return Ok(());
     }
@@ -136,94 +160,114 @@ async fn run_build(
         package.name(),
         package.version()
     ));
-    let planned = plan_build(request.intent, request.target);
+    let planned = plan_build(&registry, request.intent, request.target).await?;
     let build_kind = request.intent.kind;
     let version = package.version().to_string();
 
-    claim_command(
-        &registry,
-        planned.environment,
-        &request.intent.config.driver,
-        request.apt,
-        &request.intent.driver_overrides,
-        planned.root_policy,
-        |environment, driver| {
-            crate::output_dir::create(&request.intent.output_dir)
-                .context("failed to create output directory")?;
-            if planned.incremental
-                && let Some(driver) = driver
-            {
-                unapply_quilt_patches(driver, environment, build_kind, package)?;
-            }
-            crate::output::step("Staging source tree");
-            stage_source_tree(
-                environment,
-                build_kind,
-                package,
-                request.intent.config.source_sync_mode,
-                request.intent.config.incremental,
+    let stage = |environment: &Environment, driver: Option<&Driver>| {
+        crate::output_dir::create(&request.intent.output_dir)
+            .context("failed to create output directory")?;
+        if planned.incremental
+            && let Some(driver) = driver
+        {
+            unapply_quilt_patches(driver, environment, build_kind, package)?;
+        }
+        crate::output::step("Staging source tree");
+        stage_source_tree(
+            environment,
+            build_kind,
+            package,
+            request.intent.config.source_sync_mode,
+            request.intent.config.incremental,
+            &request.intent.output_dir,
+        )
+    };
+    let run_fn = |claimed: &ClaimedEnvironment<'_>| {
+        let built = build_commands(claimed);
+        let shell_worthy = built.is_err();
+        let result = built.and_then(|()| {
+            let environment = claimed.environment();
+            crate::output::stage(&format!(
+                "Exporting artifacts to {}",
+                request.intent.output_dir.display()
+            ));
+            let changes_file = artifacts::export_build_artifacts(
+                &environment.work_dir(),
                 &request.intent.output_dir,
-            )
-        },
-        InvocationKind::Build(build_kind),
-        &version,
-        |claimed| {
-            let built = build_commands(claimed);
-            let shell_worthy = built.is_err();
-            let result = built.and_then(|()| {
-                let environment = claimed.environment();
-                crate::output::stage(&format!(
-                    "Exporting artifacts to {}",
-                    request.intent.output_dir.display()
-                ));
-                let changes_file = artifacts::export_build_artifacts(
-                    &environment.work_dir(),
-                    &request.intent.output_dir,
-                    build_kind,
-                )?;
-                if sign.source.is_enabled() {
-                    let package = &environment.package_identifier;
-                    crate::output::stage(&format!("Signing {package}"));
-                    // one notification for both: the build is done when
-                    // the key wants a touch
-                    let config = &request.intent.config;
-                    let notice = if config.build_notify() {
-                        Some(crate::output::Notice::new(
-                            "debmagic: build finished, signing",
-                            &format!("touch your key to sign {package}"),
-                        ))
-                    } else {
-                        config
-                            .sign_notify()
-                            .then(|| crate::sign::sign_notice(package))
-                    };
-                    crate::sign::sign_file(&changes_file, sign, sign.source, notice.as_ref())?;
-                }
-                Ok(changes_file)
-            });
-            let success = result.is_ok();
-            let changes_path = match (&result, build_kind) {
-                (Ok(path), BuildKind::Binary) => Some(path.clone()),
-                _ => None,
-            };
-            let (value, failure_lines) = match result {
-                Ok(path) => (Ok(path), Vec::new()),
-                Err(error) => {
-                    let failure_lines = vec![format!("Build failed: {error}")];
-                    (Err(error), failure_lines)
-                }
-            };
-            Ok(CommandCompletion {
-                value,
-                success,
-                shell_worthy,
-                finish_error_fails_command: success,
-                changes_path,
-                failure_lines,
-            })
-        },
-    )
-    .await
+                build_kind,
+            )?;
+            if sign.source.is_enabled() {
+                let package = format!("{}-{}", package.name(), package.version());
+                crate::output::stage(&format!("Signing {package}"));
+                // one notification for both: the build is done when
+                // the key wants a touch
+                let config = &request.intent.config;
+                let notice = if config.build_notify() {
+                    Some(crate::output::Notice::new(
+                        "debmagic: build finished, signing",
+                        &format!("touch your key to sign {package}"),
+                    ))
+                } else {
+                    config
+                        .sign_notify()
+                        .then(|| crate::sign::sign_notice(&package))
+                };
+                crate::sign::sign_file(&changes_file, sign, sign.source, notice.as_ref())?;
+            }
+            Ok(changes_file)
+        });
+        let success = result.is_ok();
+        let changes_path = match (&result, build_kind) {
+            (Ok(path), BuildKind::Binary) => Some(path.clone()),
+            _ => None,
+        };
+        let (value, failure_lines) = match result {
+            Ok(path) => (Ok(path), Vec::new()),
+            Err(error) => {
+                let failure_lines = vec![format!("Build failed: {error}")];
+                (Err(error), failure_lines)
+            }
+        };
+        Ok(CommandCompletion {
+            value,
+            success,
+            shell_worthy,
+            finish_error_fails_command: success,
+            changes_path,
+            failure_lines,
+        })
+    };
+
+    if let Some(existing) = &planned.existing {
+        claim_existing_command(
+            &registry,
+            existing,
+            &request.intent.config.driver,
+            request.apt,
+            planned.root_policy,
+            stage,
+            &request.intent.source_dir,
+            package.name(),
+            InvocationKind::Build(build_kind),
+            &version,
+            run_fn,
+        )
+        .await
+    } else {
+        claim_command(
+            &registry,
+            planned.environment,
+            &request.intent.config.driver,
+            request.apt,
+            &request.intent.driver_overrides,
+            planned.root_policy,
+            stage,
+            InvocationKind::Build(build_kind),
+            &version,
+            run_fn,
+        )
+        .await
+    }
 }
 
 pub async fn build_binary_package(
@@ -239,14 +283,20 @@ pub async fn build_binary_package(
     };
     run_build(&request, |claimed| {
         crate::output::stage("Building binary package(s)");
-        let staged_source_dir = stage_dir(claimed.environment(), BuildKind::Binary);
+        let staged_source_dir =
+            stage_dir(claimed.environment(), &target.package, BuildKind::Binary);
         let profiles = build_profiles(
             std::env::var("DEB_BUILD_PROFILES").ok().as_deref(),
             intent.config.run_test,
         );
         // build-essential is an implicit build dependency
-        let mut packages = vec!["build-essential"];
+        let mut packages: Vec<&str> = vec!["build-essential"];
         packages.extend(gain_root_package(target)?);
+        for extra in &claimed.apt().install {
+            if !packages.contains(&extra.as_str()) {
+                packages.push(extra.as_str());
+            }
+        }
         install_packages(
             claimed,
             target,
@@ -336,7 +386,7 @@ fn install_packages(
     };
     let environment = claimed.environment();
     let archives = &claimed.apt().archives;
-    let staged_source_dir = stage_dir(environment, kind);
+    let staged_source_dir = stage_dir(environment, &target.package, kind);
     apt::install(
         claimed.driver(),
         &staged_source_dir,
@@ -466,7 +516,7 @@ pub async fn build_source_package(
     };
     run_build(&request, |claimed| {
         crate::output::stage("Building source package");
-        let staged_source_dir = stage_dir(claimed.environment(), BuildKind::Source);
+        let staged_source_dir = stage_dir(claimed.environment(), &target.package, BuildKind::Source);
         for tarball in &orig_tarballs {
             // the work dir is the staged source dir's parent, which is where
             // dpkg-source looks for the tarballs
@@ -555,21 +605,49 @@ pub struct BuildCommand {
 /// build the binary or source package, and upload the result when
 /// `--upload` was passed.
 pub async fn build(command: BuildCommand) -> anyhow::Result<()> {
-    let intent = resolve_build_intent(command.intent.clone())?;
-    let distros = crate::distro_info::load()
-        .await
-        .context("loading the Debian and Ubuntu releases failed")?;
-    let target = crate::package::resolve_package_target(
-        &intent.source_dir,
-        command.distro.as_deref(),
-        &distros,
-        crate::package::distro_resolve_mode_for_driver(
-            intent.driver,
-            &intent.config.driver.docker.base_images,
-            &intent.config.driver.lxd.base_images,
-        ),
-    )
-    .context("failed to determine package target")?;
+    let mut intent = resolve_build_intent(command.intent.clone())?;
+    let existing_env = if let Some(env_ref) = intent.env.as_deref() {
+        let registry = Registry::open_default_if_exists()
+            .await?
+            .with_context(|| format!("no Environment matching '{env_ref}'"))?;
+        let registered = crate::environment::resolve_existing_env_for_command(
+            &registry,
+            env_ref,
+            command.intent.driver,
+            command.distro.as_deref(),
+            &command.intent.driver_overrides,
+            &command.intent.apt_overrides,
+        )
+        .await?;
+        intent.driver = registered.environment.driver;
+        Some(registered)
+    } else {
+        None
+    };
+
+    let target = if let Some(registered) = existing_env {
+        let package = crate::package::load_package(&intent.source_dir)
+            .context("failed to read package metadata")?;
+        PackageTarget {
+            package,
+            distro: registered.environment.distro,
+        }
+    } else {
+        let distros = crate::distro_info::load()
+            .await
+            .context("loading the Debian and Ubuntu releases failed")?;
+        crate::package::resolve_package_target(
+            &intent.source_dir,
+            command.distro.as_deref(),
+            &distros,
+            crate::package::distro_resolve_mode_for_driver(
+                intent.driver,
+                &intent.config.driver.docker.base_images,
+                &intent.config.driver.lxd.base_images,
+            ),
+        )
+        .context("failed to determine package target")?
+    };
     let apt = intent
         .config
         .apt

@@ -14,7 +14,9 @@ use crate::upload::orig::IncludeOrig;
 use crate::upstream::fetch::FetchFrom;
 use clap::builder::BoolishValueParser;
 use clap::{Args, Parser, Subcommand};
-use debmagic_common::apt::{PackageSettings, Selection, parse_package};
+use debmagic_common::apt::{
+    PackageInstallSpec, PackageSettings, Selection, parse_install_package, parse_package,
+};
 
 /// When to use colored output. Mirrors common CLI conventions; `auto` is the
 /// default and respects the `NO_COLOR` environment variable.
@@ -44,6 +46,15 @@ pub struct Cli {
     )]
     pub color: ColorChoice,
 
+    #[arg(
+        short,
+        long,
+        global = true,
+        action = clap::ArgAction::SetTrue,
+        help = "Stream verbose driver and provisioning command output"
+    )]
+    pub verbose: bool,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -55,11 +66,11 @@ pub enum Commands {
     #[command(
         name = "environment",
         alias = "env",
-        about = "List, clean, or open a shell in a Driver Environment"
+        about = "Launch and manage environments, open a shell, or execute commands"
     )]
     Environment(EnvSubcommandArgs),
     #[command(about = "Run the package's declared Debian autopkgtest tests against a prior build")]
-    Test(TestSubcommandArgs),
+    Test(Box<TestSubcommandArgs>),
     #[command(
         about = "Lint a package: source tree, binary package (.deb/.udeb/.ddeb), or source package (.dsc)"
     )]
@@ -268,17 +279,17 @@ pub struct ConfigSetSubcommandArgs {
     pub common: CommonCli,
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone)]
 pub struct CommonCli {
     #[arg(
         short,
         long,
-        help = "Path to the parent directory of the debian package. If not specified defaults to the current working directory"
+        help = "Source directory containing debian/. Build, test and package environment commands search the current directory and its parents by default"
     )]
     pub source_dir: Option<PathBuf>,
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone, Default)]
 pub struct DockerArgs {
     #[arg(
         id = "docker-base-image",
@@ -288,7 +299,7 @@ pub struct DockerArgs {
     pub base_image: Option<String>,
 }
 
-#[derive(Args, Debug)]
+#[derive(Args, Debug, Clone, Default)]
 pub struct LxdArgs {
     #[arg(
         id = "lxd-base-image",
@@ -302,20 +313,44 @@ pub struct LxdArgs {
         help = "LXD/Incus project to register the container in"
     )]
     pub project: Option<String>,
+
+    #[arg(
+        id = "lxd-profiles",
+        long = "driver-lxd-profile",
+        value_name = "PROFILE",
+        help = "LXD/Incus profile to attach to the container (repeatable)"
+    )]
+    pub profiles: Vec<String>,
 }
 
 /// Flags shared by the commands that run in a driver environment
-/// (`debmagic build`, `debmagic test`).
-#[derive(Args, Debug)]
+/// (`debmagic build`, `debmagic test`, `debmagic env launch`).
+#[derive(Args, Debug, Clone, Default)]
 pub struct EnvironmentArgs {
     #[arg(
         long,
         num_args = 0..=1,
         default_missing_value = "always",
         action = clap::ArgAction::Set,
-        help = "How long the environment outlives this run: 'on-failure' (the default) keeps it when the command fails, 'always' keeps it after every run, 'no' tears it down. A bare --persistent means 'always'. A failed run that keeps the environment prints `debmagic env shell <id>`."
+        help = "How long the environment outlives this run: 'on-failure' (the default) keeps it when the command fails, 'always' keeps it after every run, 'no' tears it down. A bare --persistent means 'always'. A failed run that keeps the environment prints `debmagic env shell --id <id>`."
     )]
     pub persistent: Option<crate::driver::Persistence>,
+
+    #[arg(
+        long = "base-image",
+        help = "Override the base image for the selected container driver (shorthand for --driver-<driver>-base-image)"
+    )]
+    pub base_image: Option<String>,
+
+    #[arg(
+        long,
+        num_args = 0..=1,
+        default_missing_value = "true",
+        action = clap::ArgAction::Set,
+        value_parser = BoolishValueParser::new(),
+        help = "Enable nested container support (security.nesting=true on LXD/Incus). Bare --nesting means yes"
+    )]
+    pub nesting: Option<bool>,
 
     #[command(flatten)]
     pub docker: DockerArgs,
@@ -330,12 +365,22 @@ pub struct EnvironmentArgs {
     pub apt_mirror: Option<String>,
 
     #[arg(
+        long = "deb-src",
+        num_args = 0..=1,
+        default_missing_value = "true",
+        action = clap::ArgAction::Set,
+        value_parser = BoolishValueParser::new(),
+        help = "Enable deb-src apt sources inside the environment. Bare --deb-src means yes. Ignored by the bare driver."
+    )]
+    pub deb_src: Option<bool>,
+
+    #[arg(
         long,
         num_args = 0..=1,
         default_missing_value = "true",
         action = clap::ArgAction::Set,
         value_name = "PACKAGES",
-        help = "Take packages from the suite the release's updates migrate from (e.g. '<release>-proposed'): all newer ones, or only the comma-separated PACKAGES (binary names, 'src:<source>' or globs), like --package <package>/proposed. 'no' disables it. Ignored by the bare driver."
+        help = "Take packages from the suite the release's updates migrate from (e.g. '<release>-proposed'): all newer ones, or only the comma-separated PACKAGES (binary names, 'src:<source>' or globs), like --pin <package>/proposed. 'no' disables it. Ignored by the bare driver."
     )]
     pub proposed: Option<Selection>,
 
@@ -345,23 +390,32 @@ pub struct EnvironmentArgs {
         default_missing_value = "true",
         action = clap::ArgAction::Set,
         value_name = "PACKAGES",
-        help = "Take packages from Debian experimental for an unstable or testing environment: those nothing else provides, or only the comma-separated PACKAGES, like --package <package>/experimental. 'no' disables it. Ignored by the bare driver."
+        help = "Take packages from Debian experimental for an unstable or testing environment: those nothing else provides, or only the comma-separated PACKAGES, like --pin <package>/experimental. 'no' disables it. Ignored by the bare driver."
     )]
     pub experimental: Option<Selection>,
 
     #[arg(
-        long = "package",
+        long = "with",
+        short = 'p',
         value_name = "PACKAGE[=VERSION][/ARCHIVE]",
-        value_parser = parse_package,
-        help = "Install PACKAGE (a binary name, 'src:<source>' for all its binaries, or a glob) in VERSION, even if older, or from ARCHIVE: 'release' (with its updates), 'proposed' or 'experimental'. Naming the tested package makes `debmagic test` test that build. Repeatable. Ignored by the bare driver."
+        value_parser = parse_install_package,
+        help = "Install an extra binary PACKAGE (optional =VERSION and/or /ARCHIVE: 'release', 'proposed', 'experimental', or an extra --archive / ppa:<owner>/<name>). Repeatable. Ignored by the bare driver."
     )]
-    pub packages: Vec<(String, PackageSettings)>,
+    pub with_packages: Vec<PackageInstallSpec>,
+
+    #[arg(
+        long = "pin",
+        value_name = "PATTERN[=VERSION][/ARCHIVE]",
+        value_parser = parse_package,
+        help = "Pin PATTERN (a binary package, 'src:<source>' for all its binaries, or a glob) to VERSION or ARCHIVE without force-installing it. Naming the tested package makes `debmagic test` test that archive build. Repeatable. Ignored by the bare driver."
+    )]
+    pub pins: Vec<(String, PackageSettings)>,
 
     #[arg(
         long = "archive",
         value_name = "[NAME=]SPEC",
         value_parser = crate::apt::parse_archive_arg,
-        help = "Add an archive: a PPA as 'ppa:<owner>/<name>[@<suite>]', the suite defaulting to the target Ubuntu release. NAME (by default SPEC) is the ARCHIVE of --package; without packages picked from it, apt takes all newer ones from it. Repeatable. Ignored by the bare driver."
+        help = "Add an archive: a PPA as 'ppa:<owner>/<name>[@<suite>]', the suite defaulting to the target Ubuntu release. NAME (by default SPEC) is the ARCHIVE of --with/--pin; without packages picked from it, apt takes all newer ones from it. Repeatable. Ignored by the bare driver."
     )]
     pub archives: Vec<(String, String)>,
 
@@ -447,6 +501,13 @@ pub struct CommonBuildArgs {
 
     #[command(flatten)]
     pub environment: EnvironmentArgs,
+
+    #[arg(
+        long = "env",
+        value_name = "ID_OR_NAME",
+        help = "Run the build inside an existing named or identified Environment (see `debmagic env list`)"
+    )]
+    pub env: Option<String>,
 
     #[arg(
         long,
@@ -568,16 +629,219 @@ pub struct SourceTargetArgs {
     pub include_orig: IncludeOrig,
 }
 
+#[derive(Args, Debug, Clone, Default)]
+pub struct EnvTargetArgs {
+    #[arg(
+        long,
+        value_name = "ID|NAME",
+        help = "Target Environment by id, unique id prefix, or name; when omitted, inferred from the current Source tree"
+    )]
+    pub id: Option<String>,
+
+    #[arg(
+        long,
+        value_enum,
+        help = "Environment kind ('none', 'build', 'test'); narrows Source-tree inference when --id is omitted"
+    )]
+    pub kind: Option<crate::driver::EnvironmentPurpose>,
+}
+
 #[derive(Args, Debug)]
 pub struct EnvSubcommandArgs {
     #[command(subcommand)]
     pub command: EnvCommands,
 }
 
+/// Mode for `--mount-source[=ro|rw]`: bare `--mount-source` means `rw`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, clap::ValueEnum)]
+pub enum MountMode {
+    Rw,
+    Ro,
+}
+
+/// Provisioning flags shared by `debmagic env launch` and `debmagic env image build`.
+#[derive(Args, Debug, Clone, Default)]
+pub struct EnvProvisionArgs {
+    #[arg(
+        short,
+        long,
+        help = "Environment driver type (docker, lxd, incus, bare). Defaults to 'driver.default' in debmagic.toml"
+    )]
+    pub driver: Option<DriverType>,
+
+    #[arg(
+        long,
+        help = "Target distribution (e.g. 'trixie', 'noble', 'resolute'). Defaults to debian/changelog in a package tree, or distro.default"
+    )]
+    pub distro: Option<String>,
+
+    #[arg(
+        long = "profile",
+        value_name = "NAME",
+        help = "Activate a named [environment.profile.<NAME>] profile from debmagic.toml (repeatable)"
+    )]
+    pub profiles: Vec<String>,
+
+    #[arg(
+        long = "no-default-profiles",
+        action = clap::ArgAction::SetTrue,
+        help = "Skip profiles that activate automatically from debmagic.toml"
+    )]
+    pub no_default_profiles: bool,
+
+    #[arg(
+        long = "setup-cmd",
+        value_name = "COMMAND",
+        help = "Shell command to run as root via `sh -ec` after apt provisioning (repeatable)"
+    )]
+    pub setup_cmds: Vec<String>,
+
+    #[command(flatten)]
+    pub environment: EnvironmentArgs,
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct EnvLaunchArgs {
+    #[arg(
+        long,
+        help = "Assign a custom unique name to the Environment (instead of the package's default slot)"
+    )]
+    pub name: Option<String>,
+
+    #[arg(
+        long,
+        action = clap::ArgAction::SetTrue,
+        help = "Create a standalone Environment not tied to a Debian source package tree"
+    )]
+    pub standalone: bool,
+
+    #[arg(
+        long,
+        value_enum,
+        help = "Environment purpose/kind: 'none' (clean release container), 'build' (installs package build-deps), 'test' (installs autopkgtest). Defaults to 'build' in a package tree, 'none' with --standalone"
+    )]
+    pub kind: Option<crate::driver::EnvironmentPurpose>,
+
+    #[command(flatten)]
+    pub provision: EnvProvisionArgs,
+
+    #[arg(
+        long = "mount",
+        value_name = "HOST:CONTAINER[:ro|rw]",
+        help = "Bind-mount a host directory into the container (defaults to rw; repeatable)"
+    )]
+    pub mounts: Vec<String>,
+
+    #[arg(
+        long = "mount-source",
+        value_enum,
+        num_args = 0..=1,
+        default_missing_value = "rw",
+        action = clap::ArgAction::Set,
+        help = "Bind-mount the package/project directory (default /workspace, rw) and start shell/exec there unless a build or test tree is staged"
+    )]
+    pub mount_source: Option<MountMode>,
+
+    #[arg(
+        long = "mount-source-target",
+        default_value = "/workspace",
+        help = "Container path used by --mount-source"
+    )]
+    pub mount_source_target: String,
+
+    #[arg(
+        long,
+        action = clap::ArgAction::SetTrue,
+        help = "Recreate the Environment container even if one with the same identity already exists"
+    )]
+    pub force: bool,
+
+    #[arg(
+        long = "startup-ready",
+        value_enum,
+        value_delimiter = ',',
+        action = clap::ArgAction::Append,
+        help = "Readiness conditions to wait for after container start: 'none', 'boot', 'network' (comma-separated or repeatable; defaults to environment.startup_ready, i.e. 'boot')"
+    )]
+    pub startup_ready: Vec<crate::driver::StartupReadiness>,
+
+    #[arg(
+        long,
+        action = clap::ArgAction::SetTrue,
+        help = "Hold exclusive ownership until stdin closes (EOF) or SIGINT/SIGTERM, then release or destroy per --persistent"
+    )]
+    pub wait: bool,
+
+    #[arg(long, help = "Emit the launched Environment details as JSON on stdout")]
+    pub json: bool,
+
+    #[command(flatten)]
+    pub common: CommonCli,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum EnvCommands {
-    #[command(about = "List Environments in the machine-local registry")]
-    List,
+    #[command(about = "Launch a fresh or reusable Environment")]
+    Launch(Box<EnvLaunchArgs>),
+    #[command(
+        about = "List Environments in the machine-local registry",
+        visible_alias = "ls"
+    )]
+    List {
+        #[arg(
+            long,
+            value_enum,
+            help = "Filter listed Environments by kind ('none', 'build', 'test')"
+        )]
+        kind: Option<crate::driver::EnvironmentPurpose>,
+        #[arg(long, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
+    #[command(
+        about = "Inspect one Environment's status, runtime state, address and driver metadata",
+        visible_alias = "inspect"
+    )]
+    Status {
+        #[command(flatten)]
+        target: EnvTargetArgs,
+        #[arg(long, help = "Emit machine-readable JSON")]
+        json: bool,
+        #[command(flatten)]
+        common: CommonCli,
+    },
+    #[command(about = "Start a stopped Environment")]
+    Start {
+        #[command(flatten)]
+        target: EnvTargetArgs,
+        #[arg(
+            long = "startup-ready",
+            value_enum,
+            value_delimiter = ',',
+            action = clap::ArgAction::Append,
+            help = "Readiness conditions to wait for after starting: 'none', 'boot', 'network' (comma-separated or repeatable; defaults to environment.startup_ready, i.e. 'boot')"
+        )]
+        startup_ready: Vec<crate::driver::StartupReadiness>,
+        #[command(flatten)]
+        common: CommonCli,
+    },
+    #[command(about = "Stop a running Environment")]
+    Stop {
+        #[command(flatten)]
+        target: EnvTargetArgs,
+        #[command(flatten)]
+        common: CommonCli,
+    },
+    #[command(
+        about = "Hold exclusive ownership of an Environment until stdin EOF or SIGINT/SIGTERM"
+    )]
+    Keep {
+        #[command(flatten)]
+        target: EnvTargetArgs,
+        #[arg(long, help = "Emit Environment details as JSON once claimed")]
+        json: bool,
+        #[command(flatten)]
+        common: CommonCli,
+    },
     #[command(about = "Destroy all Stale Environments")]
     Clean,
     #[command(
@@ -585,7 +849,10 @@ pub enum EnvCommands {
         visible_alias = "remove"
     )]
     Rm {
-        #[arg(required = true, help = "Environment ids (see `debmagic env list`)")]
+        #[arg(
+            required = true,
+            help = "Environment ids, unique prefixes, or names (see `debmagic env list`)"
+        )]
         ids: Vec<String>,
         #[arg(
             long,
@@ -595,25 +862,26 @@ pub enum EnvCommands {
     },
     #[command(about = "Open the selected user's login shell in an Environment")]
     Shell {
-        #[arg(
-            help = "Environment id; when omitted, unique Environment for the current Source tree"
-        )]
-        id: Option<String>,
+        #[command(flatten)]
+        target: EnvTargetArgs,
         #[arg(
             short,
             long,
             help = "User (name or uid); defaults to root in containers"
         )]
         user: Option<String>,
+        #[arg(
+            long,
+            help = "Working directory inside the container (e.g. /workspace)"
+        )]
+        cwd: Option<String>,
         #[command(flatten)]
         common: CommonCli,
     },
     #[command(about = "Run a command directly in an Environment, without a shell")]
     Exec {
-        #[arg(
-            help = "Environment id; when omitted, unique Environment for the current Source tree"
-        )]
-        id: Option<String>,
+        #[command(flatten)]
+        target: EnvTargetArgs,
         #[arg(
             short,
             long,
@@ -621,14 +889,236 @@ pub enum EnvCommands {
         )]
         user: Option<String>,
         #[arg(
-            last = true,
+            long,
+            help = "Working directory inside the container (e.g. /workspace)"
+        )]
+        cwd: Option<String>,
+        #[arg(
+            short = 'e',
+            long = "env",
+            value_name = "KEY[=VALUE]",
+            help = "Set an environment variable inside the command (omit =VALUE to forward from the host environment; repeatable)"
+        )]
+        env: Vec<String>,
+        #[arg(
+            long = "env-file",
+            value_name = "PATH",
+            help = "Read KEY=VALUE environment variables from a file (repeatable)"
+        )]
+        env_files: Vec<PathBuf>,
+        #[command(flatten)]
+        common: CommonCli,
+        #[arg(
             required = true,
-            help = "Command and arguments to execute directly"
+            trailing_var_arg = true,
+            allow_hyphen_values = true,
+            help = "Command and arguments to execute directly (`--` is optional)"
         )]
         command: Vec<String>,
+    },
+    #[command(about = "Transfer files between the host and an Environment")]
+    File(EnvFileSubcommandArgs),
+    #[command(about = "Manage host bind mounts attached to an Environment")]
+    Mount(EnvMountSubcommandArgs),
+    #[command(about = "Snapshot an existing Environment into a reusable Driver image")]
+    Publish {
+        #[command(flatten)]
+        target: EnvTargetArgs,
+        #[arg(help = "Target Driver image alias/tag name")]
+        image_name: String,
+        #[arg(
+            long,
+            action = clap::ArgAction::SetTrue,
+            help = "Overwrite an existing image with the same name"
+        )]
+        force: bool,
         #[command(flatten)]
         common: CommonCli,
     },
+    #[command(about = "Build, list and remove reusable Driver images")]
+    Image(EnvImageSubcommandArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct EnvFileSubcommandArgs {
+    #[command(subcommand)]
+    pub command: EnvFileCommands,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum EnvFileCommands {
+    #[command(about = "Copy a file or directory from the host into an Environment")]
+    Push {
+        #[command(flatten)]
+        target: EnvTargetArgs,
+        #[arg(help = "Local host source path")]
+        local: PathBuf,
+        #[arg(help = "Absolute destination path inside the Environment")]
+        remote: String,
+        #[arg(
+            short,
+            long,
+            action = clap::ArgAction::SetTrue,
+            help = "Copy directories recursively"
+        )]
+        recursive: bool,
+        #[arg(
+            short,
+            long,
+            help = "Owner user inside the Environment (defaults to root)"
+        )]
+        user: Option<String>,
+        #[command(flatten)]
+        common: CommonCli,
+    },
+    #[command(about = "Copy a file or directory from an Environment to the host")]
+    Pull {
+        #[command(flatten)]
+        target: EnvTargetArgs,
+        #[arg(help = "Absolute source path inside the Environment")]
+        remote: String,
+        #[arg(help = "Local host destination path")]
+        local: PathBuf,
+        #[arg(
+            short,
+            long,
+            action = clap::ArgAction::SetTrue,
+            help = "Copy directories recursively"
+        )]
+        recursive: bool,
+        #[command(flatten)]
+        common: CommonCli,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct EnvMountSubcommandArgs {
+    #[command(subcommand)]
+    pub command: EnvMountCommands,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum EnvMountCommands {
+    #[command(about = "Attach a host directory as a bind mount (defaults to rw)")]
+    Add {
+        #[command(flatten)]
+        target: EnvTargetArgs,
+        #[arg(help = "Mount device name")]
+        name: String,
+        #[arg(help = "Host directory path")]
+        host_path: PathBuf,
+        #[arg(help = "Absolute target path inside the Environment")]
+        container_path: String,
+        #[arg(
+            long,
+            action = clap::ArgAction::SetTrue,
+            help = "Mount read-only (default is read-write)"
+        )]
+        ro: bool,
+        #[command(flatten)]
+        common: CommonCli,
+    },
+    #[command(about = "Remove an attached bind mount", visible_alias = "remove")]
+    Rm {
+        #[command(flatten)]
+        target: EnvTargetArgs,
+        #[arg(help = "Mount device name")]
+        name: String,
+        #[command(flatten)]
+        common: CommonCli,
+    },
+    #[command(about = "List bind mounts attached to an Environment")]
+    List {
+        #[command(flatten)]
+        target: EnvTargetArgs,
+        #[arg(long, help = "Emit machine-readable JSON")]
+        json: bool,
+        #[command(flatten)]
+        common: CommonCli,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct EnvImageSubcommandArgs {
+    #[command(subcommand)]
+    pub command: EnvImageCommands,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum EnvImageCommands {
+    #[command(about = "Build and publish a reusable Driver image from a temporary Environment")]
+    Build(Box<EnvImageBuildArgs>),
+    #[command(about = "List local images stored by a Driver")]
+    List {
+        #[arg(
+            short,
+            long,
+            help = "Driver type (docker, lxd, incus). Defaults to 'driver.default' in debmagic.toml"
+        )]
+        driver: Option<DriverType>,
+        #[arg(long, help = "Emit machine-readable JSON")]
+        json: bool,
+        #[command(flatten)]
+        lxd: LxdArgs,
+    },
+    #[command(
+        about = "Delete a local image stored by a Driver",
+        visible_alias = "remove"
+    )]
+    Rm {
+        #[arg(help = "Image alias/tag name to delete")]
+        name: String,
+        #[arg(
+            short,
+            long,
+            help = "Driver type (docker, lxd, incus). Defaults to 'driver.default' in debmagic.toml"
+        )]
+        driver: Option<DriverType>,
+        #[command(flatten)]
+        lxd: LxdArgs,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct EnvImageBuildArgs {
+    #[arg(
+        help = "Image alias/tag name to publish; defaults to debmagic-<distro>-<kind> (or debmagic-<pkg>-<distro>-<kind> with --for-package). If a [environment.profile.<NAME>] profile exists, it is used as the recipe"
+    )]
+    pub name: Option<String>,
+
+    #[arg(
+        long,
+        value_enum,
+        help = "Image purpose/kind: 'build' (default; installs build-essential, and package Build-Depends with --for-package), 'test' (installs autopkgtest, and debian/tests/control deps with --for-package), or 'none' (clean base + profiles/--with/--setup-cmd only)"
+    )]
+    pub kind: Option<crate::driver::EnvironmentPurpose>,
+
+    #[arg(
+        long = "for-package",
+        action = clap::ArgAction::SetTrue,
+        help = "Read the current Debian source tree (debian/changelog, debian/control, debian/tests/control, debian/debmagic.toml), bake its build/test deps into the image, and default the image name to debmagic-<pkg>-<distro>-<kind>"
+    )]
+    pub for_package: bool,
+
+    #[arg(
+        long,
+        action = clap::ArgAction::SetTrue,
+        help = "Overwrite an existing image with the same name"
+    )]
+    pub force: bool,
+
+    #[arg(
+        long,
+        action = clap::ArgAction::SetTrue,
+        help = "Keep the temporary builder Environment instead of deleting it after publishing"
+    )]
+    pub keep: bool,
+
+    #[command(flatten)]
+    pub provision: EnvProvisionArgs,
+
+    #[command(flatten)]
+    pub common: CommonCli,
 }
 
 #[derive(Args, Debug)]
@@ -642,6 +1132,13 @@ pub struct TestSubcommandArgs {
 
     #[command(flatten)]
     pub environment: EnvironmentArgs,
+
+    #[arg(
+        long = "env",
+        value_name = "ID_OR_NAME",
+        help = "Run tests inside an existing named or identified Environment (see `debmagic env list`)"
+    )]
+    pub env: Option<String>,
 
     #[arg(
         long,
@@ -874,10 +1371,10 @@ pub struct UploadSubcommandArgs {
 }
 
 impl EnvironmentArgs {
-    /// Collect the driver-specific overrides from the CLI flags.
     /// Collect the `[apt]` overrides from the CLI flags.
     pub fn apt_overrides(&self) -> AptOverrides {
         let mut packages = Vec::new();
+        let mut install = Vec::new();
         let mut whole = |selection: &Option<Selection>, archive: &str| match selection {
             None => None,
             Some(Selection::All) => Some(true),
@@ -896,13 +1393,23 @@ impl EnvironmentArgs {
         };
         let proposed = whole(&self.proposed, "proposed");
         let experimental = whole(&self.experimental, "experimental");
-        packages.extend(self.packages.iter().cloned());
+        packages.extend(self.pins.iter().cloned());
+        for spec in &self.with_packages {
+            if !install.contains(&spec.package) {
+                install.push(spec.package.clone());
+            }
+            if spec.has_pin() {
+                packages.push((spec.package.clone(), spec.settings.clone()));
+            }
+        }
         AptOverrides {
             mirror: self.apt_mirror.clone(),
             update_age: self.apt_update_age,
+            sources: self.deb_src,
             proposed,
             experimental,
             packages,
+            install,
             archives: self.archives.clone(),
         }
     }
@@ -911,13 +1418,24 @@ impl EnvironmentArgs {
     pub fn driver_overrides(&self) -> DriverOverrides {
         DriverOverrides {
             docker: DriverDockerConfigOverrides {
-                base_image: self.docker.base_image.clone(),
+                base_image: self
+                    .docker
+                    .base_image
+                    .clone()
+                    .or_else(|| self.base_image.clone()),
             },
             bare: DriverBareConfigOverrides {},
             lxd: DriverLxdConfigOverrides {
-                base_image: self.lxd.base_image.clone(),
+                base_image: self
+                    .lxd
+                    .base_image
+                    .clone()
+                    .or_else(|| self.base_image.clone()),
                 project: self.lxd.project.clone(),
+                profiles: self.lxd.profiles.clone(),
+                nesting: self.nesting,
             },
+            ..Default::default()
         }
     }
 }
@@ -931,7 +1449,7 @@ mod tests {
     fn parse_test(args: &[&str]) -> TestSubcommandArgs {
         let cli = Cli::try_parse_from([&["debmagic", "test"], args].concat()).unwrap();
         match cli.command {
-            Commands::Test(args) => args,
+            Commands::Test(args) => *args,
             other => panic!("unexpected command {other:?}"),
         }
     }
@@ -959,8 +1477,12 @@ mod tests {
         let args = parse_test(&[
             "--proposed=libfoo1",
             "--experimental",
-            "--package",
+            "--pin",
             "src:bar=1.0/release",
+            "--with",
+            "jq/proposed",
+            "-p",
+            "curl",
         ]);
         let overrides = args.environment.apt_overrides();
         assert_eq!(overrides.proposed, None);
@@ -975,8 +1497,10 @@ mod tests {
             [
                 ("libfoo1", &parse_package("x/proposed").unwrap().1),
                 ("src:bar", &parse_package("x=1.0/release").unwrap().1),
+                ("jq", &parse_package("x/proposed").unwrap().1),
             ]
         );
+        assert_eq!(overrides.install, ["jq", "curl"]);
     }
 
     #[test]
@@ -986,50 +1510,104 @@ mod tests {
         assert!(Cli::try_parse_from(["debmagic", "test", "--experimental=a b"]).is_err());
     }
 
-    #[test_case(&[], None, None; "inferred environment")]
-    #[test_case(&["bld-abc", "-u", "1000"], Some("bld-abc"), Some("1000"); "id and user")]
-    fn env_shell(args: &[&str], id: Option<&str>, user: Option<&str>) {
-        let cli = Cli::try_parse_from([&["debmagic", "env", "shell"], args].concat()).unwrap();
+    #[test_case(&["shell"], None, None, None; "inferred environment")]
+    #[test_case(&["shell", "--id", "bld-abc", "-u", "1000"], Some("bld-abc"), None, Some("1000"); "id and user")]
+    #[test_case(&["shell", "--kind", "test"], None, Some(crate::driver::EnvironmentPurpose::Test), None; "kind filter")]
+    fn env_shell(
+        args: &[&str],
+        id: Option<&str>,
+        kind: Option<crate::driver::EnvironmentPurpose>,
+        user: Option<&str>,
+    ) {
+        let cli = Cli::try_parse_from([&["debmagic", "env"], args].concat()).unwrap();
         let Commands::Environment(args) = cli.command else {
             panic!("unexpected command {:?}", cli.command);
         };
         let EnvCommands::Shell {
-            id: parsed_id,
+            target,
             user: parsed_user,
             ..
         } = args.command
         else {
             panic!("unexpected env command {:?}", args.command);
         };
-        assert_eq!(parsed_id.as_deref(), id);
+        assert_eq!(target.id.as_deref(), id);
+        assert_eq!(target.kind, kind);
         assert_eq!(parsed_user.as_deref(), user);
     }
 
     #[test]
-    fn env_exec_parses_direct_command() {
-        let cli = Cli::try_parse_from([
-            "debmagic", "env", "exec", "bld-abc", "-u", "1000", "--", "echo", "-n", "hello",
+    fn env_exec_parses_with_and_without_double_dash() {
+        let with_sep = Cli::try_parse_from([
+            "debmagic", "env", "exec", "--id", "bld-abc", "-u", "1000", "--", "echo", "-n", "hello",
         ])
         .unwrap();
-        let Commands::Environment(args) = cli.command else {
-            panic!("unexpected command {:?}", cli.command);
+        let Commands::Environment(args) = with_sep.command else {
+            panic!("unexpected command {:?}", with_sep.command);
         };
         let EnvCommands::Exec {
-            id, user, command, ..
+            target,
+            user,
+            command,
+            ..
         } = args.command
         else {
             panic!("unexpected env command {:?}", args.command);
         };
-        assert_eq!(id.as_deref(), Some("bld-abc"));
+        assert_eq!(target.id.as_deref(), Some("bld-abc"));
+        assert_eq!(user.as_deref(), Some("1000"));
+        assert_eq!(command, ["echo", "-n", "hello"]);
+
+        let without_sep = Cli::try_parse_from([
+            "debmagic", "env", "exec", "--id", "bld-abc", "-u", "1000", "echo", "-n", "hello",
+        ])
+        .unwrap();
+        let Commands::Environment(args) = without_sep.command else {
+            panic!("unexpected command");
+        };
+        let EnvCommands::Exec {
+            target,
+            user,
+            command,
+            ..
+        } = args.command
+        else {
+            panic!("unexpected env command");
+        };
+        assert_eq!(target.id.as_deref(), Some("bld-abc"));
         assert_eq!(user.as_deref(), Some("1000"));
         assert_eq!(command, ["echo", "-n", "hello"]);
     }
 
     #[test]
-    fn env_exec_requires_command_and_double_dash() {
+    fn env_exec_requires_command() {
         assert!(Cli::try_parse_from(["debmagic", "env", "exec"]).is_err());
-        assert!(Cli::try_parse_from(["debmagic", "env", "exec", "echo", "hi"]).is_err());
         assert!(Cli::try_parse_from(["debmagic", "env", "shell", "--", "echo", "hi"]).is_err());
+    }
+
+    #[test]
+    fn env_target_flags_only_apply_to_target_subcommands() {
+        // `--id` is rejected at parse time on non-target subcommands.
+        assert!(Cli::try_parse_from(["debmagic", "env", "launch", "--id", "x"]).is_err());
+        assert!(Cli::try_parse_from(["debmagic", "env", "list", "--id", "x"]).is_err());
+        assert!(Cli::try_parse_from(["debmagic", "env", "clean", "--id", "x"]).is_err());
+        assert!(Cli::try_parse_from(["debmagic", "env", "rm"]).is_err());
+        assert!(Cli::try_parse_from(["debmagic", "env", "image", "build", "--id", "x"]).is_err());
+
+        // `--kind` works on `list` and is rejected on `clean` / `rm` / `image list`.
+        let list = Cli::try_parse_from(["debmagic", "env", "list", "--kind", "test"]).unwrap();
+        let Commands::Environment(args) = list.command else {
+            panic!("unexpected command");
+        };
+        assert!(matches!(
+            args.command,
+            EnvCommands::List {
+                kind: Some(crate::driver::EnvironmentPurpose::Test),
+                json: false,
+            }
+        ));
+        assert!(Cli::try_parse_from(["debmagic", "env", "clean", "--kind", "build"]).is_err());
+        assert!(Cli::try_parse_from(["debmagic", "env", "rm", "--kind", "build", "x"]).is_err());
     }
 
     fn parse_lint(args: &[&str]) -> Result<LintSubcommandArgs, clap::Error> {
@@ -1068,5 +1646,371 @@ mod tests {
     fn persistent_rejects_a_boolean() {
         let error = Cli::try_parse_from(["debmagic", "test", "--persistent=true"]).unwrap_err();
         assert!(error.to_string().contains("always"), "{error}");
+    }
+
+    #[test]
+    fn env_launch_parses_standalone_profiles_mounts_nesting_and_wait() {
+        let cli = Cli::try_parse_from([
+            "debmagic",
+            "env",
+            "launch",
+            "--standalone",
+            "--name",
+            "ai-box",
+            "--kind",
+            "none",
+            "--driver",
+            "lxd",
+            "--distro",
+            "noble",
+            "--base-image",
+            "git-ubuntu-ai",
+            "--nesting",
+            "--deb-src",
+            "--driver-lxd-profile",
+            "default",
+            "--driver-lxd-profile",
+            "gpu",
+            "--profile",
+            "dev",
+            "--with",
+            "git",
+            "-p",
+            "jq/proposed",
+            "--setup-cmd",
+            "echo ready",
+            "--mount-source",
+            "--mount",
+            "/tmp/a:/mnt/a:ro",
+            "--persistent=no",
+            "--wait",
+            "--json",
+        ])
+        .unwrap();
+        let Commands::Environment(args) = cli.command else {
+            panic!("unexpected command {:?}", cli.command);
+        };
+        let EnvCommands::Launch(launch) = args.command else {
+            panic!("unexpected env command {:?}", args.command);
+        };
+        assert!(launch.standalone);
+        assert_eq!(launch.name.as_deref(), Some("ai-box"));
+        assert_eq!(launch.kind, Some(crate::driver::EnvironmentPurpose::None));
+        assert_eq!(launch.provision.driver, Some(DriverType::Lxd));
+        assert_eq!(launch.provision.distro.as_deref(), Some("noble"));
+        assert_eq!(
+            launch.provision.environment.base_image.as_deref(),
+            Some("git-ubuntu-ai")
+        );
+        assert_eq!(launch.provision.environment.nesting, Some(true));
+        assert_eq!(launch.provision.environment.deb_src, Some(true));
+        assert_eq!(
+            launch.provision.environment.lxd.profiles,
+            ["default", "gpu"]
+        );
+        assert_eq!(launch.provision.profiles, ["dev"]);
+        assert_eq!(
+            launch.provision.environment.apt_overrides().install,
+            ["git", "jq"]
+        );
+        assert_eq!(launch.provision.setup_cmds, ["echo ready"]);
+        assert_eq!(launch.mount_source, Some(MountMode::Rw));
+        assert_eq!(launch.mounts, ["/tmp/a:/mnt/a:ro"]);
+        assert_eq!(
+            launch.provision.environment.persistent,
+            Some(Persistence::No)
+        );
+        assert!(launch.wait);
+        assert!(launch.json);
+    }
+
+    #[test]
+    fn env_launch_mount_source_ro_and_nesting_false() {
+        let cli = Cli::try_parse_from([
+            "debmagic",
+            "env",
+            "launch",
+            "--mount-source=ro",
+            "--nesting=no",
+        ])
+        .unwrap();
+        let Commands::Environment(args) = cli.command else {
+            panic!("unexpected command");
+        };
+        let EnvCommands::Launch(launch) = args.command else {
+            panic!("unexpected env command");
+        };
+        assert_eq!(launch.mount_source, Some(MountMode::Ro));
+        assert_eq!(launch.provision.environment.nesting, Some(false));
+    }
+
+    #[test]
+    fn env_launch_and_start_parse_startup_ready_list() {
+        let launch_cli =
+            Cli::try_parse_from(["debmagic", "env", "launch", "--startup-ready=boot,network"])
+                .unwrap();
+        let Commands::Environment(args) = launch_cli.command else {
+            panic!("unexpected command");
+        };
+        let EnvCommands::Launch(launch) = args.command else {
+            panic!("unexpected env command");
+        };
+        assert_eq!(
+            launch.startup_ready,
+            [
+                crate::driver::StartupReadiness::Boot,
+                crate::driver::StartupReadiness::Network,
+            ]
+        );
+
+        let start_cli = Cli::try_parse_from([
+            "debmagic",
+            "env",
+            "start",
+            "--id",
+            "my-box",
+            "--startup-ready",
+            "network",
+        ])
+        .unwrap();
+        let Commands::Environment(args) = start_cli.command else {
+            panic!("unexpected command");
+        };
+        let EnvCommands::Start {
+            target,
+            startup_ready,
+            ..
+        } = args.command
+        else {
+            panic!("unexpected env command");
+        };
+        assert_eq!(target.id.as_deref(), Some("my-box"));
+        assert_eq!(startup_ready, [crate::driver::StartupReadiness::Network]);
+    }
+
+    #[test]
+    fn env_file_and_mount_subcommands_parse() {
+        let push = Cli::try_parse_from([
+            "debmagic",
+            "env",
+            "file",
+            "push",
+            "--id",
+            "ai-box",
+            "-r",
+            "./skills",
+            "/tmp/skills",
+        ])
+        .unwrap();
+        let Commands::Environment(args) = push.command else {
+            panic!("unexpected command");
+        };
+        let EnvCommands::File(file) = args.command else {
+            panic!("unexpected env command");
+        };
+        let EnvFileCommands::Push {
+            target,
+            local,
+            remote,
+            recursive,
+            ..
+        } = file.command
+        else {
+            panic!("unexpected file command");
+        };
+        assert_eq!(target.id.as_deref(), Some("ai-box"));
+        assert_eq!(local, PathBuf::from("./skills"));
+        assert_eq!(remote, "/tmp/skills");
+        assert!(recursive);
+
+        let mount = Cli::try_parse_from([
+            "debmagic",
+            "env",
+            "mount",
+            "add",
+            "--id",
+            "ai-box",
+            "repo",
+            "/tmp/clone",
+            "/workspace",
+        ])
+        .unwrap();
+        let Commands::Environment(args) = mount.command else {
+            panic!("unexpected command");
+        };
+        let EnvCommands::Mount(m) = args.command else {
+            panic!("unexpected env command");
+        };
+        let EnvMountCommands::Add {
+            target,
+            name,
+            host_path,
+            container_path,
+            ro,
+            ..
+        } = m.command
+        else {
+            panic!("unexpected mount command");
+        };
+        assert_eq!(target.id.as_deref(), Some("ai-box"));
+        assert_eq!(name, "repo");
+        assert_eq!(host_path, PathBuf::from("/tmp/clone"));
+        assert_eq!(container_path, "/workspace");
+        assert!(!ro);
+    }
+
+    #[test]
+    fn env_exec_parses_cwd_and_env_flags() {
+        let cli = Cli::try_parse_from([
+            "debmagic",
+            "env",
+            "exec",
+            "--id",
+            "ai-box",
+            "--cwd",
+            "/workspace",
+            "-e",
+            "COPILOT_GITHUB_TOKEN",
+            "-e",
+            "FOO=bar",
+            "--env-file",
+            "/tmp/e.env",
+            "git",
+            "status",
+            "--short",
+        ])
+        .unwrap();
+        let Commands::Environment(args) = cli.command else {
+            panic!("unexpected command");
+        };
+        let EnvCommands::Exec {
+            target,
+            cwd,
+            env,
+            env_files,
+            command,
+            ..
+        } = args.command
+        else {
+            panic!("unexpected env command");
+        };
+        assert_eq!(target.id.as_deref(), Some("ai-box"));
+        assert_eq!(cwd.as_deref(), Some("/workspace"));
+        assert_eq!(env, ["COPILOT_GITHUB_TOKEN", "FOO=bar"]);
+        assert_eq!(env_files, [PathBuf::from("/tmp/e.env")]);
+        assert_eq!(command, ["git", "status", "--short"]);
+    }
+
+    #[test]
+    fn env_publish_and_image_subcommands_parse() {
+        let publish = Cli::try_parse_from([
+            "debmagic",
+            "env",
+            "publish",
+            "--id",
+            "my-box",
+            "git-ubuntu-ai",
+            "--force",
+        ])
+        .unwrap();
+        let Commands::Environment(args) = publish.command else {
+            panic!("unexpected command");
+        };
+        let EnvCommands::Publish {
+            target,
+            image_name,
+            force,
+            ..
+        } = args.command
+        else {
+            panic!("unexpected env command");
+        };
+        assert_eq!(target.id.as_deref(), Some("my-box"));
+        assert_eq!(image_name, "git-ubuntu-ai");
+        assert!(force);
+
+        let build = Cli::try_parse_from([
+            "debmagic",
+            "env",
+            "image",
+            "build",
+            "git-ubuntu-ai",
+            "--kind",
+            "none",
+            "--driver",
+            "lxd",
+            "--distro",
+            "noble",
+            "--profile",
+            "git-ubuntu-ai",
+            "--with",
+            "git",
+            "--setup-cmd",
+            "echo ready",
+            "--deb-src",
+            "--nesting",
+            "--force",
+        ])
+        .unwrap();
+        let Commands::Environment(args) = build.command else {
+            panic!("unexpected command");
+        };
+        let EnvCommands::Image(img) = args.command else {
+            panic!("unexpected env command");
+        };
+        let EnvImageCommands::Build(b) = img.command else {
+            panic!("unexpected image command");
+        };
+        assert_eq!(b.name.as_deref(), Some("git-ubuntu-ai"));
+        assert_eq!(b.kind, Some(crate::driver::EnvironmentPurpose::None));
+        assert!(!b.for_package);
+        assert_eq!(b.provision.driver, Some(DriverType::Lxd));
+        assert_eq!(b.provision.distro.as_deref(), Some("noble"));
+        assert_eq!(b.provision.profiles, ["git-ubuntu-ai"]);
+        assert_eq!(b.provision.environment.apt_overrides().install, ["git"]);
+        assert_eq!(b.provision.setup_cmds, ["echo ready"]);
+        assert_eq!(b.provision.environment.deb_src, Some(true));
+        assert_eq!(b.provision.environment.nesting, Some(true));
+        assert!(b.force);
+        assert!(!b.keep);
+
+        let unnamed_pkg_build = Cli::try_parse_from([
+            "debmagic",
+            "env",
+            "image",
+            "build",
+            "--for-package",
+            "--kind",
+            "test",
+            "--driver",
+            "lxd",
+        ])
+        .unwrap();
+        let Commands::Environment(args) = unnamed_pkg_build.command else {
+            panic!("unexpected command");
+        };
+        let EnvCommands::Image(img) = args.command else {
+            panic!("unexpected env command");
+        };
+        let EnvImageCommands::Build(b) = img.command else {
+            panic!("unexpected image command");
+        };
+        assert_eq!(b.name, None);
+        assert!(b.for_package);
+        assert_eq!(b.kind, Some(crate::driver::EnvironmentPurpose::Test));
+
+        let list = Cli::try_parse_from([
+            "debmagic", "env", "image", "list", "--driver", "lxd", "--json",
+        ])
+        .unwrap();
+        assert!(matches!(
+            list.command,
+            Commands::Environment(EnvSubcommandArgs {
+                command: EnvCommands::Image(EnvImageSubcommandArgs {
+                    command: EnvImageCommands::List { json: true, .. }
+                }),
+                ..
+            })
+        ));
     }
 }

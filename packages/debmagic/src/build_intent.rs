@@ -33,6 +33,7 @@ pub struct BuildIntentInput {
     pub config_file: Option<PathBuf>,
     pub driver: Option<DriverType>,
     pub kind: BuildKind,
+    pub env: Option<String>,
     pub persistent: Option<Persistence>,
     pub incremental: Option<bool>,
     pub debug_symbols: Option<bool>,
@@ -56,6 +57,7 @@ pub struct BuildIntent {
     pub output_dir: PathBuf,
     pub driver: DriverType,
     pub kind: BuildKind,
+    pub env: Option<String>,
     pub config: Config,
     pub driver_overrides: DriverOverrides,
 }
@@ -68,11 +70,19 @@ pub fn resolve_build_intent(input: BuildIntentInput) -> anyhow::Result<BuildInte
 
     let mut config = Config::load(Some(&source_dir), input.config_file.as_deref())?;
 
-    let driver = resolve_driver(input.driver, config.driver.default, input.kind)?;
+    let driver = match (input.env.as_deref(), input.driver, config.driver.default) {
+        (Some(_), cli, cfg) => cli.or(cfg).unwrap_or(DriverType::Bare),
+        (None, cli, cfg) => resolve_driver(cli, cfg, input.kind)?,
+    };
 
     let output_dir = crate::output_dir::resolve(&source_dir, &config, input.output_dir.as_deref())?;
 
     if let Some(persistent) = input.persistent {
+        if input.env.is_some() && persistent == Persistence::No {
+            anyhow::bail!(
+                "--env targets an existing Environment and cannot be combined with --persistent=no"
+            );
+        }
         config.driver.persistent = persistent;
     }
 
@@ -111,6 +121,7 @@ pub fn resolve_build_intent(input: BuildIntentInput) -> anyhow::Result<BuildInte
         output_dir,
         driver,
         kind: input.kind,
+        env: input.env,
         config,
         driver_overrides: input.driver_overrides,
     })
@@ -146,19 +157,14 @@ fn resolve_driver(
     match cli.or(config_default) {
         Some(driver) => Ok(driver),
         None if kind.is_source() => Ok(DriverType::Bare),
-        None => anyhow::bail!(
-            "no build driver selected: pass --driver or set 'driver' in debmagic.toml (docker, bare, lxd or incus)"
-        ),
+        None => crate::driver::resolve_driver(None, None, true),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::driver::{
-        DriverType, Persistence, config::DriverOverrides, driver_bare::DriverBareConfigOverrides,
-        driver_docker::DriverDockerConfigOverrides, driver_lxd::DriverLxdConfigOverrides,
-    };
+    use crate::driver::{DriverType, Persistence, config::DriverOverrides};
     use test_case::test_case;
 
     fn asset_config() -> PathBuf {
@@ -175,6 +181,7 @@ mod tests {
             config_file: Some(asset_config()),
             driver: Some(DriverType::Docker),
             kind: BuildKind::Binary,
+            env: None,
             persistent: None,
             incremental: None,
             debug_symbols: None,
@@ -186,14 +193,7 @@ mod tests {
             source_sync: None,
             host_arch_variant: None,
             apt_overrides: AptOverrides::default(),
-            driver_overrides: DriverOverrides {
-                docker: DriverDockerConfigOverrides { base_image: None },
-                bare: DriverBareConfigOverrides {},
-                lxd: DriverLxdConfigOverrides {
-                    base_image: None,
-                    project: None,
-                },
-            },
+            driver_overrides: DriverOverrides::default(),
         }
     }
 
@@ -235,7 +235,7 @@ mod tests {
             result
                 .unwrap_err()
                 .to_string()
-                .contains("no build driver selected")
+                .contains("no driver selected")
         );
     }
 

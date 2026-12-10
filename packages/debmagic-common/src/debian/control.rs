@@ -374,6 +374,138 @@ impl Control {
     }
 }
 
+/// The DEP-8 declarations needed to provision a testbed and rerun a failed test.
+#[derive(Debug, Clone, Default)]
+pub struct TestsControl {
+    tests: Vec<TestDeclaration>,
+    depends: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct TestDeclaration {
+    name: String,
+    command: String,
+    needs_machine: bool,
+}
+
+impl TestsControl {
+    pub fn parse(content: &str) -> anyhow::Result<Self> {
+        let paragraphs = deb822::parse(content)
+            .into_result()
+            .context("invalid deb822 in debian/tests/control")?;
+        let mut control = Self::default();
+        let mut unnamed = 0;
+        for paragraph in paragraphs {
+            let words = |field| {
+                paragraph
+                    .get(field)
+                    .unwrap_or_default()
+                    .split(|c: char| c == ',' || c.is_whitespace())
+                    .filter(|word| !word.is_empty())
+            };
+            if let Some(depends) = paragraph.get("Depends") {
+                control.depends.push(depends.to_string());
+            }
+            let needs_machine = words("Restrictions").any(|word| word == "isolation-machine");
+            if paragraph.declares("Tests") {
+                let dir = paragraph
+                    .get("Tests-Directory")
+                    .map(str::trim)
+                    .filter(|dir| !dir.is_empty())
+                    .unwrap_or("debian/tests");
+                control
+                    .tests
+                    .extend(words("Tests").map(|name| TestDeclaration {
+                        name: name.to_string(),
+                        command: format!("{dir}/{name}"),
+                        needs_machine,
+                    }));
+            } else if let Some(command) = paragraph.untrimmed_value("Test-Command") {
+                // autopkgtest numbers only commands without a test-name feature.
+                let name = words("Features")
+                    .find_map(|word| word.strip_prefix("test-name="))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| {
+                        unnamed += 1;
+                        format!("command{unnamed}")
+                    });
+                control.tests.push(TestDeclaration {
+                    name,
+                    command: command.trim().replace('\n', ""),
+                    needs_machine,
+                });
+            }
+        }
+        Ok(control)
+    }
+
+    /// An empty selection runs all tests.
+    pub fn requires_machine(&self, selected: &[String]) -> bool {
+        self.tests.iter().any(|test| {
+            test.needs_machine && (selected.is_empty() || selected.contains(&test.name))
+        })
+    }
+
+    pub fn command(&self, name: &str) -> Option<&str> {
+        self.tests
+            .iter()
+            .find(|test| test.name == name)
+            .map(|test| test.command.as_str())
+    }
+
+    /// Relations that can be satisfied before the tested binaries are available.
+    pub fn install_relations(&self, control: &Control) -> BuildRelations {
+        let uses_builddeps = self.depends.iter().any(|raw| {
+            raw.split([',', '|'])
+                .any(|item| item.trim() == "@builddeps@")
+        });
+        let mut relations = if uses_builddeps {
+            control.build_relations(BuildScope::Full)
+        } else {
+            BuildRelations::default()
+        };
+        if let Some(depends) = external_test_depends(&self.depends, &control.binaries) {
+            relations.depends.push(depends);
+        }
+        relations
+    }
+}
+
+fn external_test_depends(depends: &[String], own_binaries: &[String]) -> Option<String> {
+    let mut deps: Vec<String> = Vec::new();
+    for raw in depends {
+        for item in raw.split(',') {
+            let trimmed: String = item.split_whitespace().collect::<Vec<_>>().join(" ");
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Split alternatives (`a | b`), dropping DEP-8 `@` tokens and
+            // binaries produced by the source package itself.
+            let kept_alts: Vec<&str> = trimmed
+                .split('|')
+                .map(str::trim)
+                .filter(|alt| {
+                    let pkg = alt
+                        .split(|c: char| c.is_whitespace() || matches!(c, '(' | '[' | '<' | ':'))
+                        .next()
+                        .unwrap_or("");
+                    !pkg.is_empty()
+                        && !pkg.starts_with('@')
+                        && !own_binaries.iter().any(|b| b == pkg)
+                })
+                .collect();
+            if kept_alts.is_empty() {
+                continue;
+            }
+            let relation = kept_alts.join(" | ");
+            if !deps.contains(&relation) {
+                deps.push(relation);
+            }
+        }
+    }
+    (!deps.is_empty()).then(|| deps.join(", "))
+}
+
 /// A relations field on one line, without the empty entries a trailing
 /// comma leaves (old apt rejects them); `None` if nothing remains.
 fn normalize_relations(value: &str) -> Option<String> {
@@ -432,6 +564,42 @@ mod tests {
     fn test_binaries() {
         let control = Control::parse(&format!("{BUILD_RELATIONS}\nPackage: libfoo1\n")).unwrap();
         assert_eq!(control.binaries, ["foo", "libfoo1"]);
+    }
+
+    #[test]
+    fn test_parse_autopkgtest_depends() -> anyhow::Result<()> {
+        let content = "\
+Tests: smoke
+Depends: @, @builddeps@, python3-pytest (>= 7.0), foo, bar | baz
+
+Tests: second
+Depends: @recommends@, python3-pytest (>= 7.0), curl
+";
+        let control = Control::parse("Source: foo\nBuild-Depends: make\n\nPackage: foo\n")?;
+        let deps = TestsControl::parse(content)?.install_relations(&control);
+        assert_eq!(
+            deps.depends,
+            ["make", "python3-pytest (>= 7.0), bar | baz, curl"]
+        );
+        let own = TestsControl::parse("Tests: x\nDepends: @, foo\n")?;
+        assert!(own.install_relations(&control).depends.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn machine_selection_and_commands_use_autopkgtest_names() -> anyhow::Result<()> {
+        let tests = TestsControl::parse(
+            "Tests: fast-unit, smoke\nTests-Directory: tools\nRestrictions: isolation-container\n\n\
+             Test-Command: true\nFeatures: test-name=custom-cmd\n\n\
+             Test-Command: check kernel\nRestrictions: needs-root, isolation-machine\n",
+        )?;
+        assert!(tests.requires_machine(&[]));
+        assert!(!tests.requires_machine(&["smoke".into(), "custom-cmd".into()]));
+        assert!(tests.requires_machine(&["command1".into()]));
+        assert_eq!(tests.command("smoke"), Some("tools/smoke"));
+        assert_eq!(tests.command("custom-cmd"), Some("true"));
+        assert_eq!(tests.command("command1"), Some("check kernel"));
+        Ok(())
     }
 }
 

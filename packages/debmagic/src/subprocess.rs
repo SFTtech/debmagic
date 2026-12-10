@@ -1,31 +1,39 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Child, Command, Stdio};
 
-/// Which output streams of a command run are captured into its
-/// [`CommandResult`] instead of passing through to the user's terminal.
+/// How a command's stdout/stderr streams are wired.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Capture {
-    pub stdout: bool,
-    pub stderr: bool,
+pub enum Capture {
+    /// Both streams pass through to the parent's terminal.
+    #[default]
+    None,
+    /// Capture stdout into [`CommandResult::stdout`]; stderr passes through.
+    Stdout,
+    /// Capture stderr into [`CommandResult::stderr`]; stdout passes through.
+    Stderr,
+    /// Capture stdout and stderr into separate buffers.
+    All,
+    /// Route stdout to the parent's stderr so uncaptured command output never
+    /// pollutes machine-readable stdout (e.g. `--json`).
+    ToStderr,
+    /// Capture stdout and stderr merged chronologically into a single pipe,
+    /// returned in [`CommandResult::stdout`].
+    Merged,
 }
 
 impl Capture {
-    pub const NONE: Self = Self {
-        stdout: false,
-        stderr: false,
-    };
-    pub const STDOUT: Self = Self {
-        stdout: true,
-        stderr: false,
-    };
-    pub const STDERR: Self = Self {
-        stdout: false,
-        stderr: true,
-    };
-    pub const ALL: Self = Self {
-        stdout: true,
-        stderr: true,
-    };
+    pub const NONE: Self = Self::None;
+    pub const STDOUT: Self = Self::Stdout;
+    pub const STDERR: Self = Self::Stderr;
+    pub const ALL: Self = Self::All;
+
+    pub fn captures_stdout(self) -> bool {
+        matches!(self, Self::Stdout | Self::All | Self::Merged)
+    }
+
+    pub fn captures_stderr(self) -> bool {
+        matches!(self, Self::Stderr | Self::All | Self::Merged)
+    }
 }
 
 /// Result of one command run, like Python's `CompletedProcess`: the exit
@@ -33,10 +41,23 @@ impl Capture {
 #[derive(Debug, Clone)]
 pub struct CommandResult {
     pub exit_code: i32,
-    /// Captured stdout; `None` unless the caller captured it.
+    /// Captured stdout (or combined stdout+stderr for [`Capture::Merged`]);
+    /// `None` unless the caller captured it.
     pub stdout: Option<String>,
-    /// Captured stderr; `None` unless the caller captured it.
+    /// Captured stderr; `None` unless captured separately.
     pub stderr: Option<String>,
+}
+
+/// Run a synchronous driver/subprocess operation without stalling the multi-threaded
+/// Tokio runtime (falling back to inline execution on a `current_thread` test runtime).
+pub(crate) fn run_blocking<T>(f: impl FnOnce() -> T) -> T {
+    if tokio::runtime::Handle::try_current()
+        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
+    {
+        tokio::task::block_in_place(f)
+    } else {
+        f()
+    }
 }
 
 /// The exit code a shell reports for `status`: 128 + signal when killed.
@@ -47,13 +68,64 @@ pub fn shell_exit_code(status: std::process::ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
+/// Run `command` with stdout and stderr merged into a single OS pipe so their
+/// lines stay in chronological order, preserving inherited stdin unless the
+/// caller explicitly replaced it.
+pub fn run_merged(command: &mut Command) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
+    run_merged_with_input(command, None)
+}
+
+fn run_merged_with_input(
+    command: &mut Command,
+    input: Option<&[u8]>,
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let (mut reader, writer) = std::io::pipe()?;
+    let writer_err = writer.try_clone()?;
+    command.stdout(Stdio::from(writer));
+    command.stderr(Stdio::from(writer_err));
+    let mut child = command.spawn()?;
+    // Drop the parent's copies of the write end (held inside `command`'s stdio
+    // config) by resetting them before reading, otherwise `read_to_end` blocks
+    // waiting for EOF forever.
+    command.stdout(Stdio::inherit());
+    command.stderr(Stdio::inherit());
+    if let Some(input) = input {
+        child
+            .stdin
+            .take()
+            .expect("stdin is piped")
+            .write_all(input)?;
+    }
+    let mut buf = Vec::new();
+    let read_res = reader.read_to_end(&mut buf);
+    let status = child.wait()?;
+    read_res?;
+    Ok((status, buf))
+}
+
 /// Pipe the streams selected by `capture`; the rest stay inherited.
 fn pipe_streams(command: &mut Command, capture: Capture) {
-    if capture.stdout {
-        command.stdout(Stdio::piped());
-    }
-    if capture.stderr {
-        command.stderr(Stdio::piped());
+    match capture {
+        Capture::None => {}
+        Capture::Stdout => {
+            command.stdout(Stdio::piped());
+        }
+        Capture::Stderr => {
+            command.stderr(Stdio::piped());
+        }
+        Capture::All => {
+            command.stdout(Stdio::piped());
+            command.stderr(Stdio::piped());
+        }
+        Capture::ToStderr => {
+            command.stdout(std::io::stderr());
+        }
+        Capture::Merged => {
+            unreachable!("Capture::Merged is handled via std::io::pipe")
+        }
     }
 }
 
@@ -63,10 +135,10 @@ fn finish(child: Child, capture: Capture) -> std::io::Result<CommandResult> {
     Ok(CommandResult {
         exit_code: output.status.code().unwrap_or(-1),
         stdout: capture
-            .stdout
+            .captures_stdout()
             .then(|| String::from_utf8_lossy(&output.stdout).into_owned()),
         stderr: capture
-            .stderr
+            .captures_stderr()
             .then(|| String::from_utf8_lossy(&output.stderr).into_owned()),
     })
 }
@@ -85,7 +157,7 @@ pub fn command(command: Command) -> CommandBuilder<'static> {
     CommandBuilder {
         command,
         input: None,
-        capture: Capture::NONE,
+        capture: Capture::None,
     }
 }
 
@@ -110,21 +182,30 @@ impl CommandBuilder<'_> {
         }
     }
 
-    /// Capture the selected streams into the [`CommandResult`] instead
-    /// of passing them through to the user's terminal.
+    /// Configure stdout/stderr routing or capture via [`Capture`].
     pub fn capture(mut self, capture: Capture) -> Self {
         self.capture = capture;
         self
     }
 
-    /// Spawn the command and wait for it, collecting the captured
-    /// streams.
+    /// Run `cmd` in `environment` with `options`.
+    ///
+    /// A [`Capture::Merged`] run uses [`run_merged_io`] so stdout and stderr
+    /// stay chronologically interleaved on one OS pipe.
     pub fn run(self) -> std::io::Result<CommandResult> {
         let Self {
-            command,
+            mut command,
             input,
             capture,
         } = self;
+        if capture == Capture::Merged {
+            let (status, buf) = run_merged_with_input(&mut command, input)?;
+            return Ok(CommandResult {
+                exit_code: status.code().unwrap_or(-1),
+                stdout: Some(String::from_utf8_lossy(&buf).into_owned()),
+                stderr: None,
+            });
+        }
         finish(spawn(command, input, capture)?, capture)
     }
 
@@ -226,6 +307,16 @@ mod tests {
         assert!(child.stdout.is_none());
         assert!(child.stderr.is_none());
         assert!(child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn merged_capture_preserves_interleaved_order() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo one; echo two >&2; echo three"]);
+        let result = command(cmd).capture(Capture::Merged).run().unwrap();
+        assert_eq!(result.exit_code, 0);
+        assert_eq!(result.stdout.as_deref(), Some("one\ntwo\nthree\n"));
+        assert_eq!(result.stderr, None);
     }
 
     #[test]

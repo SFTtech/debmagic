@@ -4,7 +4,8 @@ use anyhow::Context;
 use clap::{CommandFactory, Parser};
 
 use crate::cli::{
-    BuildTarget, ChangelogCommands, Cli, Commands, ConfigCommands, EnvCommands, UpstreamCommands,
+    BuildTarget, ChangelogCommands, Cli, Commands, ConfigCommands, EnvCommands, EnvFileCommands,
+    EnvImageCommands, EnvMountCommands, UpstreamCommands,
 };
 
 pub mod apt;
@@ -18,7 +19,6 @@ pub mod control;
 pub mod data_dir;
 pub mod distro_info;
 pub mod driver;
-pub mod env;
 pub mod environment;
 pub mod lint;
 pub mod output;
@@ -35,6 +35,7 @@ pub mod upstream;
 fn main() -> ExitCode {
     let cli = Cli::parse();
     output::init_color(cli.color);
+    output::init_verbose(cli.verbose);
     let result = match &cli.command {
         // Lint is synchronous (Rules run on their own rayon pool), so it does
         // not pay for a tokio runtime with a worker per core.
@@ -142,7 +143,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             };
             build::build(build::BuildCommand {
                 intent: build_intent::BuildIntentInput {
-                    source_dir: package::resolve_source_dir(
+                    source_dir: package::resolve_package_dir(
                         &current_dir,
                         build_args.common.source_dir.as_deref(),
                     )?,
@@ -150,6 +151,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     config_file: cli.config.clone(),
                     driver: build_args.driver,
                     kind,
+                    env: build_args.env.clone(),
                     persistent: build_args.environment.persistent,
                     incremental: build_args.incremental,
                     debug_symbols,
@@ -172,55 +174,241 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             .await?;
         }
         Commands::Environment(args) => match &args.command {
-            EnvCommands::List => {
+            EnvCommands::Launch(launch_args) => {
+                environment::launch_environment(&current_dir, cli.config.as_deref(), launch_args)
+                    .await?;
+            }
+            EnvCommands::List { kind, json } => {
                 let config = config::Config::load(None, cli.config.as_deref())?;
-                env::list_environments(&config).await?;
+                environment::list_environments(&config, *kind, *json).await?;
+            }
+            EnvCommands::Status {
+                target,
+                json,
+                common,
+            } => {
+                environment::status_environment(
+                    &current_dir,
+                    cli.config.as_deref(),
+                    target,
+                    common.source_dir.as_deref(),
+                    *json,
+                )
+                .await?;
+            }
+            EnvCommands::Start {
+                target,
+                startup_ready,
+                common,
+            } => {
+                environment::start_environment(
+                    &current_dir,
+                    cli.config.as_deref(),
+                    target,
+                    common.source_dir.as_deref(),
+                    startup_ready,
+                )
+                .await?;
+            }
+            EnvCommands::Stop { target, common } => {
+                environment::stop_environment(
+                    &current_dir,
+                    cli.config.as_deref(),
+                    target,
+                    common.source_dir.as_deref(),
+                )
+                .await?;
+            }
+            EnvCommands::Keep {
+                target,
+                json,
+                common,
+            } => {
+                environment::keep_environment(
+                    &current_dir,
+                    cli.config.as_deref(),
+                    target,
+                    common.source_dir.as_deref(),
+                    *json,
+                )
+                .await?;
             }
             EnvCommands::Clean => {
                 let config = config::Config::load(None, cli.config.as_deref())?;
-                env::clean_environments(&config).await?;
+                environment::clean_environments(&config).await?;
             }
             EnvCommands::Rm { ids, force } => {
                 let config = config::Config::load(None, cli.config.as_deref())?;
-                env::remove_environments(&config, ids, *force).await?;
+                environment::remove_environments(&config, ids, *force).await?;
             }
-            EnvCommands::Shell { id, user, common } => {
-                let code = env::shell_environment(
+            EnvCommands::Shell {
+                target,
+                user,
+                cwd,
+                common,
+            } => {
+                let code = environment::commands::shell_environment(
                     &current_dir,
                     cli.config.as_deref(),
-                    id.as_deref(),
+                    target,
                     common.source_dir.as_deref(),
                     user.as_deref(),
+                    cwd.as_deref(),
                 )
                 .await?;
                 return Ok(ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)));
             }
             EnvCommands::Exec {
-                id,
+                target,
                 user,
+                cwd,
+                env: env_vars,
+                env_files,
                 command,
                 common,
             } => {
-                let code = env::exec_environment(
+                let code = environment::commands::exec_environment(
                     &current_dir,
                     cli.config.as_deref(),
-                    id.as_deref(),
+                    target,
                     common.source_dir.as_deref(),
                     user.as_deref(),
+                    cwd.as_deref(),
+                    env_vars,
+                    env_files,
                     command,
                 )
                 .await?;
                 return Ok(ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)));
             }
+            EnvCommands::File(file_args) => match &file_args.command {
+                EnvFileCommands::Push {
+                    target,
+                    local,
+                    remote,
+                    recursive,
+                    user,
+                    common,
+                } => {
+                    environment::push_file_environment(
+                        &current_dir,
+                        cli.config.as_deref(),
+                        target,
+                        common.source_dir.as_deref(),
+                        local,
+                        remote,
+                        *recursive,
+                        user.as_deref(),
+                    )
+                    .await?;
+                }
+                EnvFileCommands::Pull {
+                    target,
+                    remote,
+                    local,
+                    recursive,
+                    common,
+                } => {
+                    environment::pull_file_environment(
+                        &current_dir,
+                        cli.config.as_deref(),
+                        target,
+                        common.source_dir.as_deref(),
+                        remote,
+                        local,
+                        *recursive,
+                    )
+                    .await?;
+                }
+            },
+            EnvCommands::Mount(mount_args) => match &mount_args.command {
+                EnvMountCommands::Add {
+                    target,
+                    name,
+                    host_path,
+                    container_path,
+                    ro,
+                    common,
+                } => {
+                    environment::add_mount_environment(
+                        &current_dir,
+                        cli.config.as_deref(),
+                        target,
+                        common.source_dir.as_deref(),
+                        name,
+                        host_path,
+                        container_path,
+                        *ro,
+                    )
+                    .await?;
+                }
+                EnvMountCommands::Rm {
+                    target,
+                    name,
+                    common,
+                } => {
+                    environment::remove_mount_environment(
+                        &current_dir,
+                        cli.config.as_deref(),
+                        target,
+                        common.source_dir.as_deref(),
+                        name,
+                    )
+                    .await?;
+                }
+                EnvMountCommands::List {
+                    target,
+                    json,
+                    common,
+                } => {
+                    environment::list_mounts_environment(
+                        &current_dir,
+                        cli.config.as_deref(),
+                        target,
+                        common.source_dir.as_deref(),
+                        *json,
+                    )
+                    .await?;
+                }
+            },
+            EnvCommands::Publish {
+                target,
+                image_name,
+                force,
+                common,
+            } => {
+                environment::publish_environment(
+                    &current_dir,
+                    cli.config.as_deref(),
+                    target,
+                    common.source_dir.as_deref(),
+                    image_name,
+                    *force,
+                )
+                .await?;
+            }
+            EnvCommands::Image(image_args) => match &image_args.command {
+                EnvImageCommands::Build(build_args) => {
+                    environment::build_image(&current_dir, cli.config.as_deref(), build_args)
+                        .await?;
+                }
+                EnvImageCommands::List { driver, json, lxd } => {
+                    environment::list_images(cli.config.as_deref(), *driver, lxd, *json).await?;
+                }
+                EnvImageCommands::Rm { name, driver, lxd } => {
+                    environment::remove_image(cli.config.as_deref(), name, *driver, lxd).await?;
+                }
+            },
         },
         Commands::Test(args) => {
             let intent = test::resolve_test_intent(test::TestIntentInput {
-                source_dir: package::resolve_source_dir(
+                source_dir: package::resolve_package_dir(
                     &current_dir,
                     args.common.source_dir.as_deref(),
                 )?,
                 config_file: cli.config.clone(),
                 driver: args.driver,
+                env: args.env.clone(),
                 persistent: args.environment.persistent,
                 notify: args.notify.notify,
                 strict: args.strict,

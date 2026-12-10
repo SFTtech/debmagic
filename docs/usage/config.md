@@ -24,15 +24,19 @@ All keys are optional.
 |---|---|---|---|---|
 | `driver.default` | enum | — | `--driver` | Build driver (`docker`, `bare`, `lxd`, `incus`) |
 | `driver.persistent` | enum | `"on-failure"` | `--persistent` | How long the Environment outlives the claim: `"no"`, `"on-failure"`, or `"always"`. A bare `--persistent` means `always`. |
+| `distro.default` | string | — | `--distro` | Default target distro codename used outside a package tree when `--distro` is omitted (e.g. `"noble"`, `"trixie"`). |
 | `driver.docker.base_images` | map | — | — | Base image per distro, keyed by `"<distro>:<codename>"` (e.g. `"debian:trixie"`). Falls back to `docker.io/<distro>:<codename>`. For non-Debian/Ubuntu suites (e.g. `"yocto:kirkstone"`), the map entry is what makes the suite a known DistroVersion for Docker builds. |
-| `driver.lxd.project` | string | — | — | LXD/Incus project to use. |
+| `driver.lxd.project` | string | — | `--driver-lxd-project` | LXD/Incus project to use. |
+| `driver.lxd.profiles` | list | `[]` | `--driver-lxd-profile` | LXD/Incus profiles attached to newly created containers. |
+| `driver.lxd.nesting` | bool | `false` | `--nesting` | Enable `security.nesting=true` on newly created containers. |
 | `driver.lxd.base_images` | map | — | — | Base image per distro, keyed by `"<distro>:<codename>"`. Falls back to the driver's default remote image. Same custom-suite registry role as Docker's map for LXD/Incus. |
 | `apt.mirror` | string | — | `--apt-mirror` | Mirror replacing the image's apt sources. |
+| `apt.sources` | bool | `false` | `--deb-src` | Enable `deb-src` source entries alongside binary `deb` entries. |
 | `apt.update_age` | string | `"1d"` | `--apt-update-age` | When a persistent environment re-runs `apt-get update && upgrade`: `"now"` (every build), `"never"` (only on creation), or a maximum age like `"1d"`, `"12h"`, `"30m"`. |
 | `apt.proposed` | bool | `false` | `--proposed` | All newer packages from the [proposed suite](build.md#proposed-dependencies). |
 | `apt.experimental` | bool | `false` | `--experimental` | What nothing else provides from [experimental](build.md#experimental), for unstable and testing. |
 | `apt.archives` | map | — | `--archive` | [Extra archives](build.md#extra-archives) by name: a PPA or a `deb` line, e.g. `{ mine = "ppa:me/stuff" }`. |
-| `apt.packages` | map | — | `--package` | [Package settings](build.md#package-versions-and-archives) by pattern: `from` (an archive) and `version`, e.g. `{ "src:bar" = { from = "proposed" } }`. |
+| `apt.packages` | map | — | `--pin` / `--with` | [Package settings](build.md#package-versions-and-archives) by pattern: `from` (an archive) and `version`, e.g. `{ "src:bar" = { from = "proposed" } }`. |
 | `environments_dir` | path | `$XDG_DATA_HOME/debmagic/environments` | — | Parent directory of Environment Host roots. Must be absolute or start with `~/`. The Environment registry is always `$XDG_DATA_HOME/debmagic/db.sqlite` (override both with `DEBMAGIC_DATA_DIR`). |
 | `output_dir` | path | `build-area` | `-o`/`--output-dir` | Where build artifacts are exported; relative paths resolve against the package source directory. See [Output dir](build.md#output-dir). |
 | `output_dir_fallback` | path | `build-debmagic` | — | Used instead of `output_dir` when upstream owns that directory; relative paths resolve against the package source directory. |
@@ -56,6 +60,47 @@ All keys are optional.
 | `upstream.signature_check` | bool | `true` | `--signature-check` | Verify the upstream tarball's PGP signature against `debian/upstream/signing-key.asc` during `upstream fetch`/`switch` (see [Upstream](upstream.md#signature-verification)). |
 | `upstream.repack` | bool | `true` | `--repack` | Strip the `Files-Excluded` paths from upstream and custom tarballs during `upstream fetch`/`switch` (see [Upstream](upstream.md#repacking)). |
 | `upload.targets` | map | — | `debmagic upload <target>` | Named upload targets for [uploading](upload.md), merged field-by-field over the builtins (`ppa`, `ubuntu`, `debian`). |
+| `environment.startup_ready` | list | `["boot"]` | `--startup-ready` | Readiness checks waited on after container start in `env launch` and `env start`: `"none"`, `"boot"`, `"network"`. |
+| `environment.startup_ready_timeout_secs` | integer | `30` | — | Maximum seconds to wait for each startup readiness check. |
+| `environment.profile.<name>` | table | — | `--profile <name>` | Named [Environment profiles](#environment-profiles) applied by `debmagic env launch` and `debmagic env image build`. |
+
+### Environment profiles
+
+`[environment.profile.<name>]` defines reusable provisioning layers and image recipes for `debmagic env launch` and `debmagic env image build`.
+Profiles merge by name across `~/.config/debmagic/config.toml`, `debian/debmagic.toml` and `--config <file>`.
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `activate` | string or list | `"never"` | When the profile activates automatically: `"never"` (only when requested via `--profile`), `"always"` (every launch), or a list of kinds such as `["none", "build"]` (`none`, `build`, `test`). |
+| `base_profiles` | list | `[]` | Other profile names to inherit from before applying this profile (depth-first, cycle-checked). |
+| `distro` | string | — | Default target distro codename when building an image or launching standalone with this profile. |
+| `base_image` | string | — | Base image override when not set via `--base-image`. |
+| `apt_install` | list | `[]` | Apt packages to install into the Environment (supports `<pkg>[=<ver>][/<archive>]` like `--with`). |
+| `apt_pin` | list | `[]` | Apt preferences pins without force-installing (supports `<pattern>[=<ver>][/<archive>]` like `--pin`). |
+| `setup_commands` | list | `[]` | Shell commands run as root via `sh -ec` after apt installation (supports multi-line TOML strings `'''...'''`). |
+| `mounts` | list | `[]` | Host bind mounts in `HOST:CONTAINER[:ro\|rw]` syntax (defaults to `rw`). Applied at launch time; skipped when baking images. |
+| `deb_src` | bool | — | Enable or disable `deb-src` apt entries. |
+| `nesting` | bool | — | Enable or disable container nesting (`security.nesting=true` on LXD/Incus). |
+| `lxd_profiles` | list | `[]` | LXD/Incus profiles attached to newly created containers. |
+
+```toml
+# ~/.config/debmagic/config.toml
+[environment.profile.terminal]
+activate = "always"
+apt_install = ["kitty-terminfo"]
+
+# debian/debmagic.toml or passed via `debmagic -c recipe.toml`
+[environment.profile.dev]
+activate = "never"
+base_profiles = ["terminal"]
+distro = "noble"
+apt_install = ["ruff", "python3-pytest", "jq/proposed"]
+apt_pin = ["src:foo/proposed"]
+setup_commands = ['''
+set -e
+git config --system safe.directory '*'
+''']
+```
 
 ### `source_sync_mode`
 

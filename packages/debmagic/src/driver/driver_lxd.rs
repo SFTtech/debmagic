@@ -2,21 +2,21 @@ use std::{
     collections::HashMap,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::SystemTime,
 };
 
-use debmagic_common::{
-    apt::Archives,
-    distro::{Distro, DistroVersion},
-};
+use anyhow::Context;
+use debmagic_common::distro::{Distro, DistroVersion};
 use serde::{Deserialize, Serialize};
 
 use crate::apt;
 use crate::driver::{
-    CommandOptions, DriverType, ENVIRONMENT_DIR_IN_CONTAINER, Environment, EnvironmentDriver,
-    EnvironmentMetadata, EnvironmentPurpose, IsolationCapability, ResourceStatus,
-    config::DriverConfig, container_name_from_metadata, container_name_metadata,
-    environment_fingerprint, getent_passwd, resource_name, run_checked,
-    translate_path_in_container,
+    AttachedMount, CommandOptions, DriverImageInfo, DriverType, ENVIRONMENT_DIR_IN_CONTAINER,
+    Environment, EnvironmentDriver, EnvironmentMetadata, IsolationCapability, ResourceState,
+    ResourceStatus, StartupReadiness, Workdir, config::DriverConfig, container_name_from_metadata,
+    container_name_metadata, environment_fingerprint, getent_passwd, provisioning_capture,
+    replay_stderr, resource_name, run_checked, translate_path_in_container, wait_container_ready,
+    wait_exec_ready, wait_network_ready_via_exec, with_running_container,
 };
 use crate::subprocess::{self, Capture, CommandResult};
 
@@ -52,6 +52,10 @@ const ENVIRONMENT_SETUP_VERSION: &str = "build-user-v1; raw.idmap-v1";
 pub struct DriverLxdConfig {
     /// LXD/Incus project to use. `None` means use the default project.
     pub project: Option<String>,
+    /// LXD/Incus profiles attached to newly created containers (`--profile`).
+    pub profiles: Vec<String>,
+    /// Enable `security.nesting=true` on newly created containers.
+    pub nesting: bool,
     /// Override base image per distro, keyed by `"<distro>:<codename>"`.
     /// If absent, falls back to `"images:<distro>/<codename>"`.
     pub base_images: std::collections::HashMap<String, String>,
@@ -99,6 +103,8 @@ fn debian_image_codename(codename: &str) -> &str {
 pub struct DriverLxdConfigOverrides {
     pub base_image: Option<String>,
     pub project: Option<String>,
+    pub profiles: Vec<String>,
+    pub nesting: Option<bool>,
 }
 
 // ── Shared implementation ─────────────────────────────────────────────────────
@@ -110,27 +116,164 @@ pub struct DriverLxd {
     /// Resolved project name (None → omit `--project` flag).
     project: Option<String>,
     reused_environment: bool,
+    /// Creation time of the local base image when freshly launched from one,
+    /// so `apt::refresh` can skip redundant upgrades while the image is fresh.
+    image_created: Option<SystemTime>,
 }
 
 impl DriverLxd {
-    fn project_args(&self) -> Vec<String> {
-        match &self.project {
-            Some(p) => vec!["--project".to_string(), p.clone()],
-            None => vec![],
+    fn lxd_cmd_for(variant: LxdVariant, project: Option<&str>, subcommand: &str) -> Command {
+        let mut cmd = Command::new(variant.binary());
+        if let Some(p) = project {
+            cmd.args(["--project", p]);
         }
+        cmd.arg(subcommand);
+        cmd
     }
 
     fn lxd_cmd(&self, subcommand: &str) -> Command {
-        let mut cmd = Command::new(self.variant.binary());
-        cmd.args(self.project_args());
-        cmd.arg(subcommand);
-        cmd
+        Self::lxd_cmd_for(self.variant, self.project.as_deref(), subcommand)
+    }
+
+    /// Query local LXD/Incus images as JSON array.
+    fn local_image_entries(
+        variant: LxdVariant,
+        project: Option<&str>,
+    ) -> anyhow::Result<Vec<serde_json::Value>> {
+        let output = Self::lxd_cmd_for(variant, project, "image")
+            .args(["list", "--format", "json"])
+            .stdout(Stdio::piped())
+            .output()
+            .with_context(|| format!("listing {} images failed", variant.binary()))?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "listing {} images failed: {}",
+                variant.binary(),
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        serde_json::from_slice(&output.stdout)
+            .with_context(|| format!("parsing {} image list JSON failed", variant.binary()))
+    }
+
+    fn find_local_image(
+        variant: LxdVariant,
+        project: Option<&str>,
+        alias: &str,
+    ) -> anyhow::Result<Option<serde_json::Value>> {
+        if alias.contains(':') {
+            // Remote image reference (e.g. `ubuntu:24.04`, `images:debian/sid`).
+            return Ok(None);
+        }
+        let entries = Self::local_image_entries(variant, project)?;
+        Ok(entries.into_iter().find(|entry| {
+            entry
+                .get("aliases")
+                .and_then(|v| v.as_array())
+                .is_some_and(|aliases| {
+                    aliases
+                        .iter()
+                        .any(|a| a.get("name").and_then(|n| n.as_str()) == Some(alias))
+                })
+        }))
+    }
+
+    fn entry_created_at(entry: &serde_json::Value) -> Option<SystemTime> {
+        let raw = entry.get("created_at").and_then(|v| v.as_str())?;
+        let parsed = chrono::DateTime::parse_from_rfc3339(raw.trim()).ok()?;
+        Some(parsed.into())
+    }
+
+    pub fn image_exists(
+        variant: LxdVariant,
+        driver_config: &DriverConfig,
+        overrides: &DriverLxdConfigOverrides,
+        image_name: &str,
+    ) -> anyhow::Result<bool> {
+        let project = Self::resolve_project(driver_config, overrides);
+        Ok(Self::find_local_image(variant, project.as_deref(), image_name)?.is_some())
+    }
+
+    pub fn list_images(
+        variant: LxdVariant,
+        driver_config: &DriverConfig,
+        overrides: &DriverLxdConfigOverrides,
+    ) -> anyhow::Result<Vec<DriverImageInfo>> {
+        let project = Self::resolve_project(driver_config, overrides);
+        let driver = match variant {
+            LxdVariant::Lxd => DriverType::Lxd,
+            LxdVariant::Incus => DriverType::Incus,
+        };
+        let entries = Self::local_image_entries(variant, project.as_deref())?;
+        let mut images = Vec::new();
+        for entry in entries {
+            let fingerprint = entry
+                .get("fingerprint")
+                .and_then(|v| v.as_str())
+                .map(|s| s.chars().take(12).collect::<String>());
+            let created_at = entry
+                .get("created_at")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned);
+            let size_bytes = entry.get("size").and_then(|v| v.as_u64());
+            let aliases: Vec<&str> = entry
+                .get("aliases")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                .collect();
+            if aliases.is_empty() {
+                if let Some(fp) = fingerprint.clone() {
+                    images.push(DriverImageInfo {
+                        driver,
+                        name: fp,
+                        fingerprint,
+                        created_at,
+                        size_bytes,
+                        project: project.clone(),
+                    });
+                }
+            } else {
+                for alias in aliases {
+                    images.push(DriverImageInfo {
+                        driver,
+                        name: alias.to_string(),
+                        fingerprint: fingerprint.clone(),
+                        created_at: created_at.clone(),
+                        size_bytes,
+                        project: project.clone(),
+                    });
+                }
+            }
+        }
+        images.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(images)
+    }
+
+    pub fn delete_image(
+        variant: LxdVariant,
+        driver_config: &DriverConfig,
+        overrides: &DriverLxdConfigOverrides,
+        image_name: &str,
+    ) -> anyhow::Result<()> {
+        let project = Self::resolve_project(driver_config, overrides);
+        run_checked(
+            Self::lxd_cmd_for(variant, project.as_deref(), "image").args(["delete", image_name]),
+            &format!("deleting {} image '{image_name}'", variant.binary()),
+        )
     }
 
     /// Query the LXD/Incus `list` entry for this container, if it exists.
     fn container_list_entry(&self) -> anyhow::Result<Option<serde_json::Value>> {
         let mut list_cmd = self.lxd_cmd("list");
-        list_cmd.args(["--format", "json"]);
+        // Filter server-side with an anchored regex so large LXD hosts don't
+        // serialize every container's state/network JSON on each lookup.
+        list_cmd.args([
+            format!("^{}$", self.container_name),
+            "--format".to_string(),
+            "json".to_string(),
+        ]);
         list_cmd.stdout(Stdio::piped());
 
         let output = list_cmd
@@ -161,6 +304,104 @@ impl DriverLxd {
             .unwrap_or(false)
     }
 
+    fn entry_global_address(entry: &serde_json::Value) -> Option<String> {
+        let network = entry.pointer("/state/network")?.as_object()?;
+        let mut fallback_v6 = None;
+        for iface in network.values() {
+            let Some(addresses) = iface.get("addresses").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for addr in addresses {
+                if addr.get("scope").and_then(|v| v.as_str()) != Some("global") {
+                    continue;
+                }
+                let Some(ip) = addr.get("address").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                match addr.get("family").and_then(|v| v.as_str()) {
+                    Some("inet") => return Some(ip.to_string()),
+                    Some("inet6") if fallback_v6.is_none() => fallback_v6 = Some(ip.to_string()),
+                    _ => {}
+                }
+            }
+        }
+        fallback_v6
+    }
+
+    /// Wait for `cloud-init status --wait` when `cloud-init` exists inside the
+    /// container, bounded by `timeout` so a wedged cloud-init cannot hang
+    /// indefinitely.
+    fn wait_cloud_init_if_present(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
+        let capture = provisioning_capture();
+        let timeout_secs = timeout.as_secs().max(1).to_string();
+        let ready = self
+            .exec_in_container(
+                &[
+                    "sh",
+                    "-c",
+                    "command -v cloud-init >/dev/null 2>&1 || exit 0; \
+                     if command -v timeout >/dev/null 2>&1; then \
+                       exec timeout \"$1\" cloud-init status --wait; \
+                     else \
+                       exec cloud-init status --wait; \
+                     fi",
+                    "_",
+                    &timeout_secs,
+                ],
+                None,
+                true,
+                &[],
+                capture,
+            )
+            .map_err(|e| anyhow::anyhow!("Error waiting for cloud-init to finish: {e}"))?;
+        if ready.exit_code == 124 {
+            anyhow::bail!(
+                "cloud-init did not finish inside {} container within {}s",
+                self.variant.binary(),
+                timeout.as_secs()
+            );
+        }
+        if ready.exit_code != 0 {
+            if capture == Capture::Merged {
+                replay_stderr(ready.stdout.as_deref());
+            }
+            anyhow::bail!(
+                "cloud-init failed inside {} container (exit code {})",
+                self.variant.binary(),
+                ready.exit_code
+            );
+        }
+        Ok(())
+    }
+
+    fn wait_boot_ready(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
+        let deadline = std::time::Instant::now() + timeout;
+        let desc = format!(
+            "{} container {}",
+            self.variant.binary(),
+            self.container_name
+        );
+        wait_exec_ready(&desc, timeout, || {
+            self.exec_in_container(&["true"], None, true, &[], Capture::ALL)
+                .map(|res| res.exit_code)
+        })?;
+        let remaining = deadline
+            .saturating_duration_since(std::time::Instant::now())
+            .max(std::time::Duration::from_secs(1));
+        self.wait_cloud_init_if_present(remaining)
+    }
+
+    fn wait_network_ready(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
+        let desc = format!(
+            "{} container {}",
+            self.variant.binary(),
+            self.container_name
+        );
+        wait_network_ready_via_exec(&desc, timeout, |cmd, u, stdin, stdout| {
+            self.spawn_exec(cmd, u, stdin, stdout)
+        })
+    }
+
     fn container_start(&self) -> anyhow::Result<()> {
         run_checked(
             self.lxd_cmd("start").arg(&self.container_name),
@@ -186,7 +427,7 @@ impl DriverLxd {
     fn source_device_name(&self) -> String {
         resource_name(
             "debmagic-src",
-            &self.environment.package_name,
+            self.environment.resource_label(),
             &self.environment.id(),
         )
     }
@@ -210,20 +451,40 @@ impl DriverLxd {
     /// current inode. Works on a running container.
     fn remount_build_root(&self) -> anyhow::Result<()> {
         let device_name = self.source_device_name();
+        self.add_or_replace_disk_device(
+            &device_name,
+            &self.environment.root_dir,
+            ENVIRONMENT_DIR_IN_CONTAINER,
+            false,
+        )
+    }
+
+    pub(crate) fn add_or_replace_disk_device(
+        &self,
+        device_name: &str,
+        host_path: &Path,
+        container_path: &str,
+        readonly: bool,
+    ) -> anyhow::Result<()> {
         // Removing a device that is already absent is not an error here.
         let _ = self
             .lxd_cmd("config")
-            .args(["device", "remove", &self.container_name, &device_name])
+            .args(["device", "remove", &self.container_name, device_name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
+        let mut cmd = self.lxd_cmd("config");
+        cmd.args(["device", "add", &self.container_name, device_name, "disk"])
+            .arg(format!("source={}", host_path.display()))
+            .arg(format!("path={container_path}"));
+        if readonly {
+            cmd.arg("readonly=true");
+        }
         run_checked(
-            self.lxd_cmd("config")
-                .args(["device", "add", &self.container_name, &device_name, "disk"])
-                .arg(format!("source={}", self.environment.root_dir.display()))
-                .arg(format!("path={}", ENVIRONMENT_DIR_IN_CONTAINER)),
+            &mut cmd,
             &format!(
-                "re-mounting build root into {} container",
+                "mounting {} at {container_path} in {} container",
+                host_path.display(),
                 self.variant.binary()
             ),
         )
@@ -252,7 +513,7 @@ impl DriverLxd {
     }
 
     fn container_name_for(environment: &Environment) -> String {
-        resource_name("debmagic", &environment.package_name, &environment.id())
+        resource_name("debmagic", environment.resource_label(), &environment.id())
     }
 
     /// Project: CLI override > config file value.
@@ -292,8 +553,9 @@ impl DriverLxd {
         environment: &Environment,
         driver_config: &DriverConfig,
         overrides: &DriverLxdConfigOverrides,
-        apt_mirror: Option<&str>,
-        archives: &Archives,
+        apt: &crate::apt::AptPlan,
+        mounts: &[crate::environment::MountSpec],
+        force_recreate: bool,
     ) -> anyhow::Result<Self> {
         let container_name = Self::container_name_for(environment);
         let project = Self::resolve_project(driver_config, overrides);
@@ -302,16 +564,24 @@ impl DriverLxd {
                 .lxd
                 .base_image_for_distro(variant, &environment.distro)
         });
+        let nesting = overrides.nesting.unwrap_or(driver_config.lxd.nesting);
+        let lxd_profiles = if !overrides.profiles.is_empty() {
+            overrides.profiles.clone()
+        } else {
+            driver_config.lxd.profiles.clone()
+        };
         let host_uid = unsafe { libc::geteuid() }.to_string();
         let host_gid = unsafe { libc::getegid() }.to_string();
         let build_root = environment.root_dir.to_string_lossy();
         let setup = apt::Setup {
             distro: &environment.distro,
-            mirror: apt_mirror,
-            archives,
-            services: environment.purpose == EnvironmentPurpose::Test,
+            mirror: apt.mirror.as_deref(),
+            sources: apt.sources,
+            archives: &apt.archives,
+            services: environment.purpose.allows_services(),
         };
         let setup_fingerprint = setup.fingerprint();
+        let lxd_profiles_key = lxd_profiles.join(",");
         let mut fingerprint_parts = vec![
             variant.binary(),
             ENVIRONMENT_SETUP_VERSION,
@@ -325,6 +595,13 @@ impl DriverLxd {
         if let Some(purpose) = environment.purpose.fingerprint_part() {
             fingerprint_parts.push(purpose);
         }
+        if nesting {
+            fingerprint_parts.push("nesting=true");
+        }
+        if !lxd_profiles_key.is_empty() {
+            fingerprint_parts.push("lxd-profiles");
+            fingerprint_parts.push(&lxd_profiles_key);
+        }
         let desired_fingerprint = environment_fingerprint(&fingerprint_parts);
 
         let mut base = Self {
@@ -333,13 +610,25 @@ impl DriverLxd {
             container_name: container_name.clone(),
             project,
             reused_environment: false,
+            image_created: None,
         };
 
         let container_entry = base.container_list_entry()?;
         let environment_matches = container_entry.is_some()
             && base.container_environment_fingerprint()?.as_deref() == Some(&desired_fingerprint);
-        let reusing_container = environment.persistence.reuses() && environment_matches;
+        let reusing_container =
+            !force_recreate && environment.persistence.reuses() && environment_matches;
         base.reused_environment = reusing_container;
+        if !reusing_container {
+            // Best-effort: if launching from a local prepared image, record its
+            // creation timestamp so `apt::refresh` skips redundant upgrades
+            // while the image is fresh.
+            base.image_created =
+                Self::find_local_image(variant, base.project.as_deref(), &base_image)
+                    .ok()
+                    .flatten()
+                    .and_then(|entry| Self::entry_created_at(&entry));
+        }
 
         let mut initialized_container = false;
         let setup_result = (|| -> anyhow::Result<()> {
@@ -367,8 +656,17 @@ impl DriverLxd {
                 }
 
                 let mut init = base.lxd_cmd("init");
+                // `lxc init` reads instance YAML from stdin whenever stdin is
+                // a non-TTY pipe, which deadlocks under `env launch --wait`.
+                init.stdin(Stdio::null());
                 if environment.persistence == crate::driver::Persistence::No {
                     init.arg("--ephemeral");
+                }
+                for profile in &lxd_profiles {
+                    init.args(["--profile", profile]);
+                }
+                if nesting {
+                    init.args(["--config", "security.nesting=true"]);
                 }
                 init.args([&base_image, &container_name]);
                 run_checked(
@@ -415,15 +713,19 @@ impl DriverLxd {
                 )?;
 
                 if matches!(environment.distro.distro, Distro::Ubuntu) {
-                    base.exec_in_container(
-                        &["cloud-init", "status", "--wait"],
-                        None,
-                        true,
-                        &[],
-                        Capture::NONE,
-                    )
-                    .map_err(|e| anyhow::anyhow!("Error waiting for cloud-init to finish: {e}"))?;
+                    base.wait_boot_ready(std::time::Duration::from_secs(30))?;
                 }
+            }
+
+            // Reconcile requested extra bind mounts (overlay devices, kept out of
+            // the container fingerprint so adding/changing mounts does not rebuild).
+            for mount in mounts {
+                base.add_or_replace_disk_device(
+                    &mount.device_name(),
+                    &mount.host_path,
+                    &mount.container_path,
+                    mount.readonly,
+                )?;
             }
 
             if !reusing_container {
@@ -483,6 +785,7 @@ impl DriverLxd {
             container_name: container_name_from_metadata(metadata),
             project,
             reused_environment: true,
+            image_created: None,
         })
     }
 
@@ -506,24 +809,13 @@ impl DriverLxd {
                 std::io::Error::new(std::io::ErrorKind::NotFound, "container not found")
             })?;
         let was_running = Self::is_entry_running(&entry);
-        if !was_running {
-            self.container_start().map_err(std::io::Error::other)?;
-        }
-        let result = action(self);
-        let stop_result = if was_running {
-            Ok(())
-        } else {
-            self.container_stop()
-        };
-        match (result, stop_result) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(e), Ok(())) => Err(e),
-            (Ok(_), Err(e)) => Err(std::io::Error::other(e)),
-            (Err(e), Err(stop_error)) => Err(std::io::Error::other(format!(
-                "{e}; also failed to stop {} container: {stop_error}",
-                self.variant.binary()
-            ))),
-        }
+        with_running_container(
+            self.variant.binary(),
+            was_running,
+            || self.container_start(),
+            || self.container_stop(),
+            || action(self),
+        )
     }
 
     fn exec_in_container(
@@ -534,6 +826,11 @@ impl DriverLxd {
         env_add: &[(&str, &str)],
         capture: Capture,
     ) -> std::io::Result<CommandResult> {
+        let capture = if capture == Capture::None {
+            Capture::ToStderr
+        } else {
+            capture
+        };
         self.exec(
             cmd,
             workdir,
@@ -552,8 +849,9 @@ impl DriverLxd {
         workdir: Option<&Path>,
         options: CommandOptions<'_>,
     ) -> std::io::Result<CommandResult> {
-        if !options.terminal {
-            println!("[{}] $ {}", self.container_name, cmd.join(" "));
+        if !options.terminal && (!options.capture.captures_stdout() || crate::output::is_verbose())
+        {
+            eprintln!("[{}] $ {}", self.container_name, cmd.join(" "));
         }
         let mut exec_cmd = self.lxd_cmd("exec");
         exec_cmd.arg(&self.container_name);
@@ -572,7 +870,34 @@ impl DriverLxd {
             exec_cmd.args(["--env", &format!("{key}={value}")]);
         }
         exec_cmd.arg("--").args(cmd);
-        subprocess::command(exec_cmd).capture(options.capture).run()
+        let builder = subprocess::command(exec_cmd).capture(options.capture);
+        match options.stdin {
+            Some(input) => builder.input(input).run(),
+            None => builder.run(),
+        }
+    }
+
+    /// Spawn an exec child directly inside this container with explicit stdin
+    /// and stdout wiring (stderr is always piped for error reporting).
+    fn spawn_exec(
+        &self,
+        cmd: &[&str],
+        user: Option<&str>,
+        stdin: Stdio,
+        stdout: Stdio,
+    ) -> std::io::Result<std::process::Child> {
+        let mut exec_cmd = self.lxd_cmd("exec");
+        exec_cmd.arg(&self.container_name);
+        if let Some(user) = user {
+            exec_cmd.args(Self::user_exec_args(&self.container_passwd(user)?));
+        }
+        exec_cmd
+            .arg("--")
+            .args(cmd)
+            .stdin(stdin)
+            .stdout(stdout)
+            .stderr(Stdio::piped());
+        exec_cmd.spawn()
     }
 
     fn container_passwd(&self, user: &str) -> std::io::Result<crate::driver::PasswdEntry> {
@@ -598,8 +923,12 @@ impl DriverLxd {
         as_root: bool,
         env_add: &[(&str, &str)],
     ) -> std::io::Result<()> {
-        let result = self.exec_in_container(cmd, workdir, as_root, env_add, Capture::NONE)?;
+        let capture = provisioning_capture();
+        let result = self.exec_in_container(cmd, workdir, as_root, env_add, capture)?;
         if result.exit_code != 0 {
+            if capture == Capture::Merged {
+                replay_stderr(result.stdout.as_deref());
+            }
             return Err(std::io::Error::other(format!(
                 "{} exec failed with exit code {}",
                 self.variant.binary(),
@@ -621,9 +950,11 @@ impl EnvironmentDriver for DriverLxd {
         cwd: &Path,
         options: CommandOptions<'_>,
     ) -> std::io::Result<CommandResult> {
-        let container_path = self
-            .translate_path_in_container(cwd)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        let workdir = match options.container_cwd {
+            Some(explicit) => Workdir::Container(explicit),
+            None => Workdir::Host(cwd),
+        };
+        let container_path = self.environment.resolve_workdir(workdir)?;
         if !options.terminal {
             return self.exec(cmd, Some(&container_path), options);
         }
@@ -651,13 +982,18 @@ impl EnvironmentDriver for DriverLxd {
         self.reused_environment
     }
 
-    fn interactive_shell(&self, cwd: &Path, user: Option<&str>) -> std::io::Result<i32> {
+    fn packages_refreshed_at(&self) -> Option<SystemTime> {
+        self.image_created
+    }
+
+    fn interactive_shell(&self, cwd: Workdir<'_>, user: Option<&str>) -> std::io::Result<i32> {
         self.with_running_container(|driver| {
             let shell = driver.container_passwd(user.unwrap_or("root"))?.shell;
+            let container_path = driver.environment.resolve_workdir(cwd)?;
             driver
-                .run_command(
+                .exec(
                     &[&shell],
-                    cwd,
+                    Some(&container_path),
                     CommandOptions {
                         user,
                         terminal: true,
@@ -666,6 +1002,92 @@ impl EnvironmentDriver for DriverLxd {
                 )
                 .map(|result| result.exit_code)
         })
+    }
+
+    fn push_file(
+        &self,
+        local: &Path,
+        remote: &str,
+        recursive: bool,
+        user: Option<&str>,
+    ) -> anyhow::Result<()> {
+        self.with_running_container(|driver| {
+            crate::driver::push_via_tar(local, remote, recursive, user, |cmd, u, stdin, stdout| {
+                driver.spawn_exec(cmd, u, stdin, stdout)
+            })
+            .map_err(std::io::Error::other)
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()> {
+        self.with_running_container(|driver| {
+            crate::driver::pull_via_tar(remote, local, recursive, |cmd, u, stdin, stdout| {
+                driver.spawn_exec(cmd, u, stdin, stdout)
+            })
+            .map_err(std::io::Error::other)
+        })
+        .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    fn add_mount(
+        &self,
+        name: &str,
+        host: &Path,
+        container_path: &str,
+        readonly: bool,
+    ) -> anyhow::Result<()> {
+        if !container_path.starts_with('/') {
+            anyhow::bail!("container mount path '{container_path}' must be absolute");
+        }
+        self.add_or_replace_disk_device(name, host, container_path, readonly)
+    }
+
+    fn remove_mount(&self, name: &str) -> anyhow::Result<()> {
+        run_checked(
+            self.lxd_cmd("config")
+                .args(["device", "remove", &self.container_name, name]),
+            &format!(
+                "removing mount '{name}' from {} container",
+                self.variant.binary()
+            ),
+        )
+    }
+
+    fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
+        let Some(entry) = self.container_list_entry()? else {
+            anyhow::bail!(
+                "{} container {} not found",
+                self.variant.binary(),
+                self.container_name
+            );
+        };
+        let mut mounts = Vec::new();
+        if let Some(devices) = entry.get("devices").and_then(|v| v.as_object()) {
+            for (name, spec) in devices {
+                if spec.get("type").and_then(|v| v.as_str()) != Some("disk") {
+                    continue;
+                }
+                let Some(source) = spec.get("source").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let Some(path) = spec.get("path").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let readonly = spec
+                    .get("readonly")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|v| v == "true");
+                mounts.push(AttachedMount {
+                    name: name.clone(),
+                    host_path: PathBuf::from(source),
+                    container_path: path.to_string(),
+                    readonly,
+                });
+            }
+        }
+        mounts.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(mounts)
     }
 
     fn driver_type(&self) -> DriverType {
@@ -685,6 +1107,100 @@ impl EnvironmentDriver for DriverLxd {
             Ok(None) => ResourceStatus::Absent,
             Err(_) => ResourceStatus::Unreachable,
         }
+    }
+
+    fn resource_state(&self) -> anyhow::Result<ResourceState> {
+        let Some(entry) = self.container_list_entry()? else {
+            return Ok(ResourceState::default());
+        };
+        let running = Self::is_entry_running(&entry);
+        let address = running
+            .then(|| Self::entry_global_address(&entry))
+            .flatten();
+        Ok(ResourceState { running, address })
+    }
+
+    fn start_resource(&self) -> anyhow::Result<()> {
+        let entry = self.container_list_entry()?.ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} container {} not found",
+                self.variant.binary(),
+                self.container_name
+            )
+        })?;
+        if !Self::is_entry_running(&entry) {
+            self.container_start()?;
+        }
+        Ok(())
+    }
+
+    fn wait_ready(
+        &self,
+        conditions: &[StartupReadiness],
+        timeout: std::time::Duration,
+    ) -> anyhow::Result<()> {
+        wait_container_ready(
+            conditions,
+            timeout,
+            |t| self.wait_boot_ready(t),
+            |t| self.wait_network_ready(t),
+        )
+    }
+
+    fn stop_resource(&self) -> anyhow::Result<()> {
+        let entry = self.container_list_entry()?.ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} container {} not found",
+                self.variant.binary(),
+                self.container_name
+            )
+        })?;
+        if Self::is_entry_running(&entry) {
+            self.container_stop()?;
+        }
+        Ok(())
+    }
+
+    fn publish_image(&self, image_name: &str, force: bool) -> anyhow::Result<()> {
+        if !force
+            && Self::find_local_image(self.variant, self.project.as_deref(), image_name)?.is_some()
+        {
+            anyhow::bail!(
+                "{} image '{image_name}' already exists; pass --force to replace it",
+                self.variant.binary()
+            );
+        }
+        let entry = self.container_list_entry()?.ok_or_else(|| {
+            anyhow::anyhow!(
+                "{} container {} not found",
+                self.variant.binary(),
+                self.container_name
+            )
+        })?;
+        let was_running = Self::is_entry_running(&entry);
+        if was_running {
+            self.container_stop()?;
+        }
+        // Snapshot the container filesystem via `lxc publish`. `--compression none`
+        // keeps publish/launch near-instant on local storage pools.
+        let mut cmd = self.lxd_cmd("publish");
+        cmd.arg(&self.container_name)
+            .args(["--alias", image_name, "--compression", "none"]);
+        if force {
+            cmd.arg("--reuse");
+        }
+        let publish_result = run_checked(
+            &mut cmd,
+            &format!(
+                "publishing {} container {} as image '{image_name}'",
+                self.variant.binary(),
+                self.container_name
+            ),
+        );
+        if was_running {
+            let _ = self.container_start();
+        }
+        publish_result
     }
 
     fn destroy_resource(&self) -> anyhow::Result<()> {

@@ -42,6 +42,7 @@ pub struct Cli {
         global = true,
         value_enum,
         default_value_t = ColorChoice::Auto,
+        help_heading = "Global",
         help = "configure output coloring"
     )]
     pub color: ColorChoice,
@@ -51,6 +52,7 @@ pub struct Cli {
         long,
         global = true,
         action = clap::ArgAction::SetTrue,
+        help_heading = "Global",
         help = "Stream verbose driver and provisioning command output"
     )]
     pub verbose: bool,
@@ -300,6 +302,7 @@ pub struct DockerArgs {
     #[arg(
         id = "docker-base-image",
         long = "driver-docker-base-image",
+        help_heading = "Environment & Driver",
         help = "If passed will override the base image for the current build"
     )]
     pub base_image: Option<String>,
@@ -310,12 +313,14 @@ pub struct LxdArgs {
     #[arg(
         id = "lxd-base-image",
         long = "driver-lxd-base-image",
+        help_heading = "Environment & Driver",
         help = "Override the base image (image alias) for the LXD/Incus container"
     )]
     pub base_image: Option<String>,
 
     #[arg(
         long = "driver-lxd-project",
+        help_heading = "Environment & Driver",
         help = "LXD/Incus project to register the container in"
     )]
     pub project: Option<String>,
@@ -324,6 +329,7 @@ pub struct LxdArgs {
         id = "lxd-profiles",
         long = "driver-lxd-profile",
         value_name = "PROFILE",
+        help_heading = "Environment & Driver",
         help = "LXD/Incus profile to attach to the container (repeatable)"
     )]
     pub profiles: Vec<String>,
@@ -338,12 +344,14 @@ pub struct EnvironmentArgs {
         num_args = 0..=1,
         default_missing_value = "always",
         action = clap::ArgAction::Set,
-        help = "How long the environment outlives this run: 'on-failure' (the default) keeps it when the command fails, 'always' keeps it after every run, 'no' tears it down. A bare --persistent means 'always'. A failed run that keeps the environment prints `debmagic env shell --id <id>`."
+        help_heading = "Environment & Driver",
+        help = "Keep the environment 'always' (default for launch), 'on-failure' (default for build/test), or 'no'. A bare --persistent means 'always'. Launch requires --wait unless the environment is kept always."
     )]
     pub persistent: Option<crate::driver::Persistence>,
 
     #[arg(
         long = "base-image",
+        help_heading = "Environment & Driver",
         help = "Override the base image for the selected container driver (shorthand for --driver-<driver>-base-image)"
     )]
     pub base_image: Option<String>,
@@ -354,6 +362,7 @@ pub struct EnvironmentArgs {
         default_missing_value = "true",
         action = clap::ArgAction::Set,
         value_parser = BoolishValueParser::new(),
+        help_heading = "Environment & Driver",
         help = "Enable nested container support (security.nesting=true on LXD/Incus). Bare --nesting means yes"
     )]
     pub nesting: Option<bool>,
@@ -363,8 +372,9 @@ pub struct EnvironmentArgs {
         num_args = 0..=1,
         default_missing_value = "yes",
         action = clap::ArgAction::Set,
-        value_name = "MODE",
-        help = "Launch a virtual machine instead of a container on LXD/Incus: 'auto' (default: VM only when needed, e.g. isolation-machine tests), 'yes', or 'no'. Bare --vm means yes"
+        value_name = "AUTO|YES|NO",
+        help_heading = "Environment & Driver",
+        help = "Virtual machine mode on LXD/Incus: 'auto' (default: launches a VM in `debmagic test` when debian/tests/control requires isolation-machine, container otherwise), 'yes' (bare --vm), or 'no'"
     )]
     pub vm: Option<crate::driver::driver_lxd::VmMode>,
 
@@ -376,6 +386,7 @@ pub struct EnvironmentArgs {
 
     #[arg(
         long = "apt-mirror",
+        help_heading = "Apt & Packages",
         help = "Apt mirror URL to use inside the environment instead of the default archive.ubuntu.com/security.ubuntu.com/deb.debian.org, e.g. http://my-mirror.example/ubuntu. Ignored by the bare driver."
     )]
     pub apt_mirror: Option<String>,
@@ -386,6 +397,7 @@ pub struct EnvironmentArgs {
         default_missing_value = "true",
         action = clap::ArgAction::Set,
         value_parser = BoolishValueParser::new(),
+        help_heading = "Apt & Packages",
         help = "Enable deb-src apt sources inside the environment. Bare --deb-src means yes. Ignored by the bare driver."
     )]
     pub deb_src: Option<bool>,
@@ -396,6 +408,7 @@ pub struct EnvironmentArgs {
         default_missing_value = "true",
         action = clap::ArgAction::Set,
         value_name = "PACKAGES",
+        help_heading = "Apt & Packages",
         help = "Take packages from the suite the release's updates migrate from (e.g. '<release>-proposed'): all newer ones, or only the comma-separated PACKAGES (binary names, 'src:<source>' or globs), like --pin <package>/proposed. 'no' disables it. Ignored by the bare driver."
     )]
     pub proposed: Option<Selection>,
@@ -406,6 +419,7 @@ pub struct EnvironmentArgs {
         default_missing_value = "true",
         action = clap::ArgAction::Set,
         value_name = "PACKAGES",
+        help_heading = "Apt & Packages",
         help = "Take packages from Debian experimental for an unstable or testing environment: those nothing else provides, or only the comma-separated PACKAGES, like --pin <package>/experimental. 'no' disables it. Ignored by the bare driver."
     )]
     pub experimental: Option<Selection>,
@@ -415,7 +429,8 @@ pub struct EnvironmentArgs {
         short = 'p',
         value_name = "PACKAGE[=VERSION][/ARCHIVE]",
         value_parser = parse_install_package,
-        help = "Install an extra binary PACKAGE (optional =VERSION and/or /ARCHIVE: 'release', 'proposed', 'experimental', or an extra --archive / ppa:<owner>/<name>). Repeatable. Ignored by the bare driver."
+        help_heading = "Apt & Packages",
+        help = "Install an extra binary PACKAGE (optional =VERSION and/or /ARCHIVE: 'archive', 'release', 'updates', 'security', 'proposed', 'experimental', or an extra --archive / ppa:<owner>/<name>). Repeatable. Ignored by the bare driver."
     )]
     pub with_packages: Vec<PackageInstallSpec>,
 
@@ -423,7 +438,8 @@ pub struct EnvironmentArgs {
         long = "pin",
         value_name = "PATTERN[=VERSION][/ARCHIVE]",
         value_parser = parse_package,
-        help = "Pin PATTERN (a binary package, 'src:<source>' for all its binaries, or a glob) to VERSION or ARCHIVE without force-installing it. Naming the tested package makes `debmagic test` test that archive build. Repeatable. Ignored by the bare driver."
+        help_heading = "Apt & Packages",
+        help = "Pin PATTERN (a binary package, 'src:<source>' for all its binaries, or a glob) to VERSION or ARCHIVE ('archive', 'release', 'updates', 'security', 'proposed', 'experimental', or an extra --archive) without force-installing it. In `debmagic test`, naming this package tests that archive build instead of local .debs. Repeatable. Ignored by the bare driver."
     )]
     pub pins: Vec<(String, PackageSettings)>,
 
@@ -431,12 +447,14 @@ pub struct EnvironmentArgs {
         long = "archive",
         value_name = "[NAME=]SPEC",
         value_parser = crate::apt::parse_archive_arg,
+        help_heading = "Apt & Packages",
         help = "Add an archive: a PPA as 'ppa:<owner>/<name>[@<suite>]', the suite defaulting to the target Ubuntu release. NAME (by default SPEC) is the ARCHIVE of --with/--pin; without packages picked from it, apt takes all newer ones from it. Repeatable. Ignored by the bare driver."
     )]
     pub archives: Vec<(String, String)>,
 
     #[arg(
         long = "apt-update-age",
+        help_heading = "Apt & Packages",
         help = "When a persistent environment runs 'apt-get update/upgrade' again: 'now' (every run), 'never' (only on first creation), or a maximum age of the last upgrade like '1d' (the default), '12h', '30m'. Defaults to the 'apt_update_age' setting in the config file. Ignored by the bare driver."
     )]
     pub apt_update_age: Option<RefreshPolicy>,
@@ -447,6 +465,7 @@ pub struct EnvironmentArgs {
 pub struct SignArgs {
     #[arg(
         long = "sign-key",
+        help_heading = "Signing",
         help = "GPG key ID/email to sign with. Defaults to the 'sign.key' setting in the config file, or the Changed-By/Maintainer address of the file being signed if unset."
     )]
     pub sign_key: Option<String>,
@@ -454,12 +473,14 @@ pub struct SignArgs {
     #[arg(
         long = "sign-tool",
         value_enum,
+        help_heading = "Signing",
         help = "OpenPGP implementation to sign with: 'gpg' (default), 'sequoia' (sq), or 'custom' (uses --sign-command). Defaults to the 'sign.tool' setting in the config file."
     )]
     pub sign_tool: Option<SignTool>,
 
     #[arg(
         long = "sign-command",
+        help_heading = "Signing",
         help = "Custom signing command for --sign-tool custom, run without a shell. Supports {file}, {key} and {email} placeholders; writes the clearsigned result to stdout. Defaults to the 'sign.sign_command' setting in the config file."
     )]
     pub sign_command: Option<String>,
@@ -494,6 +515,13 @@ pub struct CommonBuildArgs {
     #[arg(
         short,
         long,
+        help = "Output directory for the package artifacts (relative paths resolve against the current working directory)"
+    )]
+    pub output_dir: Option<PathBuf>,
+
+    #[arg(
+        short,
+        long,
         num_args = 0..=1,
         default_missing_value = "true",
         action = clap::ArgAction::Set,
@@ -503,60 +531,10 @@ pub struct CommonBuildArgs {
     pub incremental: Option<bool>,
 
     #[arg(
-        short,
-        long,
-        help = "Build driver type. Defaults to the 'driver' key in debmagic.toml; without either, source-only builds use 'bare', since those need no build-deps or compilation."
-    )]
-    pub driver: Option<DriverType>,
-
-    #[arg(
         long = "source-sync",
         help = "Which source files are staged into the build tree: 'tracked' stages git-tracked files including uncommitted changes and warns about untracked files (default), 'committed' additionally fails if the worktree is dirty, 'worktree' stages everything that is not git-ignored. Defaults to the 'source_sync_mode' setting in the config file."
     )]
     pub source_sync: Option<SourceSyncMode>,
-
-    #[command(flatten)]
-    pub environment: EnvironmentArgs,
-
-    #[arg(
-        long = "env",
-        value_name = "ID_OR_NAME",
-        help = "Run the build inside an existing named or identified Environment (see `debmagic env list`)"
-    )]
-    pub env: Option<String>,
-
-    #[arg(
-        long,
-        help = "Target distribution to build for, overriding the changelog's (e.g. 'trixie', 'noble', or a suite declared in base_images). If not provided, use the single distro from changelog."
-    )]
-    pub distro: Option<String>,
-
-    #[arg(
-        long = "bare-ignore-release",
-        help = "With the bare driver, build even though the target distro differs from the host's os-release. The host must still provide the build dependencies itself."
-    )]
-    pub bare_ignore_release: bool,
-
-    #[arg(
-        long = "host-arch-variant",
-        help = "Build for a dpkg architecture variant (e.g. 'amd64v3' on Ubuntu), like dpkg-buildpackage's --host-arch-variant. Sets DEB_HOST_ARCH_VARIANT for the build, which makes the Ubuntu vendor hook append the variant's -march= flags and names the .changes file after the variant. Defaults to the 'host_arch_variant' setting in the config file."
-    )]
-    pub host_arch_variant: Option<String>,
-
-    #[arg(
-        long,
-        value_enum,
-        num_args = 0..=1,
-        default_missing_value = "auto",
-        help = "Sign the resulting .changes/.dsc/.buildinfo after building: 'auto' (the default when passed without a value) signs what is unsigned and skips what our key already signed, 'keep' keeps any existing signature, 'force' always re-signs, 'no' never signs. Without --sign, source builds sign if 'build.sign_source' (default yes) and binary builds if 'build.sign_binary' (default no) is set, with the 'sign.source' mode (auto if unset), but only when a signing key is configured."
-    )]
-    pub sign: Option<SignMode>,
-
-    #[command(flatten)]
-    pub signing: SignArgs,
-
-    #[command(flatten)]
-    pub notify: NotifyArgs,
 
     #[arg(
         long,
@@ -567,15 +545,11 @@ pub struct CommonBuildArgs {
     )]
     pub clean: Option<bool>,
 
-    #[command(flatten)]
-    pub common: CommonCli,
-
     #[arg(
-        short,
-        long,
-        help = "Output directory for the package artifacts (relative paths resolve against the current working directory)"
+        long = "host-arch-variant",
+        help = "Build for a dpkg architecture variant (e.g. 'amd64v3' on Ubuntu), like dpkg-buildpackage's --host-arch-variant. Sets DEB_HOST_ARCH_VARIANT for the build, which makes the Ubuntu vendor hook append the variant's -march= flags and names the .changes file after the variant. Defaults to the 'host_arch_variant' setting in the config file."
     )]
-    pub output_dir: Option<PathBuf>,
+    pub host_arch_variant: Option<String>,
 
     #[arg(
         long = "changes-option",
@@ -595,6 +569,58 @@ pub struct CommonBuildArgs {
         help = "Emit machine-readable build summary JSON on stdout (routes build logs to stderr)"
     )]
     pub json: bool,
+
+    #[arg(
+        long,
+        value_enum,
+        num_args = 0..=1,
+        default_missing_value = "auto",
+        help_heading = "Signing",
+        help = "Sign the resulting .changes/.dsc/.buildinfo after building: 'auto' (the default when passed without a value) signs what is unsigned and skips what our key already signed, 'keep' keeps any existing signature, 'force' always re-signs, 'no' never signs. Without --sign, source builds sign if 'build.sign_source' (default yes) and binary builds if 'build.sign_binary' (default no) is set, with the 'sign.source' mode (auto if unset), but only when a signing key is configured."
+    )]
+    pub sign: Option<SignMode>,
+
+    #[command(flatten)]
+    pub signing: SignArgs,
+
+    #[arg(
+        short,
+        long,
+        help_heading = "Environment & Driver",
+        help = "Build driver type. Defaults to the 'driver' key in debmagic.toml; without either, source-only builds use 'bare', since those need no build-deps or compilation."
+    )]
+    pub driver: Option<DriverType>,
+
+    #[arg(
+        long,
+        help_heading = "Environment & Driver",
+        help = "Target distribution to build for, overriding the changelog's (e.g. 'trixie', 'noble', or a suite declared in base_images). If not provided, use the single distro from changelog."
+    )]
+    pub distro: Option<String>,
+
+    #[arg(
+        long = "env",
+        value_name = "ID_OR_NAME",
+        help_heading = "Environment & Driver",
+        help = "Run the build inside an existing named or identified Environment (see `debmagic env list`)"
+    )]
+    pub env: Option<String>,
+
+    #[arg(
+        long = "bare-ignore-release",
+        help_heading = "Environment & Driver",
+        help = "With the bare driver, build even though the target distro differs from the host's os-release. The host must still provide the build dependencies itself."
+    )]
+    pub bare_ignore_release: bool,
+
+    #[command(flatten)]
+    pub environment: EnvironmentArgs,
+
+    #[command(flatten)]
+    pub notify: NotifyArgs,
+
+    #[command(flatten)]
+    pub common: CommonCli,
 }
 
 #[derive(Args, Debug)]
@@ -615,9 +641,6 @@ pub enum BuildTarget {
 
 #[derive(Args, Debug)]
 pub struct BinaryTargetArgs {
-    #[command(flatten)]
-    pub build: CommonBuildArgs,
-
     #[arg(
         long = "debug-symbols",
         num_args = 0..=1,
@@ -636,13 +659,13 @@ pub struct BinaryTargetArgs {
         help = "Run the package's test suite during the build. Defaults to the 'run_test' setting in the config file (true if unset); --test=no exports DEB_BUILD_OPTIONS=nocheck and the nocheck build profile, so tests and test-only build dependencies are skipped."
     )]
     pub test: Option<bool>,
+
+    #[command(flatten)]
+    pub build: CommonBuildArgs,
 }
 
 #[derive(Args, Debug)]
 pub struct SourceTargetArgs {
-    #[command(flatten)]
-    pub build: CommonBuildArgs,
-
     #[arg(
         long = "include-orig",
         value_enum,
@@ -650,6 +673,9 @@ pub struct SourceTargetArgs {
         help = "Include the orig tarball in the source upload: 'auto' (default) includes it only when the archive cannot have it yet (a new upstream version or a deltarebase onto Debian), 'yes' always, 'no' never"
     )]
     pub include_orig: IncludeOrig,
+
+    #[command(flatten)]
+    pub build: CommonBuildArgs,
 }
 
 #[derive(Args, Debug, Clone, Default)]
@@ -1147,34 +1173,11 @@ pub struct EnvImageBuildArgs {
 #[derive(Args, Debug)]
 pub struct TestSubcommandArgs {
     #[arg(
-        short,
-        long,
-        help = "Driver type for the test environment. Defaults to the driver recorded on the prior binary-build Invocation."
+        long = "test-name",
+        value_name = "NAME",
+        help = "Run only the named autopkgtest test from debian/tests/control (repeatable)"
     )]
-    pub driver: Option<DriverType>,
-
-    #[command(flatten)]
-    pub environment: EnvironmentArgs,
-
-    #[arg(
-        long = "env",
-        value_name = "ID_OR_NAME",
-        help = "Run tests inside an existing named or identified Environment (see `debmagic env list`)"
-    )]
-    pub env: Option<String>,
-
-    #[arg(
-        long,
-        help = "Override the target distribution for the test environment. Defaults to the distro of the prior binary-build Invocation, not the changelog."
-    )]
-    pub distro: Option<String>,
-
-    #[arg(
-        long,
-        action = clap::ArgAction::SetTrue,
-        help = "Treat skipped tests and 'no tests declared' as failures (exit code 2)"
-    )]
-    pub strict: bool,
+    pub test_names: Vec<String>,
 
     #[arg(
         long,
@@ -1183,44 +1186,11 @@ pub struct TestSubcommandArgs {
     pub changes: Option<PathBuf>,
 
     #[arg(
-        long = "controller-location",
-        value_enum,
-        help = "Where the autopkgtest controller runs: 'host' (default), 'isolated' (sibling controller container), or 'in-testbed' (null backend inside the testbed). Defaults to 'test.controller_location' in debmagic.toml"
+        long,
+        action = clap::ArgAction::SetTrue,
+        help = "Treat skipped tests and 'no tests declared' as failures (exit code 2)"
     )]
-    pub controller_location: Option<crate::config::ControllerLocation>,
-
-    #[arg(
-        long = "launch-command",
-        value_name = "CMD",
-        help = "Command to invoke autopkgtest (binary name, path to a git checkout's runner/autopkgtest, or 'mount:<host-dir>:<cmd>' for --controller-location=isolated). Defaults to 'test.launch_command'"
-    )]
-    pub launch_command: Option<String>,
-
-    #[arg(
-        long = "controller-driver",
-        help = "Driver for the sibling controller container when --controller-location=isolated. Defaults to 'test.controller_driver' or the testbed driver"
-    )]
-    pub controller_driver: Option<DriverType>,
-
-    #[arg(
-        long = "controller-image",
-        help = "Base image for the sibling controller container when --controller-location=isolated. Defaults to 'test.controller_image'"
-    )]
-    pub controller_image: Option<String>,
-
-    #[arg(
-        long = "capability",
-        value_name = "CAP",
-        help = "Declare an additional autopkgtest capability (e.g. 'isolation-container', 'reboot'; repeatable). Useful with --driver bare inside an externally managed container/VM"
-    )]
-    pub capabilities: Vec<String>,
-
-    #[arg(
-        long = "test-name",
-        value_name = "NAME",
-        help = "Run only the named autopkgtest test from debian/tests/control (repeatable)"
-    )]
-    pub test_names: Vec<String>,
+    pub strict: bool,
 
     #[arg(
         long = "shell-fail",
@@ -1244,11 +1214,76 @@ pub struct TestSubcommandArgs {
     pub json: bool,
 
     #[arg(
+        long = "controller-location",
+        value_enum,
+        help_heading = "Controller",
+        help = "Where the autopkgtest controller runs: 'host' (default), 'isolated' (sibling controller container), or 'in-testbed' (null backend inside the testbed). Defaults to 'test.controller_location' in debmagic.toml"
+    )]
+    pub controller_location: Option<crate::config::ControllerLocation>,
+
+    #[arg(
+        long = "launch-command",
+        value_name = "CMD",
+        help_heading = "Controller",
+        help = "Command to invoke autopkgtest (binary name, path to a git checkout's runner/autopkgtest, or 'mount:<host-dir>:<cmd>' for --controller-location=isolated). Defaults to 'test.launch_command'"
+    )]
+    pub launch_command: Option<String>,
+
+    #[arg(
+        long = "controller-driver",
+        help_heading = "Controller",
+        help = "Driver for the sibling controller container when --controller-location=isolated. Defaults to 'test.controller_driver' or the testbed driver"
+    )]
+    pub controller_driver: Option<DriverType>,
+
+    #[arg(
+        long = "controller-image",
+        help_heading = "Controller",
+        help = "Base image for the sibling controller container when --controller-location=isolated. Defaults to 'test.controller_image'"
+    )]
+    pub controller_image: Option<String>,
+
+    #[arg(
+        long = "capability",
+        value_name = "CAP",
+        help_heading = "Controller",
+        help = "Declare an additional autopkgtest capability (e.g. 'isolation-container', 'reboot'; repeatable). Useful with --driver bare inside an externally managed container/VM"
+    )]
+    pub capabilities: Vec<String>,
+
+    #[arg(
         long,
         action = clap::ArgAction::SetTrue,
+        help_heading = "Controller",
         help = "Allow running tests with the bare driver, which executes autopkgtest as root on the host"
     )]
     pub allow_host_test: bool,
+
+    #[arg(
+        short,
+        long,
+        help_heading = "Environment & Driver",
+        help = "Driver type for the test environment. Defaults to the driver recorded on the prior binary-build Invocation."
+    )]
+    pub driver: Option<DriverType>,
+
+    #[arg(
+        long,
+        help_heading = "Environment & Driver",
+        help = "Override the target distribution for the test environment. Defaults to the distro of the prior binary-build Invocation, not the changelog."
+    )]
+    pub distro: Option<String>,
+
+    #[arg(
+        long = "env",
+        value_name = "ID_OR_NAME",
+        help_heading = "Environment & Driver",
+        help = "Run in an existing Environment and select binaries for its distro, keeping its build trees intact (see `debmagic env list`)"
+    )]
+    pub env: Option<String>,
+
+    #[command(flatten)]
+    pub environment: EnvironmentArgs,
 
     #[command(flatten)]
     pub notify: NotifyArgs,
@@ -1602,9 +1637,9 @@ mod tests {
 
     #[test_case(&[], None; "absent")]
     #[test_case(&["--vm"], Some(crate::driver::driver_lxd::VmMode::Yes); "bare flag")]
+    #[test_case(&["--vm=auto"], Some(crate::driver::driver_lxd::VmMode::Auto); "auto")]
     #[test_case(&["--vm=yes"], Some(crate::driver::driver_lxd::VmMode::Yes); "yes")]
     #[test_case(&["--vm=no"], Some(crate::driver::driver_lxd::VmMode::No); "no")]
-    #[test_case(&["--vm=auto"], Some(crate::driver::driver_lxd::VmMode::Auto); "auto")]
     fn vm_flag(args: &[&str], expected: Option<crate::driver::driver_lxd::VmMode>) {
         let parsed = parse_test(args);
         assert_eq!(parsed.environment.vm, expected);

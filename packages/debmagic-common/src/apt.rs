@@ -17,10 +17,13 @@ const DEBIAN_SECURITY_ARCHIVE: &str = "http://deb.debian.org/debian-security";
 const UBUNTU_ARCHIVE: &str = "http://archive.ubuntu.com/ubuntu";
 const UBUNTU_PORTS_ARCHIVE: &str = "http://ports.ubuntu.com/ubuntu-ports";
 const RELEASE: &str = "release";
+const UPDATES: &str = "updates";
+const SECURITY: &str = "security";
+const ARCHIVE: &str = "archive";
 const PROPOSED: &str = "proposed";
 const EXPERIMENTAL: &str = "experimental";
 /// The archives a package can be taken from.
-const ARCHIVES: &[&str] = &[RELEASE, PROPOSED, EXPERIMENTAL];
+const ARCHIVES: &[&str] = &[ARCHIVE, RELEASE, UPDATES, SECURITY, PROPOSED, EXPERIMENTAL];
 
 /// How a build environment installs the packages matching an apt
 /// preferences pattern: a binary package name, `src:<source>` for all its
@@ -28,8 +31,10 @@ const ARCHIVES: &[&str] = &[RELEASE, PROPOSED, EXPERIMENTAL];
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PackageSettings {
-    /// The archive to take it from: `release` (with its updates),
-    /// `proposed` or `experimental`.
+    /// The archive/pocket to take it from: `archive` (release + `-updates` +
+    /// `-security`), `release` (GA pocket only), `updates` (`-updates` only),
+    /// `security` (`-security` only), `proposed`, `experimental`, or a named
+    /// extra archive.
     pub from: Option<String>,
     /// The version to install, even if older, from whichever archive in use
     /// has it.
@@ -511,6 +516,12 @@ impl Archives {
                 Some(PROPOSED) if proposed_suite(distro).is_none() => {
                     bail!("{release} has no proposed suite to take {pattern} from")
                 }
+                Some(UPDATES) if updates_suite(distro).is_none() => {
+                    bail!("{release} has no updates pocket to take {pattern} from")
+                }
+                Some(SECURITY) if security_suite(distro).is_none() => {
+                    bail!("{release} has no security pocket to take {pattern} from")
+                }
                 _ => {}
             }
         }
@@ -619,21 +630,44 @@ fn debian_components(version: &str) -> &'static [&'static str] {
     }
 }
 
-/// The suites of the release: its pockets, or unstable for Debian's
-/// rolling ones.
-fn release_suites(distro: &DistroVersion) -> Vec<String> {
+/// The GA release suite (without `-updates` or `-security`), or `unstable`
+/// for Debian's rolling suites.
+fn base_release_suite(distro: &DistroVersion) -> String {
     let codename = distro.codename.as_str();
     if distro.distro == Distro::Debian && DEBIAN_UNSTABLE.contains(&codename) {
-        let base = if is_experimental(distro) {
-            "unstable"
+        if is_experimental(distro) {
+            "unstable".to_string()
         } else {
-            codename
-        };
-        return vec![base.to_string()];
+            codename.to_string()
+        }
+    } else {
+        codename.to_string()
     }
-    ["", "-updates", "-security"]
-        .map(|pocket| format!("{codename}{pocket}"))
-        .to_vec()
+}
+
+fn updates_suite(distro: &DistroVersion) -> Option<String> {
+    let codename = distro.codename.as_str();
+    if distro.distro == Distro::Debian && DEBIAN_UNSTABLE.contains(&codename) {
+        return None;
+    }
+    Some(format!("{codename}-updates"))
+}
+
+fn security_suite(distro: &DistroVersion) -> Option<String> {
+    let codename = distro.codename.as_str();
+    if distro.distro == Distro::Debian && DEBIAN_UNSTABLE.contains(&codename) {
+        return None;
+    }
+    Some(format!("{codename}-security"))
+}
+
+/// The suites of the release: its pockets (`<codename>`, `-updates`,
+/// `-security`), or `unstable` for Debian's rolling ones.
+fn release_suites(distro: &DistroVersion) -> Vec<String> {
+    let mut suites = vec![base_release_suite(distro)];
+    suites.extend(updates_suite(distro));
+    suites.extend(security_suite(distro));
+    suites
 }
 
 /// The suite updates of the release migrate from, `None` for unstable
@@ -702,7 +736,10 @@ fn archive_pins(distro: &DistroVersion, archives: &Archives, archive: &str) -> V
     let suites = match archive {
         PROPOSED => proposed_suite(distro).into_iter().collect(),
         EXPERIMENTAL => vec![EXPERIMENTAL.to_string()],
-        RELEASE => release_suites(distro),
+        ARCHIVE => release_suites(distro),
+        RELEASE => vec![base_release_suite(distro)],
+        UPDATES => updates_suite(distro).into_iter().collect(),
+        SECURITY => security_suite(distro).into_iter().collect(),
         _ => {
             let extra = archives.extra.iter().filter(|extra| extra.name == archive);
             return extra.map(|extra| extra.pin.clone()).collect();
@@ -855,6 +892,8 @@ mod tests {
     #[test_case("noble", "src:foo/experimental" ; "ubuntu")]
     #[test_case("trixie", "src:foo/experimental" ; "debian stable")]
     #[test_case("unstable", "src:foo/proposed" ; "proposed of unstable")]
+    #[test_case("unstable", "src:foo/updates" ; "updates of unstable")]
+    #[test_case("unstable", "src:foo/security" ; "security of unstable")]
     #[test_case("noble", "src:foo/backports" ; "unknown archive")]
     fn archives_reject(name: &str, spec: &str) {
         let packages = [parse_package(spec).unwrap()].into();
@@ -881,9 +920,9 @@ mod tests {
     }
 
     #[test]
-    fn ubuntu_package_from_the_release_is_pinned_to_all_its_pockets() {
+    fn ubuntu_package_pocket_pins_distinguish_archive_release_updates_and_security() {
         let noble = distro("noble");
-        let extra = archives(&noble, true, &["src:foo/release", "libbar1=2.0"]);
+        let extra = archives(&noble, true, &["src:foo/archive", "libbar1=2.0"]);
         assert_eq!(
             preferences_file(&noble, &extra).unwrap(),
             "Package: libbar1\nPin: version 2.0\nPin-Priority: 1001\n\n\
@@ -892,8 +931,20 @@ mod tests {
              Package: src:foo\nPin: release a=noble-security\nPin-Priority: 990\n\n\
              Package: *\nPin: release a=noble-proposed\nPin-Priority: 500\n"
         );
-        let release_only = archives(&noble, false, &["src:foo/release"]);
-        assert!(!release_only.adds_suites());
+        let archive_only = archives(&noble, false, &["src:foo/archive"]);
+        assert!(!archive_only.adds_suites());
+
+        let pockets = archives(
+            &noble,
+            false,
+            &["pkg-ga/release", "pkg-upd/updates", "pkg-sec/security"],
+        );
+        assert_eq!(
+            preferences_file(&noble, &pockets).unwrap(),
+            "Package: pkg-ga\nPin: release a=noble\nPin-Priority: 990\n\n\
+             Package: pkg-sec\nPin: release a=noble-security\nPin-Priority: 990\n\n\
+             Package: pkg-upd\nPin: release a=noble-updates\nPin-Priority: 990\n"
+        );
     }
 
     #[test]

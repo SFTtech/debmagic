@@ -78,15 +78,18 @@ impl<'a> ClaimedEnvironment<'a> {
     /// A fresh Host root is staged before the Driver is created, because
     /// container Drivers bind-mount it. A reused one gets its Driver first,
     /// so the Driver can reset the root from inside the Environment.
-    async fn acquire(
+    async fn acquire<StageFn>(
         registry: &'a Registry,
         environment: Environment,
         driver_config: &'a DriverConfig,
         apt: &'a AptPlan,
         overrides: &DriverOverrides,
         root_policy: HostRootPolicy,
-        stage: impl FnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
-    ) -> anyhow::Result<Self> {
+        stage: StageFn,
+    ) -> anyhow::Result<Self>
+    where
+        StageFn: AsyncFnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+    {
         let planned = planned_driver_metadata(&environment, driver_config, overrides);
         let previous = begin_environment(registry, &environment, Process::current(), &planned)
             .await?
@@ -96,27 +99,35 @@ impl<'a> ClaimedEnvironment<'a> {
             && environment.persistence.reuses()
             && environment.root_dir.exists()
         {
-            let claimed =
-                Self::create_driver(registry, environment, driver_config, apt, overrides).await?;
-            if let Err(error) = claimed.prepare_reused_root(root_policy, stage) {
+            let claimed = Self::create_driver(
+                registry,
+                environment,
+                driver_config,
+                apt,
+                overrides,
+                previous.as_ref(),
+            )
+            .await?;
+            if let Err(error) = claimed.prepare_reused_root(root_policy, stage).await {
                 return claimed.abort(error).await;
             }
             return Ok(claimed);
         }
 
-        let prepared =
+        let prepared = async {
             remove_environment_root(&environment.root_dir, driver_config, previous.as_ref())
-                .and_then(|()| {
-                    environment
-                        .create_dirs()
-                        .context("failed to create Environment directories")
-                })
-                .and_then(|()| stage(&environment, None));
+                .await?;
+            environment
+                .create_dirs()
+                .context("failed to create Environment directories")?;
+            stage(&environment, None).await
+        }
+        .await;
         if let Err(error) = prepared {
             abandon_claim(registry, &environment, driver_config, false).await;
             return Err(error);
         }
-        Self::create_driver(registry, environment, driver_config, apt, overrides).await
+        Self::create_driver(registry, environment, driver_config, apt, overrides, None).await
     }
 
     pub fn environment(&self) -> &Environment {
@@ -169,22 +180,11 @@ impl<'a> ClaimedEnvironment<'a> {
         driver_config: &'a DriverConfig,
         apt: &'a AptPlan,
         overrides: &DriverOverrides,
+        previous: Option<&crate::driver::EnvironmentMetadata>,
     ) -> anyhow::Result<Self> {
-        let env_for_create = environment.clone();
-        let cfg_for_create = driver_config.clone();
-        let apt_for_create = apt.clone();
-        let overrides_for_create = overrides.clone();
-        let create_result = tokio::task::spawn_blocking(move || {
-            crate::driver::create_driver(
-                &env_for_create,
-                &cfg_for_create,
-                &apt_for_create,
-                &overrides_for_create,
-            )
-        })
-        .await
-        .context("driver creation task panicked")?;
-        let (driver, setup_state) = match create_result {
+        let create_result =
+            crate::driver::create_driver(&environment, driver_config, apt, overrides).await;
+        let (driver, mut setup_state) = match create_result {
             Ok(pair) => pair,
             Err(error) => {
                 abandon_claim(registry, &environment, driver_config, true).await;
@@ -193,6 +193,16 @@ impl<'a> ClaimedEnvironment<'a> {
                 );
             }
         };
+        // Reusing a container leaves unmentioned mounts attached. An ordinary
+        // --mount replacing the checkout must not inherit its cwd preference.
+        if driver.reused_environment() && setup_state.source_mount_target.is_none() {
+            setup_state.source_mount_target = previous
+                .and_then(|row| {
+                    crate::driver::EnvironmentSetupState::from_metadata(&row.driver_metadata)
+                })
+                .and_then(|state| state.source_mount_target)
+                .filter(|target| !overrides.mounts.iter().any(|m| m.container_path == *target));
+        }
         // Best effort: the claim already recorded the planned Driver metadata,
         // which is enough to find the resource.
         if let Err(error) =
@@ -251,9 +261,7 @@ impl<'a> ClaimedEnvironment<'a> {
             Some(image_refreshed_at) => image_refreshed_at,
             None => {
                 crate::output::step("Upgrading the packages in the Environment");
-                crate::subprocess::run_blocking(|| {
-                    crate::apt::refresh(self.driver.as_ref(), &self.environment.root_dir)
-                })?;
+                crate::apt::refresh(self.driver.as_ref(), &self.environment.root_dir).await?;
                 std::time::SystemTime::now()
             }
         };
@@ -267,11 +275,14 @@ impl<'a> ClaimedEnvironment<'a> {
         Ok(())
     }
 
-    fn prepare_reused_root(
+    async fn prepare_reused_root<StageFn>(
         &self,
         root_policy: HostRootPolicy,
-        stage: impl FnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
+        stage: StageFn,
+    ) -> anyhow::Result<()>
+    where
+        StageFn: AsyncFnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+    {
         enum Action {
             Reset,
             Keep,
@@ -293,6 +304,7 @@ impl<'a> ClaimedEnvironment<'a> {
             Action::Reset => {
                 self.driver
                     .reset_root()
+                    .await
                     .context("failed to reset the Host root of the reused Environment")?;
             }
             Action::ResetStage(stage_dir) => {
@@ -304,6 +316,7 @@ impl<'a> ClaimedEnvironment<'a> {
                             true,
                             &[],
                         )
+                        .await
                         .context("failed to reset the source stage directory")?;
                 }
             }
@@ -312,7 +325,7 @@ impl<'a> ClaimedEnvironment<'a> {
         self.environment
             .create_dirs()
             .context("failed to create Environment directories")?;
-        stage(&self.environment, Some(&self.driver))
+        stage(&self.environment, Some(&self.driver)).await
     }
 }
 
@@ -355,22 +368,38 @@ pub struct CommandCompletion<T> {
 }
 
 /// Hint printed when a failed build or TestRun kept its Environment.
-pub fn inspection_hint(environment_id: &str) -> String {
-    format!("Get a shell with `debmagic env shell --id {environment_id}`")
+fn inspection_hint(environment: &Environment, kind: InvocationKind) -> String {
+    let label = environment.name.clone().unwrap_or_else(|| environment.id());
+    // A reused Environment may default to a build tree or checkout instead.
+    let cwd = if kind == InvocationKind::Test {
+        let path = environment
+            .resolve_workdir(crate::driver::Workdir::Host(&environment.test_source_dir()))
+            .expect("test sources are staged under the Environment root");
+        format!(
+            " --cwd {}",
+            crate::apt::shell_quote(&path.to_string_lossy())
+        )
+    } else {
+        String::new()
+    };
+    format!("Get a shell with `debmagic env shell --id {label}{cwd}`")
 }
 
 /// Acquire an Environment and return a live [`ClaimedEnvironment`] whose
 /// lifecycle the caller drives explicitly (provision, wait/keep, or finish).
 #[allow(clippy::too_many_arguments)]
-pub async fn acquire_environment<'a>(
+pub async fn acquire_environment<'a, StageFn>(
     registry: &'a Registry,
     environment: Environment,
     driver_config: &'a DriverConfig,
     apt: &'a AptPlan,
     overrides: &DriverOverrides,
     root_policy: HostRootPolicy,
-    stage: impl FnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
-) -> anyhow::Result<ClaimedEnvironment<'a>> {
+    stage: StageFn,
+) -> anyhow::Result<ClaimedEnvironment<'a>>
+where
+    StageFn: AsyncFnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+{
     ClaimedEnvironment::acquire(
         registry,
         environment,
@@ -383,19 +412,17 @@ pub async fn acquire_environment<'a>(
     .await
 }
 
-/// Open `environment` via its Driver and apply `during` on a blocking thread.
-async fn with_reattached_driver<T>(
+/// Open `environment` via its Driver and apply `during`.
+async fn with_reattached_driver<T, DuringFn>(
     driver_config: &DriverConfig,
     metadata: EnvironmentMetadata,
-    during: impl FnOnce(&Driver) -> anyhow::Result<T>,
-) -> anyhow::Result<T> {
-    let driver_config_owned = driver_config.clone();
-    let driver = tokio::task::spawn_blocking(move || {
-        create_driver_from_metadata(&driver_config_owned, &metadata)
-    })
-    .await
-    .context("reattaching to Environment driver panicked")??;
-    crate::subprocess::run_blocking(|| during(&driver))
+    during: DuringFn,
+) -> anyhow::Result<T>
+where
+    DuringFn: AsyncFnOnce(&Driver) -> anyhow::Result<T>,
+{
+    let driver = create_driver_from_metadata(driver_config, &metadata)?;
+    during(&driver).await
 }
 
 /// Ensure a registered Environment is Live (returning its assessment), failing
@@ -664,14 +691,17 @@ impl<'a> ClaimedEnvironment<'a> {
     /// reattach to its Driver without recreating it, prepare its Host root,
     /// run `command`, record the Invocation, and release ownership without
     /// destroying the Environment.
-    async fn acquire_existing(
+    async fn acquire_existing<StageFn>(
         registry: &'a Registry,
         registered: &RegisteredEnvironment,
         driver_config: &'a DriverConfig,
         apt: &'a AptPlan,
         root_policy: HostRootPolicy,
-        stage: impl FnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
-    ) -> anyhow::Result<Self> {
+        stage: StageFn,
+    ) -> anyhow::Result<Self>
+    where
+        StageFn: AsyncFnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+    {
         let id = registered.environment.id();
         claim_existing(registry, driver_config, registered).await?;
         let live_attachments = reap_attachments(registry, &id).await?;
@@ -682,16 +712,14 @@ impl<'a> ClaimedEnvironment<'a> {
                  (`debmagic env shell`); exit them first"
             );
         }
-        let driver = match crate::subprocess::run_blocking(|| {
-            create_driver_from_metadata(driver_config, &registered.metadata())
-        }) {
+        let driver = match create_driver_from_metadata(driver_config, &registered.metadata()) {
             Ok(driver) => driver,
             Err(error) => {
                 let _ = release(registry, &id).await;
                 return Err(error.context(format!("reattaching to Environment {id} failed")));
             }
         };
-        if let Err(error) = crate::subprocess::run_blocking(|| driver.start_resource()) {
+        if let Err(error) = driver.start_resource().await {
             let _ = release(registry, &id).await;
             return Err(error.context(format!("starting Environment {id} failed")));
         }
@@ -709,7 +737,7 @@ impl<'a> ClaimedEnvironment<'a> {
                 .abort(error.context("upgrading the packages in the Environment failed"))
                 .await;
         }
-        if let Err(error) = claimed.prepare_reused_root(root_policy, stage) {
+        if let Err(error) = claimed.prepare_reused_root(root_policy, stage).await {
             return claimed.abort(error).await;
         }
         Ok(claimed)
@@ -737,60 +765,39 @@ impl<'a> ClaimedEnvironment<'a> {
     }
 }
 
-/// Block until stdin reaches EOF or SIGINT/SIGTERM arrives. Used by
-/// `debmagic env launch --wait` and `debmagic env keep` so an external
-/// controller (or terminal) holds an exclusive lease whose lifetime is tied
-/// to the pipe/process.
-pub async fn wait_until_released() {
-    use std::io::Read;
-    use std::sync::atomic::{AtomicBool, Ordering};
+/// Install the signal handlers before announcing the lease to its caller.
+async fn wait_until_released<T>(
+    announce: impl AsyncFnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    use std::io::Write;
+    use tokio::signal::unix::{SignalKind, signal};
 
-    static SIGNALED: AtomicBool = AtomicBool::new(false);
-    SIGNALED.store(false, Ordering::SeqCst);
+    let mut interrupt = signal(SignalKind::interrupt()).context("listening for SIGINT failed")?;
+    let mut terminate = signal(SignalKind::terminate()).context("listening for SIGTERM failed")?;
 
-    extern "C" fn handle_signal(_: libc::c_int) {
-        SIGNALED.store(true, Ordering::SeqCst);
-    }
-
-    // Install SIGINT/SIGTERM handlers without SA_RESTART so a blocking read on
-    // stdin returns EINTR immediately on signal delivery.
-    #[cfg(unix)]
-    let previous_handlers = unsafe {
-        let mut action: libc::sigaction = std::mem::zeroed();
-        action.sa_sigaction = handle_signal as *const () as usize;
-        libc::sigemptyset(&mut action.sa_mask);
-        action.sa_flags = 0;
-
-        let mut old_int: libc::sigaction = std::mem::zeroed();
-        let mut old_term: libc::sigaction = std::mem::zeroed();
-        libc::sigaction(libc::SIGINT, &action, &mut old_int);
-        libc::sigaction(libc::SIGTERM, &action, &mut old_term);
-        (old_int, old_term)
-    };
-
-    let _ = tokio::task::spawn_blocking(|| {
-        let mut stdin = std::io::stdin().lock();
-        let mut buf = [0u8; 256];
-        while !SIGNALED.load(Ordering::SeqCst) {
-            match stdin.read(&mut buf) {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
-                    if SIGNALED.load(Ordering::SeqCst) {
-                        break;
-                    }
-                }
-                Err(_) => break,
-            }
+    // Tokio's stdin read cannot be cancelled: runtime shutdown would still
+    // block on the pipe after a signal. A dedicated reader can exit with the CLI.
+    let (tx, eof) = tokio::sync::oneshot::channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = tx.send(std::io::copy(
+                &mut std::io::stdin().lock(),
+                &mut std::io::sink(),
+            ));
+        })
+        .context("starting the lease stdin reader failed")?;
+    let value = announce().await?;
+    std::io::stdout()
+        .flush()
+        .context("flushing the lease announcement failed")?;
+    tokio::select! {
+        result = eof => {
+            result.context("lease stdin reader stopped")?.context("reading lease stdin failed")?;
         }
-    })
-    .await;
-
-    #[cfg(unix)]
-    unsafe {
-        libc::sigaction(libc::SIGINT, &previous_handlers.0, std::ptr::null_mut());
-        libc::sigaction(libc::SIGTERM, &previous_handlers.1, std::ptr::null_mut());
+        _ = interrupt.recv() => {}
+        _ = terminate.recv() => {}
     }
+    Ok(value)
 }
 
 /// Claim `environment`, stage it, run `command`, and on a completion record
@@ -800,18 +807,22 @@ pub async fn wait_until_released() {
 /// Environment id, package name, and source directory on the Invocation come
 /// from the Environment.
 #[allow(clippy::too_many_arguments)]
-pub async fn claim_command<T>(
+pub async fn claim_command<T, StageFn, CmdFn>(
     registry: &Registry,
     environment: Environment,
     driver_config: &DriverConfig,
     apt: &AptPlan,
     overrides: &DriverOverrides,
     root_policy: HostRootPolicy,
-    stage: impl FnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+    stage: StageFn,
     kind: InvocationKind,
     package_version: &str,
-    command: impl FnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<T>>,
-) -> anyhow::Result<T> {
+    command: CmdFn,
+) -> anyhow::Result<T>
+where
+    StageFn: AsyncFnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+    CmdFn: AsyncFnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<T>>,
+{
     let claimed = ClaimedEnvironment::acquire(
         registry,
         environment,
@@ -837,19 +848,23 @@ pub async fn claim_command<T>(
 /// Like [`claim_command`], but targets an existing Environment selected
 /// explicitly via `--env <id|name>` (preserving it on completion).
 #[allow(clippy::too_many_arguments)]
-pub async fn claim_existing_command<T>(
+pub async fn claim_existing_command<T, StageFn, CmdFn>(
     registry: &Registry,
     registered: &RegisteredEnvironment,
     driver_config: &DriverConfig,
     apt: &AptPlan,
     root_policy: HostRootPolicy,
-    stage: impl FnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+    stage: StageFn,
     invocation_source_dir: &std::path::Path,
     invocation_package_name: &str,
     kind: InvocationKind,
     package_version: &str,
-    command: impl FnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<T>>,
-) -> anyhow::Result<T> {
+    command: CmdFn,
+) -> anyhow::Result<T>
+where
+    StageFn: AsyncFnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+    CmdFn: AsyncFnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<T>>,
+{
     let claimed = ClaimedEnvironment::acquire_existing(
         registry,
         registered,
@@ -871,16 +886,19 @@ pub async fn claim_existing_command<T>(
     .await
 }
 
-async fn run_claimed_command<T>(
+async fn run_claimed_command<T, CmdFn>(
     registry: &Registry,
     mut claimed: ClaimedEnvironment<'_>,
     source_dir_override: Option<&std::path::Path>,
     package_name_override: Option<&str>,
     kind: InvocationKind,
     package_version: &str,
-    command: impl FnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<T>>,
-) -> anyhow::Result<T> {
-    let completion = match command(&claimed) {
+    command: CmdFn,
+) -> anyhow::Result<T>
+where
+    CmdFn: AsyncFnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<T>>,
+{
+    let completion = match command(&claimed).await {
         Ok(completion) => completion,
         Err(error) => return claimed.abort(error).await,
     };
@@ -901,7 +919,7 @@ async fn run_claimed_command<T>(
         driver: Some(environment.driver),
         success: completion.success,
         changes_path: completion.changes_path.clone(),
-        environment_id: Some(environment_id.clone()),
+        environment_id: Some(environment_id),
     };
     if let Err(error) = registry.record_invocation(&invocation).await {
         eprintln!("Warning: failed to record Invocation: {error:#}");
@@ -912,11 +930,7 @@ async fn run_claimed_command<T>(
             eprintln!("{line}");
         }
         if claimed.preserve_on_finish || environment.persistence.reuses() {
-            let label = environment
-                .name
-                .as_deref()
-                .unwrap_or(environment_id.as_str());
-            eprintln!("{}", inspection_hint(label));
+            eprintln!("{}", inspection_hint(environment, kind));
             claimed.keep_after_failure = true;
         }
     }
@@ -1140,7 +1154,7 @@ async fn abandon_claim(
     let id = environment.id();
     let destroy = environment.persistence != Persistence::Always
         && !driver_attempted
-        && match remove_environment_root(&environment.root_dir, driver_config, None) {
+        && match remove_environment_root(&environment.root_dir, driver_config, None).await {
             Ok(()) => true,
             Err(error) => {
                 eprintln!("Warning: failed to remove the Host root of {id}: {error:#}");
@@ -1227,29 +1241,24 @@ pub async fn assess_environment(
         && attachments == 0;
     let root_gone = !registered.environment.root_dir.exists();
 
-    let driver_config_owned = driver_config.clone();
     let metadata = registered.metadata();
-    let (status, state) = tokio::task::spawn_blocking(move || {
-        match create_driver_from_metadata(&driver_config_owned, &metadata) {
-            Err(_) if leftover || root_gone => (EnvironmentStatus::Stale, ResourceState::default()),
-            Err(_) => (EnvironmentStatus::Unreachable, ResourceState::default()),
-            Ok(driver) => match driver.probe_resource() {
-                ResourceStatus::Unreachable => {
-                    (EnvironmentStatus::Unreachable, ResourceState::default())
-                }
-                ResourceStatus::Absent => (EnvironmentStatus::Stale, ResourceState::default()),
-                ResourceStatus::Present if leftover || root_gone => {
-                    (EnvironmentStatus::Stale, ResourceState::default())
-                }
-                ResourceStatus::Present => {
-                    let state = driver.resource_state().unwrap_or_default();
-                    (EnvironmentStatus::Live, state)
-                }
-            },
-        }
-    })
-    .await
-    .context("assessing Environment driver state panicked")?;
+    let (status, state) = match create_driver_from_metadata(driver_config, &metadata) {
+        Err(_) if leftover || root_gone => (EnvironmentStatus::Stale, ResourceState::default()),
+        Err(_) => (EnvironmentStatus::Unreachable, ResourceState::default()),
+        Ok(driver) => match driver.probe_resource().await {
+            ResourceStatus::Unreachable => {
+                (EnvironmentStatus::Unreachable, ResourceState::default())
+            }
+            ResourceStatus::Absent => (EnvironmentStatus::Stale, ResourceState::default()),
+            ResourceStatus::Present if leftover || root_gone => {
+                (EnvironmentStatus::Stale, ResourceState::default())
+            }
+            ResourceStatus::Present => {
+                let state = driver.resource_state().await.unwrap_or_default();
+                (EnvironmentStatus::Live, state)
+            }
+        },
+    };
     Ok(AssessedEnvironment {
         status,
         attachments,
@@ -1260,13 +1269,16 @@ pub async fn assess_environment(
 /// Assess a Live Environment, verify no active Attachment is open on it,
 /// reattach its Driver, and run `during`. Used for operations that stop or
 /// snapshot the container (`stop`, `publish`).
-pub async fn with_unattached_environment<T>(
+pub async fn with_unattached_environment<T, DuringFn>(
     registry: &Registry,
     driver_config: &DriverConfig,
     registered: &RegisteredEnvironment,
     action_gerund: &str,
-    during: impl FnOnce(&Driver) -> anyhow::Result<T>,
-) -> anyhow::Result<T> {
+    during: DuringFn,
+) -> anyhow::Result<T>
+where
+    DuringFn: AsyncFnOnce(&Driver) -> anyhow::Result<T>,
+{
     let id = registered.environment.id();
     let assessed = require_live(registry, driver_config, registered).await?;
     if assessed.attachments > 0 {
@@ -1334,14 +1346,15 @@ pub async fn shell_environment(
     user: Option<&str>,
     cwd: Option<&str>,
 ) -> anyhow::Result<i32> {
-    let host_default = shell_cwd(&registered.environment);
-    let workdir = match cwd {
+    let (host_default, container_cwd) = shell_cwd(registered, cwd);
+    let workdir = match container_cwd.as_deref() {
         Some(path) => crate::driver::Workdir::Container(path),
         None => crate::driver::Workdir::Host(&host_default),
     };
-    with_attached_environment(registry, driver_config, registered, |driver| {
+    with_attached_environment(registry, driver_config, registered, async |driver| {
         driver
             .interactive_shell(workdir, user)
+            .await
             .map_err(|error| anyhow::anyhow!("interactive shell failed: {error}"))
     })
     .await
@@ -1358,19 +1371,21 @@ pub async fn exec_environment(
     env_add: &[(&str, &str)],
     command: &[&str],
 ) -> anyhow::Result<i32> {
-    with_attached_environment(registry, driver_config, registered, |driver| {
+    let (host_cwd, container_cwd) = shell_cwd(registered, cwd);
+    with_attached_environment(registry, driver_config, registered, async |driver| {
         driver
             .run_command(
                 command,
-                &shell_cwd(&registered.environment),
+                &host_cwd,
                 crate::driver::CommandOptions {
                     user,
                     env_add,
-                    container_cwd: cwd,
+                    container_cwd: container_cwd.as_deref(),
                     terminal: true,
                     ..Default::default()
                 },
             )
+            .await
             .map(|result| result.exit_code)
             .map_err(|error| anyhow::anyhow!("executing command failed: {error}"))
     })
@@ -1378,12 +1393,15 @@ pub async fn exec_environment(
 }
 
 /// Assess a Live Environment, hold an Attachment around `during`, then release it.
-pub async fn with_attached_environment<T>(
+pub async fn with_attached_environment<T, DuringFn>(
     registry: &Registry,
     driver_config: &DriverConfig,
     registered: &RegisteredEnvironment,
-    during: impl FnOnce(&Driver) -> anyhow::Result<T>,
-) -> anyhow::Result<T> {
+    during: DuringFn,
+) -> anyhow::Result<T>
+where
+    DuringFn: AsyncFnOnce(&Driver) -> anyhow::Result<T>,
+{
     let id = registered.environment.id();
     require_live(registry, driver_config, registered).await?;
 
@@ -1399,19 +1417,23 @@ pub async fn with_attached_environment<T>(
 
 /// Where a shell or direct command starts. Binary and source builds stage into
 /// sibling trees; the binary tree is the iteration workflow, with the source
-/// tree as fallback. Environments staged only by the Environment module
-/// itself use [`Environment::staged_source_dir`].
-fn shell_cwd(environment: &Environment) -> std::path::PathBuf {
+/// tree as fallback. Before a build, only `--mount-source` opts into working
+/// directly in the checkout.
+fn shell_cwd(registered: &RegisteredEnvironment, cwd: Option<&str>) -> (PathBuf, Option<String>) {
+    let environment = &registered.environment;
     let work_dir = environment.work_dir();
+    if let Some(path) = cwd {
+        return (work_dir, Some(path.to_string()));
+    }
     let binary = work_dir.join(format!("{}-binary", environment.package_identifier));
     let source = work_dir.join(format!("{}-source", environment.package_identifier));
     if binary.is_dir() {
-        return binary;
+        return (binary, None);
     }
     if source.is_dir() {
-        return source;
+        return (source, None);
     }
-    // When `--env` was used to build/test a different package than the env was
+    // When `--env` was used to build a different package than the env was
     // launched for, fall back to a unique `*-binary` / `*-source` tree in work_dir.
     if let Ok(entries) = std::fs::read_dir(&work_dir) {
         let mut dirs: Vec<std::path::PathBuf> = entries
@@ -1430,11 +1452,19 @@ fn shell_cwd(environment: &Environment) -> std::path::PathBuf {
                 })
                 .collect();
             if matching.len() == 1 {
-                return matching[0].clone();
+                return (matching[0].clone(), None);
             }
         }
     }
-    environment.staged_source_dir()
+    let mounted = crate::driver::EnvironmentSetupState::from_metadata(registered.driver_metadata())
+        .and_then(|state| state.source_mount_target);
+    let test_tree = environment.test_source_dir();
+    if test_tree.is_dir()
+        && (mounted.is_none() || environment.purpose == crate::driver::EnvironmentPurpose::Test)
+    {
+        return (test_tree, None);
+    }
+    (environment.staged_source_dir(), mounted)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1486,9 +1516,7 @@ pub async fn claim_and_destroy(
 
     let force = when == DestroyWhen::Always;
     let metadata = claimed.metadata();
-    let driver = match crate::subprocess::run_blocking(|| {
-        create_driver_from_metadata(driver_config, &metadata)
-    }) {
+    let driver = match create_driver_from_metadata(driver_config, &metadata) {
         Ok(driver) => Some(driver),
         Err(error) if force => {
             eprintln!(
@@ -1521,26 +1549,25 @@ async fn destroy_claimed(
     force: bool,
 ) -> anyhow::Result<()> {
     let id = metadata.environment.id();
-    crate::subprocess::run_blocking(|| {
-        if let Some(driver) = driver {
-            if let Err(error) = driver.reset_root() {
-                eprintln!("Warning: failed to reset the Host root of {id} before destroy: {error}");
-            }
-            if let Err(error) = driver.destroy_resource() {
-                if !force {
-                    return Err(error.context(format!(
-                        "failed to destroy the Driver resource of Environment {id}"
-                    )));
-                }
-                eprintln!("Warning: failed to destroy the Driver resource of {id}: {error}");
-            }
+    if let Some(driver) = driver {
+        if let Err(error) = driver.reset_root().await {
+            eprintln!("Warning: failed to reset the Host root of {id} before destroy: {error}");
         }
-        remove_environment_root(
-            &metadata.environment.root_dir,
-            driver_config,
-            Some(metadata),
-        )
-    })?;
+        if let Err(error) = driver.destroy_resource().await {
+            if !force {
+                return Err(error.context(format!(
+                    "failed to destroy the Driver resource of Environment {id}"
+                )));
+            }
+            eprintln!("Warning: failed to destroy the Driver resource of {id}: {error}");
+        }
+    }
+    remove_environment_root(
+        &metadata.environment.root_dir,
+        driver_config,
+        Some(metadata),
+    )
+    .await?;
     delete_if_owned(registry, &id).await
 }
 
@@ -1682,6 +1709,37 @@ mod tests {
             owner: None,
             destroying: false,
         }
+    }
+
+    #[test]
+    fn shell_and_exec_use_only_an_explicit_source_mount_before_staging() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut row = registered(sample_environment(dir.path(), EnvironmentPurpose::Build));
+        let mount = MountSpec::parse(".:/custom:ro", dir.path())?;
+        let mut overrides = DriverOverrides {
+            mounts: vec![mount.clone()],
+            ..Default::default()
+        };
+        for expected in [None, Some("/custom")] {
+            let setup = crate::driver::EnvironmentSetupState::from_creation(
+                &row.environment,
+                &DriverConfig::default(),
+                &AptPlan::default(),
+                &overrides,
+            );
+            row.driver_metadata.insert(
+                crate::driver::SETUP_STATE_KEY.into(),
+                setup.to_json().unwrap(),
+            );
+            assert_eq!(shell_cwd(&row, None).1.as_deref(), expected);
+            overrides.source_mount = overrides.mounts.pop();
+        }
+
+        let binary = row.environment.work_dir().join("pkg-1.0-binary");
+        std::fs::create_dir_all(&binary)?;
+        assert_eq!(shell_cwd(&row, None), (binary, None));
+        assert_eq!(shell_cwd(&row, Some("/tmp")).1.as_deref(), Some("/tmp"));
+        Ok(())
     }
 
     #[tokio::test]
@@ -2280,7 +2338,7 @@ mod teardown_tests {
             &fixture.registry,
             &DriverConfig::default(),
             &registered,
-            |_driver| {
+            async |_driver| {
                 attached = Some(registered.environment.id());
                 Ok(3)
             },
@@ -2321,6 +2379,7 @@ mod teardown_tests {
 
 #[cfg(test)]
 mod claimed_environment_tests {
+    use super::registry::tests::sample_environment;
     use super::*;
     use crate::build_intent::BuildKind;
     use crate::driver::{DriverType, EnvironmentPurpose};
@@ -2371,7 +2430,7 @@ mod claimed_environment_tests {
             &self,
             environment: Environment,
             root_policy: HostRootPolicy,
-            stage: impl FnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
+            stage: impl AsyncFnOnce(&Environment, Option<&Driver>) -> anyhow::Result<()>,
         ) -> anyhow::Result<ClaimedEnvironment<'_>> {
             ClaimedEnvironment::acquire(
                 &self.registry,
@@ -2411,7 +2470,7 @@ mod claimed_environment_tests {
             .acquire(
                 environment.clone(),
                 HostRootPolicy::Reset,
-                |environment, _| write_staged_file(environment),
+                async |environment, _| write_staged_file(environment),
             )
             .await?;
         assert!(staged_file(claimed.environment()).is_file());
@@ -2434,7 +2493,7 @@ mod claimed_environment_tests {
             .acquire(
                 environment.clone(),
                 HostRootPolicy::Reset,
-                |environment, _| {
+                async |environment, _| {
                     write_staged_file(environment)?;
                     anyhow::bail!("staging failed")
                 },
@@ -2453,7 +2512,7 @@ mod claimed_environment_tests {
             .acquire(
                 environment.clone(),
                 HostRootPolicy::Reset,
-                |environment, _| write_staged_file(environment),
+                async |environment, _| write_staged_file(environment),
             )
             .await?
             .finish()
@@ -2471,24 +2530,23 @@ mod claimed_environment_tests {
         let keep = || HostRootPolicy::KeepIncremental {
             manifest: manifest.clone(),
         };
-        let no_stage = |_: &Environment, _: Option<&Driver>| Ok(());
 
         fixture
-            .acquire(environment.clone(), keep(), |environment, _| {
+            .acquire(environment.clone(), keep(), async |environment, _| {
                 write_staged_file(environment)
             })
             .await?
             .finish()
             .await?;
         fixture
-            .acquire(environment.clone(), keep(), no_stage)
+            .acquire(environment.clone(), keep(), async |_, _| Ok(()))
             .await?
             .finish()
             .await?;
         assert!(!staged_file(&environment).exists(), "no manifest: reset");
 
         fixture
-            .acquire(environment.clone(), keep(), |environment, _| {
+            .acquire(environment.clone(), keep(), async |environment, _| {
                 write_staged_file(environment)
             })
             .await?
@@ -2496,14 +2554,16 @@ mod claimed_environment_tests {
             .await?;
         std::fs::write(&manifest, "")?;
         fixture
-            .acquire(environment.clone(), keep(), no_stage)
+            .acquire(environment.clone(), keep(), async |_, _| Ok(()))
             .await?
             .finish()
             .await?;
         assert!(staged_file(&environment).is_file(), "manifest: kept");
 
         fixture
-            .acquire(environment.clone(), HostRootPolicy::Reset, no_stage)
+            .acquire(environment.clone(), HostRootPolicy::Reset, async |_, _| {
+                Ok(())
+            })
             .await?
             .finish()
             .await?;
@@ -2523,13 +2583,13 @@ mod claimed_environment_tests {
             .acquire(
                 environment.clone(),
                 HostRootPolicy::Reset,
-                |environment, _| write_staged_file(environment),
+                async |environment, _| write_staged_file(environment),
             )
             .await?
             .finish()
             .await?;
         let result = fixture
-            .acquire(environment.clone(), HostRootPolicy::Reset, |_, _| {
+            .acquire(environment.clone(), HostRootPolicy::Reset, async |_, _| {
                 anyhow::bail!("staging failed")
             })
             .await;
@@ -2543,7 +2603,7 @@ mod claimed_environment_tests {
     async fn claim(
         fixture: &Fixture,
         environment: Environment,
-        command: impl FnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<()>>,
+        command: impl AsyncFnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<CommandCompletion<()>>,
     ) -> anyhow::Result<()> {
         claim_command(
             &fixture.registry,
@@ -2552,7 +2612,7 @@ mod claimed_environment_tests {
             &fixture.apt,
             &fixture.overrides,
             HostRootPolicy::Reset,
-            |_, _| Ok(()),
+            async |_, _| Ok(()),
             SOURCE_BUILD,
             "9.9",
             command,
@@ -2576,7 +2636,10 @@ mod claimed_environment_tests {
     async fn claim_command_records_a_successful_completion() -> anyhow::Result<()> {
         let fixture = Fixture::new().await;
         let environment = fixture.environment(Persistence::No);
-        claim(&fixture, environment.clone(), |_| Ok(completion(Ok(())))).await?;
+        claim(&fixture, environment.clone(), async |_| {
+            Ok(completion(Ok(())))
+        })
+        .await?;
         let rows = fixture
             .registry
             .invocations_for_source(&environment.source_dir)
@@ -2597,7 +2660,7 @@ mod claimed_environment_tests {
     async fn claim_command_records_a_failed_completion() -> anyhow::Result<()> {
         let fixture = Fixture::new().await;
         let environment = fixture.environment(Persistence::No);
-        let error = claim(&fixture, environment.clone(), |_| {
+        let error = claim(&fixture, environment.clone(), async |_| {
             Ok(completion(Err(anyhow::anyhow!("build failed"))))
         })
         .await
@@ -2619,9 +2682,11 @@ mod claimed_environment_tests {
     -> anyhow::Result<()> {
         let fixture = Fixture::new().await;
         let environment = fixture.environment(Persistence::No);
-        let error = claim(&fixture, environment.clone(), |_| anyhow::bail!("stopped"))
-            .await
-            .unwrap_err();
+        let error = claim(&fixture, environment.clone(), async |_| {
+            anyhow::bail!("stopped")
+        })
+        .await
+        .unwrap_err();
         assert!(error.to_string().contains("stopped"));
         let rows = fixture
             .registry
@@ -2637,7 +2702,10 @@ mod claimed_environment_tests {
     async fn on_failure_success_tears_the_environment_down() -> anyhow::Result<()> {
         let fixture = Fixture::new().await;
         let environment = fixture.environment(Persistence::OnFailure);
-        claim(&fixture, environment.clone(), |_| Ok(completion(Ok(())))).await?;
+        claim(&fixture, environment.clone(), async |_| {
+            Ok(completion(Ok(())))
+        })
+        .await?;
         assert!(!environment.root_dir.exists());
         assert_eq!(fixture.owner(&environment).await, None);
         Ok(())
@@ -2647,7 +2715,7 @@ mod claimed_environment_tests {
     async fn on_failure_command_failure_keeps_the_environment() -> anyhow::Result<()> {
         let fixture = Fixture::new().await;
         let environment = fixture.environment(Persistence::OnFailure);
-        let error = claim(&fixture, environment.clone(), |_| {
+        let error = claim(&fixture, environment.clone(), async |_| {
             Ok(completion(Err(anyhow::anyhow!("build failed"))))
         })
         .await
@@ -2659,10 +2727,21 @@ mod claimed_environment_tests {
     }
 
     #[test]
-    fn inspection_hint_names_the_environment() {
+    fn inspection_hint_selects_the_test_tree_even_in_a_build_environment() {
+        let mut env = sample_environment(Path::new("/src/a"), EnvironmentPurpose::Build)
+            .with_name("bld-abc".into(), Path::new("/local envs"));
         assert_eq!(
-            inspection_hint("bld-abc"),
+            inspection_hint(&env, InvocationKind::Build(BuildKind::Binary)),
             "Get a shell with `debmagic env shell --id bld-abc`"
+        );
+        assert_eq!(
+            inspection_hint(&env, InvocationKind::Test),
+            "Get a shell with `debmagic env shell --id bld-abc --cwd /debmagic/autopkgtest/source`"
+        );
+        env.driver = DriverType::Bare;
+        assert!(
+            inspection_hint(&env, InvocationKind::Test)
+                .contains(&format!("--cwd '{}'", env.test_source_dir().display()))
         );
     }
 
@@ -2840,7 +2919,7 @@ mod claimed_environment_tests {
             &fixture.apt,
             &fixture.overrides,
             HostRootPolicy::Keep,
-            |_, _| Ok(()),
+            async |_, _| Ok(()),
         )
         .await?;
         claimed.complete().await?;
@@ -2852,12 +2931,12 @@ mod claimed_environment_tests {
             &fixture.driver_config,
             &fixture.apt,
             HostRootPolicy::Reset,
-            |_, _| Ok(()),
+            async |_, _| Ok(()),
             Path::new("/src/other"),
             "otherpkg",
             SOURCE_BUILD,
             "2.0",
-            |_| Ok(completion(Ok(()))),
+            async |_| Ok(completion(Ok(()))),
         )
         .await?;
 

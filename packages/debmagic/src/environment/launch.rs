@@ -1,7 +1,6 @@
 //! Provisioning and launching Environments (`debmagic env launch`), plus shared
 //! provisioning helpers used by image builds.
 
-use std::io::Write;
 use std::path::Path;
 
 use anyhow::{Context, bail};
@@ -302,16 +301,17 @@ pub async fn launch_environment(
         &apt,
         &driver_overrides,
         HostRootPolicy::Keep,
-        |_, _| Ok(()),
+        async |_, _| Ok(()),
     )
     .await
     .context("creating the Environment failed")?;
 
     let keep_on_failure = persistence == Persistence::OnFailure;
-    let init_result = crate::subprocess::run_blocking(|| {
+    let init_result: anyhow::Result<()> = async {
         claimed
             .driver()
             .wait_ready(startup_ready, startup_timeout)
+            .await
             .context("waiting for Environment startup readiness failed")?;
         provision_launched(
             &claimed,
@@ -319,50 +319,42 @@ pub async fn launch_environment(
             purpose,
             &provisioning.setup_commands,
         )
+        .await
         .context("provisioning the Environment failed")
-    });
+    }
+    .await;
     if let Err(error) = init_result {
         return claimed.abort_launch(error, keep_on_failure).await;
     }
 
     let id = claimed.environment().id();
-    let registered = registry
-        .get(&id)
-        .await?
-        .with_context(|| format!("launched Environment {id} missing from registry"))?;
-    let assessed = assess_environment(&registry, &registered, &config.driver).await?;
-    let info = EnvironmentInfo::from_assessed(&registered, &assessed);
+    let launch_info = async || {
+        let registered = registry
+            .get(&id)
+            .await?
+            .with_context(|| format!("launched Environment {id} missing from registry"))?;
+        let assessed = assess_environment(&registry, &registered, &config.driver).await?;
+        let info = EnvironmentInfo::from_assessed(&registered, &assessed);
+        emit_launch_info(&info, started.elapsed(), args.json, args.wait)?;
+        Ok(info)
+    };
 
-    if args.wait {
-        emit_launch_info(&info, started.elapsed(), args.json, true)?;
-        let _ = std::io::stdout().flush();
-        wait_until_released().await;
-        claimed
-            .complete()
-            .await
-            .context("cleaning up the Environment after --wait failed")?;
-    } else {
+    if !args.wait {
         claimed
             .complete()
             .await
             .context("releasing the Environment failed")?;
-        // Re-read after releasing ownership so owner_pid reflects the final state.
-        let registered = registry.get(&id).await?;
-        let final_info = match registered {
-            Some(row) => {
-                let assessed = assess_environment(&registry, &row, &config.driver).await?;
-                EnvironmentInfo::from_assessed(&row, &assessed)
-            }
-            None => info,
-        };
-        emit_launch_info(&final_info, started.elapsed(), args.json, false)?;
-        return Ok(final_info);
+        return launch_info().await;
     }
 
+    let held = wait_until_released(launch_info).await;
+    let cleanup = claimed.complete().await;
+    let info = held?;
+    cleanup.context("cleaning up the Environment after --wait failed")?;
     Ok(info)
 }
 
-pub(super) fn provision_launched(
+pub(super) async fn provision_launched(
     claimed: &ClaimedEnvironment<'_>,
     package: Option<&SourcePackage>,
     purpose: EnvironmentPurpose,
@@ -441,6 +433,7 @@ pub(super) fn provision_launched(
             &claimed.apt().archives,
             &install,
         )
+        .await
         .context("installing packages in the Environment failed")?;
     }
 
@@ -450,6 +443,7 @@ pub(super) fn provision_launched(
         claimed
             .driver()
             .run_provisioning_checked(&["sh", "-ec", command], &work_dir, true, &[])
+            .await
             .with_context(|| format!("setup command failed: {summary}"))?;
     }
 

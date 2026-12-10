@@ -1,24 +1,30 @@
 //! Container startup readiness checks shared across container drivers.
 
-use std::io::{self, BufRead, BufReader};
+use std::future::Future;
+use std::io;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use tokio::io::{AsyncBufReadExt, BufReader};
 
 /// Wait until `probe` succeeds (returns `Ok(0)`), retrying every 200ms up to
 /// `timeout`. Shared by container drivers for `--startup-ready=boot`.
-pub(super) fn wait_exec_ready(
+pub(super) async fn wait_exec_ready<F, Fut>(
     container_desc: &str,
     timeout: Duration,
-    mut probe: impl FnMut() -> io::Result<i32>,
-) -> anyhow::Result<()> {
+    mut probe: F,
+) -> anyhow::Result<()>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = io::Result<i32>>,
+{
     let deadline = Instant::now() + timeout;
     loop {
-        match probe() {
+        match probe().await {
             Ok(0) => return Ok(()),
             _ if Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(200));
+                tokio::time::sleep(Duration::from_millis(200)).await;
             }
             Ok(exit_code) => anyhow::bail!(
                 "{container_desc} did not become ready for exec within {}s (exit code {exit_code})",
@@ -38,39 +44,60 @@ pub(super) fn wait_exec_ready(
 /// Prefers `systemd-networkd-wait-online` when `systemd-networkd` is active;
 /// otherwise checks `ip route`/`ip addr` directly and, if not yet up, listens
 /// to netlink events via `ip monitor address route` bounded by `timeout`.
-pub(super) fn wait_network_ready_via_exec<F>(
+pub(super) async fn wait_network_ready_via_exec<F, Fut>(
     container_desc: &str,
     timeout: Duration,
     mut spawn_exec: F,
 ) -> anyhow::Result<()>
 where
-    F: FnMut(&[&str], Option<&str>, Stdio, Stdio) -> io::Result<std::process::Child>,
+    F: FnMut(Vec<String>, Option<String>, Stdio, Stdio) -> Fut,
+    Fut: Future<Output = io::Result<tokio::process::Child>>,
 {
-    let run_capture = |spawn: &mut F, cmd: &[&str]| -> io::Result<std::process::Output> {
-        spawn(cmd, None, Stdio::null(), Stdio::piped())?.wait_with_output()
-    };
+    async fn run_capture<F, Fut>(spawn: &mut F, cmd: &[&str]) -> io::Result<std::process::Output>
+    where
+        F: FnMut(Vec<String>, Option<String>, Stdio, Stdio) -> Fut,
+        Fut: Future<Output = io::Result<tokio::process::Child>>,
+    {
+        let argv = cmd.iter().map(|s| (*s).to_string()).collect();
+        spawn(argv, None, Stdio::null(), Stdio::piped())
+            .await?
+            .wait_with_output()
+            .await
+    }
 
-    let has_routable_network = |spawn: &mut F| -> Option<bool> {
-        let addr4 = run_capture(spawn, &["ip", "-4", "addr", "show", "scope", "global"]).ok()?;
-        let addr6 = run_capture(spawn, &["ip", "-6", "addr", "show", "scope", "global"]).ok()?;
-        let route4 = run_capture(spawn, &["ip", "-4", "route", "show", "default"]).ok()?;
-        let route6 = run_capture(spawn, &["ip", "-6", "route", "show", "default"]).ok()?;
+    async fn has_routable_network<F, Fut>(spawn: &mut F) -> Option<bool>
+    where
+        F: FnMut(Vec<String>, Option<String>, Stdio, Stdio) -> Fut,
+        Fut: Future<Output = io::Result<tokio::process::Child>>,
+    {
+        let addr4 = run_capture(spawn, &["ip", "-4", "addr", "show", "scope", "global"])
+            .await
+            .ok()?;
+        let addr6 = run_capture(spawn, &["ip", "-6", "addr", "show", "scope", "global"])
+            .await
+            .ok()?;
+        let route4 = run_capture(spawn, &["ip", "-4", "route", "show", "default"])
+            .await
+            .ok()?;
+        let route6 = run_capture(spawn, &["ip", "-6", "route", "show", "default"])
+            .await
+            .ok()?;
         if !addr4.status.success() && !addr6.status.success() {
             return None;
         }
         let has_v4 = !addr4.stdout.is_empty() && !route4.stdout.is_empty();
         let has_v6 = !addr6.stdout.is_empty() && !route6.stdout.is_empty();
         Some(has_v4 || has_v6)
-    };
+    }
 
     // Fast path: already routable right after start (common for Docker and
     // already-configured LXD containers).
-    match has_routable_network(&mut spawn_exec) {
+    match has_routable_network(&mut spawn_exec).await {
         Some(true) => return Ok(()),
         None => {
             // Minimal rootfs without `iproute2` (e.g. slim Docker image): check
             // `/proc/net/route` directly for a default IPv4 route (dst 00000000).
-            if let Ok(out) = run_capture(&mut spawn_exec, &["cat", "/proc/net/route"])
+            if let Ok(out) = run_capture(&mut spawn_exec, &["cat", "/proc/net/route"]).await
                 && out.status.success()
                 && proc_net_route_has_default(&String::from_utf8_lossy(&out.stdout))
             {
@@ -93,6 +120,7 @@ where
         &mut spawn_exec,
         &["systemctl", "is-active", "--quiet", "systemd-networkd"],
     )
+    .await
     .is_ok_and(|out| out.status.success());
     if networkd_active {
         let timeout_arg = format!("--timeout={timeout_secs}");
@@ -103,11 +131,13 @@ where
             if let Ok(out) = run_capture(
                 &mut spawn_exec,
                 &[bin, "--any", "-q", "-o", "routable", &timeout_arg],
-            ) && out.status.success()
+            )
+            .await
+                && out.status.success()
             {
                 // Verify a default route exists too (`routable` only guarantees
                 // a routable address; DHCP/RA default route can arrive a moment later).
-                if has_routable_network(&mut spawn_exec) == Some(true) {
+                if has_routable_network(&mut spawn_exec).await == Some(true) {
                     return Ok(());
                 }
                 break;
@@ -124,28 +154,35 @@ where
         .max(1)
         .to_string();
     let mut monitor = spawn_exec(
-        &["timeout", &remaining, "ip", "monitor", "address", "route"],
+        vec![
+            "timeout".into(),
+            remaining,
+            "ip".into(),
+            "monitor".into(),
+            "address".into(),
+            "route".into(),
+        ],
         None,
         Stdio::null(),
         Stdio::piped(),
     )
+    .await
     .with_context(|| format!("starting `ip monitor` inside {container_desc} failed"))?;
 
     // Re-check once `ip monitor` is listening so events occurring before spawn
     // are never missed.
-    if has_routable_network(&mut spawn_exec) == Some(true) {
-        let _ = monitor.kill();
-        let _ = monitor.wait();
+    if has_routable_network(&mut spawn_exec).await == Some(true) {
+        let _ = monitor.kill().await;
+        let _ = monitor.wait().await;
         return Ok(());
     }
 
     let stdout = monitor.stdout.take().expect("monitor stdout is piped");
-    let lines = BufReader::new(stdout).lines();
+    let mut lines = BufReader::new(stdout).lines();
     let mut ready = false;
-    for line in lines {
-        let Ok(line) = line else { break };
+    while let Ok(Some(line)) = lines.next_line().await {
         if (line.contains("default ") || line.contains("scope global"))
-            && has_routable_network(&mut spawn_exec) == Some(true)
+            && has_routable_network(&mut spawn_exec).await == Some(true)
         {
             ready = true;
             break;
@@ -154,10 +191,10 @@ where
             break;
         }
     }
-    let _ = monitor.kill();
-    let _ = monitor.wait();
+    let _ = monitor.kill().await;
+    let _ = monitor.wait().await;
 
-    if ready || has_routable_network(&mut spawn_exec) == Some(true) {
+    if ready || has_routable_network(&mut spawn_exec).await == Some(true) {
         return Ok(());
     }
     anyhow::bail!(

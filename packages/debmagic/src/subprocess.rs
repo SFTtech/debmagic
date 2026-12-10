@@ -1,5 +1,24 @@
 use std::io::{Read, Write};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+
+use tokio::io::AsyncWriteExt;
+
+/// Check a path as given, or find the first executable of that name on `PATH`.
+pub(crate) fn find_executable(program: &str) -> Option<PathBuf> {
+    let executable = |path: &Path| {
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    };
+    if program.contains('/') {
+        let path = PathBuf::from(program);
+        return executable(&path).then_some(path);
+    }
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(program))
+        .find(|candidate| executable(candidate))
+}
 
 /// How a command's stdout/stderr streams are wired.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -48,18 +67,6 @@ pub struct CommandResult {
     pub stderr: Option<String>,
 }
 
-/// Run a synchronous driver/subprocess operation without stalling the multi-threaded
-/// Tokio runtime (falling back to inline execution on a `current_thread` test runtime).
-pub(crate) fn run_blocking<T>(f: impl FnOnce() -> T) -> T {
-    if tokio::runtime::Handle::try_current()
-        .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread)
-    {
-        tokio::task::block_in_place(f)
-    } else {
-        f()
-    }
-}
-
 /// The exit code a shell reports for `status`: 128 + signal when killed.
 pub fn shell_exit_code(status: std::process::ExitStatus) -> i32 {
     use std::os::unix::process::ExitStatusExt;
@@ -73,6 +80,45 @@ pub fn shell_exit_code(status: std::process::ExitStatus) -> i32 {
 /// caller explicitly replaced it.
 pub fn run_merged(command: &mut Command) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
     run_merged_with_input(command, None)
+}
+
+/// Async version of [`run_merged`] for [`tokio::process::Command`].
+pub async fn run_merged_async(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
+    run_merged_async_with_input(command, None).await
+}
+
+async fn run_merged_async_with_input(
+    command: &mut tokio::process::Command,
+    input: Option<&[u8]>,
+) -> std::io::Result<(std::process::ExitStatus, Vec<u8>)> {
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    let (mut reader, writer) = std::io::pipe()?;
+    let writer_err = writer.try_clone()?;
+    command.stdout(Stdio::from(writer));
+    command.stderr(Stdio::from(writer_err));
+    let mut child = command.spawn()?;
+    // Reset parent-side stdio config so the write ends close when the child exits.
+    command.stdout(Stdio::inherit());
+    command.stderr(Stdio::inherit());
+    if let Some(input) = input {
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        stdin.write_all(input).await?;
+        drop(stdin);
+    }
+    let read_task = tokio::task::spawn_blocking(move || {
+        let mut buf = Vec::new();
+        reader.read_to_end(&mut buf)?;
+        Ok::<_, std::io::Error>(buf)
+    });
+    let status = child.wait().await?;
+    let buf = read_task
+        .await
+        .map_err(|e| std::io::Error::other(format!("merged pipe reader panicked: {e}")))??;
+    Ok((status, buf))
 }
 
 fn run_merged_with_input(
@@ -129,9 +175,47 @@ fn pipe_streams(command: &mut Command, capture: Capture) {
     }
 }
 
+fn pipe_streams_async(command: &mut tokio::process::Command, capture: Capture) {
+    match capture {
+        Capture::None => {}
+        Capture::Stdout => {
+            command.stdout(Stdio::piped());
+        }
+        Capture::Stderr => {
+            command.stderr(Stdio::piped());
+        }
+        Capture::All => {
+            command.stdout(Stdio::piped());
+            command.stderr(Stdio::piped());
+        }
+        Capture::ToStderr => {
+            command.stdout(std::io::stderr());
+        }
+        Capture::Merged => {
+            unreachable!("Capture::Merged is handled via std::io::pipe")
+        }
+    }
+}
+
 /// Collect the piped streams of a finished child into a [`CommandResult`].
 fn finish(child: Child, capture: Capture) -> std::io::Result<CommandResult> {
     let output = child.wait_with_output()?;
+    Ok(CommandResult {
+        exit_code: output.status.code().unwrap_or(-1),
+        stdout: capture
+            .captures_stdout()
+            .then(|| String::from_utf8_lossy(&output.stdout).into_owned()),
+        stderr: capture
+            .captures_stderr()
+            .then(|| String::from_utf8_lossy(&output.stderr).into_owned()),
+    })
+}
+
+async fn finish_async(
+    child: tokio::process::Child,
+    capture: Capture,
+) -> std::io::Result<CommandResult> {
+    let output = child.wait_with_output().await?;
     Ok(CommandResult {
         exit_code: output.status.code().unwrap_or(-1),
         stdout: capture
@@ -159,6 +243,80 @@ pub fn command(command: Command) -> CommandBuilder<'static> {
         input: None,
         capture: Capture::None,
     }
+}
+
+/// Async counterpart to [`command`] for [`tokio::process::Command`].
+pub fn command_async(command: tokio::process::Command) -> AsyncCommandBuilder<'static> {
+    AsyncCommandBuilder {
+        command,
+        input: None,
+        capture: Capture::None,
+    }
+}
+
+/// A [`tokio::process::Command`] configured through [`command_async`].
+pub struct AsyncCommandBuilder<'a> {
+    command: tokio::process::Command,
+    input: Option<&'a [u8]>,
+    capture: Capture,
+}
+
+impl AsyncCommandBuilder<'_> {
+    pub fn input<'b>(self, input: &'b [u8]) -> AsyncCommandBuilder<'b> {
+        AsyncCommandBuilder {
+            input: Some(input),
+            ..self
+        }
+    }
+
+    pub fn capture(mut self, capture: Capture) -> Self {
+        self.capture = capture;
+        self
+    }
+
+    pub async fn run(self) -> std::io::Result<CommandResult> {
+        let Self {
+            mut command,
+            input,
+            capture,
+        } = self;
+        if capture == Capture::Merged {
+            let (status, buf) = run_merged_async_with_input(&mut command, input).await?;
+            return Ok(CommandResult {
+                exit_code: status.code().unwrap_or(-1),
+                stdout: Some(String::from_utf8_lossy(&buf).into_owned()),
+                stderr: None,
+            });
+        }
+        finish_async(spawn_async(command, input, capture).await?, capture).await
+    }
+
+    pub async fn spawn(self) -> std::io::Result<tokio::process::Child> {
+        let Self {
+            command,
+            input,
+            capture,
+        } = self;
+        spawn_async(command, input, capture).await
+    }
+}
+
+async fn spawn_async(
+    mut command: tokio::process::Command,
+    input: Option<&[u8]>,
+    capture: Capture,
+) -> std::io::Result<tokio::process::Child> {
+    if input.is_some() {
+        command.stdin(Stdio::piped());
+    }
+    pipe_streams_async(&mut command, capture);
+    let mut child = command.spawn()?;
+    if let Some(input) = input {
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        stdin.write_all(input).await?;
+        drop(stdin);
+    }
+    Ok(child)
 }
 
 /// A [`Command`] configured through [`command`], waiting to be run.

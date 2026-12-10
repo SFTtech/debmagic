@@ -1,13 +1,16 @@
 use std::{
     collections::HashMap,
+    future::Future,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::SystemTime,
 };
 
 use anyhow::Context;
 use debmagic_common::distro::{Distro, DistroVersion};
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::process::Command;
 
 use crate::apt;
 use crate::driver::{
@@ -203,7 +206,7 @@ impl DriverLxd {
     }
 
     /// Query local LXD/Incus images as JSON array.
-    fn local_image_entries(
+    async fn local_image_entries(
         variant: LxdVariant,
         project: Option<&str>,
     ) -> anyhow::Result<Vec<serde_json::Value>> {
@@ -211,6 +214,7 @@ impl DriverLxd {
             .args(["list", "--format", "json"])
             .stdout(Stdio::piped())
             .output()
+            .await
             .with_context(|| format!("listing {} images failed", variant.binary()))?;
         if !output.status.success() {
             anyhow::bail!(
@@ -223,7 +227,7 @@ impl DriverLxd {
             .with_context(|| format!("parsing {} image list JSON failed", variant.binary()))
     }
 
-    fn find_local_image(
+    async fn find_local_image(
         variant: LxdVariant,
         project: Option<&str>,
         alias: &str,
@@ -232,7 +236,7 @@ impl DriverLxd {
             // Remote image reference (e.g. `ubuntu:24.04`, `images:debian/sid`).
             return Ok(None);
         }
-        let entries = Self::local_image_entries(variant, project)?;
+        let entries = Self::local_image_entries(variant, project).await?;
         Ok(entries.into_iter().find(|entry| {
             entry
                 .get("aliases")
@@ -251,17 +255,21 @@ impl DriverLxd {
         Some(parsed.into())
     }
 
-    pub fn image_exists(
+    pub async fn image_exists(
         variant: LxdVariant,
         driver_config: &DriverConfig,
         overrides: &DriverLxdConfigOverrides,
         image_name: &str,
     ) -> anyhow::Result<bool> {
         let project = Self::resolve_project(driver_config, overrides);
-        Ok(Self::find_local_image(variant, project.as_deref(), image_name)?.is_some())
+        Ok(
+            Self::find_local_image(variant, project.as_deref(), image_name)
+                .await?
+                .is_some(),
+        )
     }
 
-    pub fn list_images(
+    pub async fn list_images(
         variant: LxdVariant,
         driver_config: &DriverConfig,
         overrides: &DriverLxdConfigOverrides,
@@ -271,7 +279,7 @@ impl DriverLxd {
             LxdVariant::Lxd => DriverType::Lxd,
             LxdVariant::Incus => DriverType::Incus,
         };
-        let entries = Self::local_image_entries(variant, project.as_deref())?;
+        let entries = Self::local_image_entries(variant, project.as_deref()).await?;
         let mut images = Vec::new();
         for entry in entries {
             let fingerprint = entry
@@ -318,7 +326,7 @@ impl DriverLxd {
         Ok(images)
     }
 
-    pub fn delete_image(
+    pub async fn delete_image(
         variant: LxdVariant,
         driver_config: &DriverConfig,
         overrides: &DriverLxdConfigOverrides,
@@ -329,10 +337,11 @@ impl DriverLxd {
             Self::lxd_cmd_for(variant, project.as_deref(), "image").args(["delete", image_name]),
             &format!("deleting {} image '{image_name}'", variant.binary()),
         )
+        .await
     }
 
     /// Query the LXD/Incus `list` entry for this container, if it exists.
-    fn container_list_entry(&self) -> anyhow::Result<Option<serde_json::Value>> {
+    async fn container_list_entry(&self) -> anyhow::Result<Option<serde_json::Value>> {
         let mut list_cmd = self.lxd_cmd("list");
         // Filter server-side with an anchored regex so large LXD hosts don't
         // serialize every container's state/network JSON on each lookup.
@@ -345,6 +354,7 @@ impl DriverLxd {
 
         let output = list_cmd
             .output()
+            .await
             .map_err(|e| anyhow::anyhow!("Failed to list containers: {e}"))?;
 
         if !output.status.success() {
@@ -398,7 +408,7 @@ impl DriverLxd {
     /// Wait for `cloud-init status --wait` when `cloud-init` exists inside the
     /// container, bounded by `timeout` so a wedged cloud-init cannot hang
     /// indefinitely.
-    fn wait_cloud_init_if_present(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
+    async fn wait_cloud_init_if_present(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
         let capture = provisioning_capture();
         let timeout_secs = timeout.as_secs().max(1).to_string();
         let ready = self
@@ -420,6 +430,7 @@ impl DriverLxd {
                 &[],
                 capture,
             )
+            .await
             .map_err(|e| anyhow::anyhow!("Error waiting for cloud-init to finish: {e}"))?;
         if ready.exit_code == 124 {
             anyhow::bail!(
@@ -445,40 +456,44 @@ impl DriverLxd {
         Ok(())
     }
 
-    fn wait_exec_only(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
+    async fn wait_exec_only(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
         let desc = format!(
             "{} {} {}",
             self.variant.binary(),
             self.instance_noun(),
             self.container_name
         );
-        wait_exec_ready(&desc, timeout, || {
+        wait_exec_ready(&desc, timeout, || async {
             self.exec_in_container(&["true"], None, true, &[], Capture::ALL)
+                .await
                 .map(|res| res.exit_code)
         })
+        .await
     }
 
-    fn wait_boot_ready(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
+    async fn wait_boot_ready(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
         let deadline = std::time::Instant::now() + timeout;
-        self.wait_exec_only(timeout)?;
+        self.wait_exec_only(timeout).await?;
         let remaining = deadline
             .saturating_duration_since(std::time::Instant::now())
             .max(std::time::Duration::from_secs(1));
-        self.wait_cloud_init_if_present(remaining)
+        self.wait_cloud_init_if_present(remaining).await
     }
 
-    fn wait_network_ready(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
+    async fn wait_network_ready(&self, timeout: std::time::Duration) -> anyhow::Result<()> {
         let desc = format!(
             "{} container {}",
             self.variant.binary(),
             self.container_name
         );
-        wait_network_ready_via_exec(&desc, timeout, |cmd, u, stdin, stdout| {
-            self.spawn_exec(cmd, u, stdin, stdout)
+        wait_network_ready_via_exec(&desc, timeout, |cmd, u, stdin, stdout| async move {
+            let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+            self.spawn_exec(&refs, u.as_deref(), stdin, stdout).await
         })
+        .await
     }
 
-    fn container_start(&self) -> anyhow::Result<()> {
+    async fn container_start(&self) -> anyhow::Result<()> {
         run_checked(
             self.lxd_cmd("start").arg(&self.container_name),
             &format!(
@@ -486,28 +501,31 @@ impl DriverLxd {
                 self.variant.binary(),
                 self.instance_noun()
             ),
-        )?;
+        )
+        .await?;
         if self.vm {
             // VMs require waiting for lxd-agent/incus-agent before any exec
             // (including mount probes, shells, or transfers) can succeed.
-            self.wait_boot_ready(self.boot_timeout())?;
+            self.wait_boot_ready(self.boot_timeout()).await?;
         }
         Ok(())
     }
 
-    fn container_stop(&self) -> anyhow::Result<()> {
+    async fn container_stop(&self) -> anyhow::Result<()> {
         run_checked(
             self.lxd_cmd("stop").arg(&self.container_name),
             &format!("stopping {} container", self.variant.binary()),
         )
+        .await
     }
 
-    fn container_delete_force(&self) -> anyhow::Result<()> {
+    async fn container_delete_force(&self) -> anyhow::Result<()> {
         run_checked(
             self.lxd_cmd("delete")
                 .args(["--force", &self.container_name]),
             &format!("removing {} container", self.variant.binary()),
         )
+        .await
     }
 
     fn source_device_name(&self) -> String {
@@ -520,22 +538,24 @@ impl DriverLxd {
 
     /// Whether `/debmagic` in the container still resolves to the current
     /// build-root inode on the host.
-    fn mount_is_live(&self) -> anyhow::Result<bool> {
+    async fn mount_is_live(&self) -> anyhow::Result<bool> {
         let container_probe = crate::driver::write_mount_probe(&self.environment.root_dir)?;
-        let output = self.exec_in_container(
-            &["test", "-f", &container_probe.to_string_lossy()],
-            None,
-            true,
-            &[],
-            Capture::NONE,
-        );
+        let output = self
+            .exec_in_container(
+                &["test", "-f", &container_probe.to_string_lossy()],
+                None,
+                true,
+                &[],
+                Capture::NONE,
+            )
+            .await;
         crate::driver::remove_mount_probe(&self.environment.root_dir);
         Ok(output?.exit_code == 0)
     }
 
     /// Remove and re-add the build-root disk device, re-binding it to the
     /// current inode. Works on a running container.
-    fn remount_build_root(&self) -> anyhow::Result<()> {
+    async fn remount_build_root(&self) -> anyhow::Result<()> {
         let device_name = self.source_device_name();
         self.add_or_replace_disk_device(
             &device_name,
@@ -543,9 +563,10 @@ impl DriverLxd {
             ENVIRONMENT_DIR_IN_CONTAINER,
             false,
         )
+        .await
     }
 
-    pub(crate) fn add_or_replace_disk_device(
+    pub(crate) async fn add_or_replace_disk_device(
         &self,
         device_name: &str,
         host_path: &Path,
@@ -558,7 +579,8 @@ impl DriverLxd {
             .args(["device", "remove", &self.container_name, device_name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status();
+            .status()
+            .await;
         let mut cmd = self.lxd_cmd("config");
         cmd.args(["device", "add", &self.container_name, device_name, "disk"])
             .arg(format!("source={}", host_path.display()))
@@ -578,17 +600,19 @@ impl DriverLxd {
                 self.instance_noun()
             ),
         )
+        .await
     }
 
     fn instance_noun(&self) -> &'static str {
         if self.vm { "VM" } else { "container" }
     }
 
-    fn container_environment_fingerprint(&self) -> anyhow::Result<Option<String>> {
+    async fn container_environment_fingerprint(&self) -> anyhow::Result<Option<String>> {
         let output = self
             .lxd_cmd("config")
             .args(["get", &self.container_name, ENVIRONMENT_CONFIG_KEY])
             .output()
+            .await
             .map_err(|error| {
                 anyhow::anyhow!(
                     "failed to inspect {} container: {error}",
@@ -658,7 +682,7 @@ impl DriverLxd {
         )
     }
 
-    pub fn create(
+    pub async fn create(
         variant: LxdVariant,
         environment: &Environment,
         driver_config: &DriverConfig,
@@ -728,9 +752,10 @@ impl DriverLxd {
             image_created: None,
         };
 
-        let container_entry = base.container_list_entry()?;
+        let container_entry = base.container_list_entry().await?;
         let environment_matches = container_entry.is_some()
-            && base.container_environment_fingerprint()?.as_deref() == Some(&desired_fingerprint);
+            && base.container_environment_fingerprint().await?.as_deref()
+                == Some(&desired_fingerprint);
         let reusing_container =
             !force_recreate && environment.persistence.reuses() && environment_matches;
         base.reused_environment = reusing_container;
@@ -740,34 +765,35 @@ impl DriverLxd {
             // while the image is fresh.
             base.image_created =
                 Self::find_local_image(variant, base.project.as_deref(), &base_image)
+                    .await
                     .ok()
                     .flatten()
                     .and_then(|entry| Self::entry_created_at(&entry));
         }
 
         let mut initialized_container = false;
-        let setup_result = (|| -> anyhow::Result<()> {
+        let setup_result: anyhow::Result<()> = async {
             if reusing_container {
                 let already_running = container_entry
                     .as_ref()
                     .is_some_and(DriverLxd::is_entry_running);
                 if !already_running {
-                    base.container_start()?;
+                    base.container_start().await?;
                 }
                 // The build root may have been deleted and recreated on the
                 // host since the container was created, leaving its disk
                 // device bound to the dead inode.
-                if !base.mount_is_live()? {
-                    base.remount_build_root()?;
+                if !base.mount_is_live().await? {
+                    base.remount_build_root().await?;
                     anyhow::ensure!(
-                        base.mount_is_live()?,
+                        base.mount_is_live().await?,
                         "build root mount in the {} container is stale and re-mounting did not restore it",
                         variant.binary()
                     );
                 }
             } else {
                 if container_entry.is_some() {
-                    base.container_delete_force()?;
+                    base.container_delete_force().await?;
                 }
 
                 let mut init = base.lxd_cmd("init");
@@ -797,7 +823,8 @@ impl DriverLxd {
                 run_checked(
                     &mut init,
                     &format!("initialising {} {}", variant.binary(), base.instance_noun()),
-                )?;
+                )
+                .await?;
                 initialized_container = true;
 
                 // Map the host user's uid/gid to BUILD_USER_UID inside containers
@@ -819,7 +846,8 @@ impl DriverLxd {
                                 .arg("raw.idmap")
                                 .arg(&idmap),
                             "setting raw.idmap on container",
-                        )?;
+                        )
+                        .await?;
                     }
                 }
 
@@ -829,21 +857,25 @@ impl DriverLxd {
                     &environment.root_dir,
                     ENVIRONMENT_DIR_IN_CONTAINER,
                     false,
-                )?;
+                )
+                .await?;
 
                 run_checked(
                     base.lxd_cmd("start").arg(&container_name),
                     &format!("starting {} {}", variant.binary(), base.instance_noun()),
-                )?;
+                )
+                .await?;
 
                 // VMs always require waiting for lxd-agent/incus-agent before
                 // the first exec; Ubuntu containers also wait for cloud-init.
                 if vm {
-                    base.wait_boot_ready(std::time::Duration::from_secs(VM_BOOT_TIMEOUT_SECS))?;
+                    base.wait_boot_ready(std::time::Duration::from_secs(VM_BOOT_TIMEOUT_SECS))
+                        .await?;
                 } else if matches!(environment.distro.distro, Distro::Ubuntu) {
                     base.wait_boot_ready(std::time::Duration::from_secs(
                         CONTAINER_BOOT_TIMEOUT_SECS,
-                    ))?;
+                    ))
+                    .await?;
                 }
             }
 
@@ -855,7 +887,8 @@ impl DriverLxd {
                     &mount.host_path,
                     &mount.container_path,
                     mount.readonly,
-                )?;
+                )
+                .await?;
             }
 
             if !reusing_container {
@@ -865,6 +898,7 @@ impl DriverLxd {
                 let setup_dir = base.translate_path_in_container(&setup_dir)?;
                 let script = setup.script(&setup_dir.to_string_lossy());
                 base.exec_in_container_checked(&["sh", "-ec", &script], None, true, &[])
+                    .await
                     .map_err(|e| anyhow::anyhow!("Error setting up apt in container: {e}"))?;
 
                 let ensure_build_user = format!(
@@ -874,6 +908,7 @@ impl DriverLxd {
                     gid = BUILD_USER_GID,
                 );
                 base.exec_in_container_checked(&["sh", "-ec", &ensure_build_user], None, true, &[])
+                    .await
                     .map_err(|e| anyhow::anyhow!("Error creating build user in container: {e}"))?;
 
                 run_checked(
@@ -883,13 +918,16 @@ impl DriverLxd {
                         .arg(ENVIRONMENT_CONFIG_KEY)
                         .arg(&desired_fingerprint),
                     &format!("recording {} environment", variant.binary()),
-                )?;
+                )
+                .await?;
             }
             Ok(())
-        })();
+        }
+        .await;
 
         if let Err(error) = setup_result {
-            if initialized_container && let Err(cleanup_error) = base.container_delete_force() {
+            if initialized_container && let Err(cleanup_error) = base.container_delete_force().await
+            {
                 return Err(error.context(format!(
                     "also failed to remove {} container: {cleanup_error}",
                     variant.binary()
@@ -933,12 +971,16 @@ impl DriverLxd {
 
     /// Run `action` with the container running, restoring a previously
     /// stopped container to the stopped state afterwards.
-    fn with_running_container<T>(
+    async fn with_running_container<T, Fut>(
         &self,
-        action: impl FnOnce(&Self) -> std::io::Result<T>,
-    ) -> std::io::Result<T> {
+        action: impl FnOnce() -> Fut,
+    ) -> std::io::Result<T>
+    where
+        Fut: Future<Output = std::io::Result<T>>,
+    {
         let entry = self
             .container_list_entry()
+            .await
             .map_err(std::io::Error::other)?
             .ok_or_else(|| {
                 std::io::Error::new(std::io::ErrorKind::NotFound, "container not found")
@@ -949,11 +991,12 @@ impl DriverLxd {
             was_running,
             || self.container_start(),
             || self.container_stop(),
-            || action(self),
+            action,
         )
+        .await
     }
 
-    fn exec_in_container(
+    async fn exec_in_container(
         &self,
         cmd: &[&str],
         workdir: Option<&Path>,
@@ -976,9 +1019,10 @@ impl DriverLxd {
                 ..Default::default()
             },
         )
+        .await
     }
 
-    fn exec(
+    async fn exec(
         &self,
         cmd: &[&str],
         workdir: Option<&Path>,
@@ -994,7 +1038,7 @@ impl DriverLxd {
             exec_cmd.args(["--cwd", &wd.to_string_lossy()]);
         }
         if let Some(user) = options.user {
-            exec_cmd.args(Self::user_exec_args(&self.container_passwd(user)?));
+            exec_cmd.args(Self::user_exec_args(&self.container_passwd(user).await?));
         } else if !options.requires_root && !options.terminal {
             // Run as BUILD_USER_UID — the host user is mapped to this uid via
             // raw.idmap, so it owns the bind-mounted source tree inside.
@@ -1005,16 +1049,16 @@ impl DriverLxd {
             exec_cmd.args(["--env", &format!("{key}={value}")]);
         }
         exec_cmd.arg("--").args(cmd);
-        let builder = subprocess::command(exec_cmd).capture(options.capture);
+        let builder = subprocess::command_async(exec_cmd).capture(options.capture);
         match options.stdin {
-            Some(input) => builder.input(input).run(),
-            None => builder.run(),
+            Some(input) => builder.input(input).run().await,
+            None => builder.run().await,
         }
     }
 
     /// Spawn an exec child directly inside this container with explicit stdio
     /// wiring.
-    fn spawn_exec_with_stderr(
+    async fn spawn_exec_with_stderr(
         &self,
         cmd: &[&str],
         user: Option<&str>,
@@ -1022,7 +1066,7 @@ impl DriverLxd {
         stdin: Stdio,
         stdout: Stdio,
         stderr: Stdio,
-    ) -> std::io::Result<std::process::Child> {
+    ) -> std::io::Result<tokio::process::Child> {
         let mut exec_cmd = self.lxd_cmd("exec");
         exec_cmd.arg(&self.container_name);
         if tty {
@@ -1031,7 +1075,7 @@ impl DriverLxd {
             exec_cmd.arg("--force-noninteractive");
         }
         if let Some(user) = user {
-            exec_cmd.args(Self::user_exec_args(&self.container_passwd(user)?));
+            exec_cmd.args(Self::user_exec_args(&self.container_passwd(user).await?));
         }
         exec_cmd
             .arg("--")
@@ -1044,14 +1088,15 @@ impl DriverLxd {
 
     /// Spawn an exec child directly inside this container with explicit stdin
     /// and stdout wiring (stderr is always piped for error reporting).
-    fn spawn_exec(
+    async fn spawn_exec(
         &self,
         cmd: &[&str],
         user: Option<&str>,
         stdin: Stdio,
         stdout: Stdio,
-    ) -> std::io::Result<std::process::Child> {
+    ) -> std::io::Result<tokio::process::Child> {
         self.spawn_exec_with_stderr(cmd, user, false, stdin, stdout, Stdio::piped())
+            .await
     }
 
     fn boot_timeout(&self) -> std::time::Duration {
@@ -1062,7 +1107,7 @@ impl DriverLxd {
         })
     }
 
-    fn read_boot_marker(&self) -> Option<String> {
+    async fn read_boot_marker(&self) -> Option<String> {
         // On a VM `/proc/sys/kernel/random/boot_id` changes on every reboot; in
         // a container it mirrors the host kernel, so pair it with PID 1's start
         // time from `/proc/1/stat` (field 22).
@@ -1078,17 +1123,18 @@ impl DriverLxd {
                 &[],
                 Capture::ALL,
             )
+            .await
             .ok()?;
         (out.exit_code == 0)
             .then(|| out.stdout.unwrap_or_default().trim().to_string())
             .filter(|id| !id.is_empty())
     }
 
-    fn wait_boot_marker_change(&self, initial: &str) -> anyhow::Result<()> {
+    async fn wait_boot_marker_change(&self, initial: &str) -> anyhow::Result<()> {
         let deadline = std::time::Instant::now() + self.boot_timeout();
         loop {
-            std::thread::sleep(std::time::Duration::from_secs(1));
-            if let Some(current) = self.read_boot_marker()
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            if let Some(current) = self.read_boot_marker().await
                 && current != initial
             {
                 return Ok(());
@@ -1105,10 +1151,10 @@ impl DriverLxd {
         }
     }
 
-    fn container_passwd(&self, user: &str) -> std::io::Result<crate::driver::PasswdEntry> {
+    async fn container_passwd(&self, user: &str) -> std::io::Result<crate::driver::PasswdEntry> {
         let mut getent = self.lxd_cmd("exec");
         getent.arg(&self.container_name).arg("--");
-        getent_passwd(getent, user)
+        getent_passwd(getent, user).await
     }
 
     /// `lxc exec` only takes numeric ids and sets no `HOME`.
@@ -1121,7 +1167,7 @@ impl DriverLxd {
         ]
     }
 
-    fn exec_in_container_checked(
+    async fn exec_in_container_checked(
         &self,
         cmd: &[&str],
         workdir: Option<&Path>,
@@ -1129,7 +1175,9 @@ impl DriverLxd {
         env_add: &[(&str, &str)],
     ) -> std::io::Result<()> {
         let capture = provisioning_capture();
-        let result = self.exec_in_container(cmd, workdir, as_root, env_add, capture)?;
+        let result = self
+            .exec_in_container(cmd, workdir, as_root, env_add, capture)
+            .await?;
         if result.exit_code != 0 {
             if capture == Capture::Merged {
                 replay_stderr(result.stdout.as_deref());
@@ -1149,7 +1197,7 @@ impl EnvironmentDriver for DriverLxd {
         Self::metadata_for(&self.container_name, self.project.as_deref(), self.vm)
     }
 
-    fn run_command(
+    async fn run_command(
         &self,
         cmd: &[&str],
         cwd: &Path,
@@ -1161,14 +1209,15 @@ impl EnvironmentDriver for DriverLxd {
         };
         let container_path = self.environment.resolve_workdir(workdir)?;
         if !options.terminal {
-            return self.exec(cmd, Some(&container_path), options);
+            return self.exec(cmd, Some(&container_path), options).await;
         }
-        self.with_running_container(|driver| driver.exec(cmd, Some(&container_path), options))
+        self.with_running_container(|| self.exec(cmd, Some(&container_path), options))
+            .await
     }
 
-    fn reset_root(&self) -> std::io::Result<()> {
-        self.with_running_container(|driver| {
-            driver.exec_in_container_checked(
+    async fn reset_root(&self) -> std::io::Result<()> {
+        self.with_running_container(|| async {
+            self.exec_in_container_checked(
                 &[
                     "find",
                     ENVIRONMENT_DIR_IN_CONTAINER,
@@ -1180,7 +1229,9 @@ impl EnvironmentDriver for DriverLxd {
                 true,
                 &[],
             )
+            .await
         })
+        .await
     }
 
     fn reused_environment(&self) -> bool {
@@ -1191,89 +1242,121 @@ impl EnvironmentDriver for DriverLxd {
         self.image_created
     }
 
-    fn interactive_shell(&self, cwd: Workdir<'_>, user: Option<&str>) -> std::io::Result<i32> {
-        self.with_running_container(|driver| {
-            let shell = driver.container_passwd(user.unwrap_or("root"))?.shell;
-            let container_path = driver.environment.resolve_workdir(cwd)?;
-            driver
-                .exec(
-                    &[&shell],
-                    Some(&container_path),
-                    CommandOptions {
-                        user,
-                        terminal: true,
-                        ..Default::default()
-                    },
-                )
-                .map(|result| result.exit_code)
+    async fn interactive_shell(
+        &self,
+        cwd: Workdir<'_>,
+        user: Option<&str>,
+    ) -> std::io::Result<i32> {
+        self.with_running_container(|| async {
+            let shell = self.container_passwd(user.unwrap_or("root")).await?.shell;
+            let container_path = self.environment.resolve_workdir(cwd)?;
+            self.exec(
+                &[&shell],
+                Some(&container_path),
+                CommandOptions {
+                    user,
+                    terminal: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map(|result| result.exit_code)
         })
+        .await
     }
 
-    fn push_file(
+    async fn push_file(
         &self,
         local: &Path,
         remote: &str,
         recursive: bool,
         user: Option<&str>,
     ) -> anyhow::Result<()> {
-        self.with_running_container(|driver| {
-            crate::driver::push_via_tar(local, remote, recursive, user, |cmd, u, stdin, stdout| {
-                driver.spawn_exec(cmd, u, stdin, stdout)
-            })
+        self.with_running_container(|| async {
+            crate::driver::push_via_tar(
+                local,
+                remote,
+                recursive,
+                user,
+                |cmd, u, stdin, stdout| async move {
+                    let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                    self.spawn_exec(&refs, u.as_deref(), stdin, stdout).await
+                },
+            )
+            .await
             .map_err(std::io::Error::other)
         })
+        .await
         .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()> {
-        self.with_running_container(|driver| {
-            crate::driver::pull_via_tar(remote, local, recursive, |cmd, u, stdin, stdout| {
-                driver.spawn_exec(cmd, u, stdin, stdout)
-            })
+    async fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()> {
+        self.with_running_container(|| async {
+            crate::driver::pull_via_tar(
+                remote,
+                local,
+                recursive,
+                |cmd, u, stdin, stdout| async move {
+                    let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                    self.spawn_exec(&refs, u.as_deref(), stdin, stdout).await
+                },
+            )
+            .await
             .map_err(std::io::Error::other)
         })
+        .await
         .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    fn push_tar_stream(
+    async fn push_tar_stream<R: AsyncRead + Unpin + Send + ?Sized>(
         &self,
-        reader: &mut dyn std::io::Read,
+        reader: &mut R,
         remote: &str,
         is_dir: bool,
         user: Option<&str>,
     ) -> anyhow::Result<()> {
-        self.with_running_container(|driver| {
+        self.with_running_container(|| async {
             crate::driver::push_tar_stream_via_exec(
                 reader,
                 remote,
                 is_dir,
                 user,
-                |cmd, u, stdin, stdout| driver.spawn_exec(cmd, u, stdin, stdout),
+                |cmd, u, stdin, stdout| async move {
+                    let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                    self.spawn_exec(&refs, u.as_deref(), stdin, stdout).await
+                },
             )
+            .await
             .map_err(std::io::Error::other)
         })
+        .await
         .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    fn pull_tar_stream(
+    async fn pull_tar_stream<W: AsyncWrite + Unpin + Send + ?Sized>(
         &self,
         remote: &str,
         is_dir: bool,
-        writer: &mut dyn std::io::Write,
+        writer: &mut W,
     ) -> anyhow::Result<()> {
-        self.with_running_container(|driver| {
+        self.with_running_container(|| async {
             crate::driver::pull_tar_stream_via_exec(
                 remote,
                 is_dir,
                 writer,
-                |cmd, u, stdin, stdout| driver.spawn_exec(cmd, u, stdin, stdout),
+                |cmd, u, stdin, stdout| async move {
+                    let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                    self.spawn_exec(&refs, u.as_deref(), stdin, stdout).await
+                },
             )
+            .await
             .map_err(std::io::Error::other)
         })
+        .await
         .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    fn add_mount(
+    async fn add_mount(
         &self,
         name: &str,
         host: &Path,
@@ -1284,9 +1367,10 @@ impl EnvironmentDriver for DriverLxd {
             anyhow::bail!("container mount path '{container_path}' must be absolute");
         }
         self.add_or_replace_disk_device(name, host, container_path, readonly)
+            .await
     }
 
-    fn remove_mount(&self, name: &str) -> anyhow::Result<()> {
+    async fn remove_mount(&self, name: &str) -> anyhow::Result<()> {
         run_checked(
             self.lxd_cmd("config")
                 .args(["device", "remove", &self.container_name, name]),
@@ -1295,10 +1379,11 @@ impl EnvironmentDriver for DriverLxd {
                 self.variant.binary()
             ),
         )
+        .await
     }
 
-    fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
-        let Some(entry) = self.container_list_entry()? else {
+    async fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
+        let Some(entry) = self.container_list_entry().await? else {
             anyhow::bail!(
                 "{} container {} not found",
                 self.variant.binary(),
@@ -1348,16 +1433,16 @@ impl EnvironmentDriver for DriverLxd {
         }
     }
 
-    fn probe_resource(&self) -> ResourceStatus {
-        match self.container_list_entry() {
+    async fn probe_resource(&self) -> ResourceStatus {
+        match self.container_list_entry().await {
             Ok(Some(_)) => ResourceStatus::Present,
             Ok(None) => ResourceStatus::Absent,
             Err(_) => ResourceStatus::Unreachable,
         }
     }
 
-    fn resource_state(&self) -> anyhow::Result<ResourceState> {
-        let Some(entry) = self.container_list_entry()? else {
+    async fn resource_state(&self) -> anyhow::Result<ResourceState> {
+        let Some(entry) = self.container_list_entry().await? else {
             return Ok(ResourceState::default());
         };
         let running = Self::is_entry_running(&entry);
@@ -1367,8 +1452,8 @@ impl EnvironmentDriver for DriverLxd {
         Ok(ResourceState { running, address })
     }
 
-    fn start_resource(&self) -> anyhow::Result<()> {
-        let entry = self.container_list_entry()?.ok_or_else(|| {
+    async fn start_resource(&self) -> anyhow::Result<()> {
+        let entry = self.container_list_entry().await?.ok_or_else(|| {
             anyhow::anyhow!(
                 "{} container {} not found",
                 self.variant.binary(),
@@ -1376,12 +1461,12 @@ impl EnvironmentDriver for DriverLxd {
             )
         })?;
         if !Self::is_entry_running(&entry) {
-            self.container_start()?;
+            self.container_start().await?;
         }
         Ok(())
     }
 
-    fn wait_ready(
+    async fn wait_ready(
         &self,
         conditions: &[StartupReadiness],
         timeout: std::time::Duration,
@@ -1392,10 +1477,11 @@ impl EnvironmentDriver for DriverLxd {
             |t| self.wait_boot_ready(t),
             |t| self.wait_network_ready(t),
         )
+        .await
     }
 
-    fn stop_resource(&self) -> anyhow::Result<()> {
-        let entry = self.container_list_entry()?.ok_or_else(|| {
+    async fn stop_resource(&self) -> anyhow::Result<()> {
+        let entry = self.container_list_entry().await?.ok_or_else(|| {
             anyhow::anyhow!(
                 "{} container {} not found",
                 self.variant.binary(),
@@ -1403,21 +1489,23 @@ impl EnvironmentDriver for DriverLxd {
             )
         })?;
         if Self::is_entry_running(&entry) {
-            self.container_stop()?;
+            self.container_stop().await?;
         }
         Ok(())
     }
 
-    fn publish_image(&self, image_name: &str, force: bool) -> anyhow::Result<()> {
+    async fn publish_image(&self, image_name: &str, force: bool) -> anyhow::Result<()> {
         if !force
-            && Self::find_local_image(self.variant, self.project.as_deref(), image_name)?.is_some()
+            && Self::find_local_image(self.variant, self.project.as_deref(), image_name)
+                .await?
+                .is_some()
         {
             anyhow::bail!(
                 "{} image '{image_name}' already exists; pass --force to replace it",
                 self.variant.binary()
             );
         }
-        let entry = self.container_list_entry()?.ok_or_else(|| {
+        let entry = self.container_list_entry().await?.ok_or_else(|| {
             anyhow::anyhow!(
                 "{} container {} not found",
                 self.variant.binary(),
@@ -1426,7 +1514,7 @@ impl EnvironmentDriver for DriverLxd {
         })?;
         let was_running = Self::is_entry_running(&entry);
         if was_running {
-            self.container_stop()?;
+            self.container_stop().await?;
         }
         // Snapshot the container filesystem via `lxc publish`. `--compression none`
         // keeps publish/launch near-instant on local storage pools.
@@ -1443,9 +1531,10 @@ impl EnvironmentDriver for DriverLxd {
                 self.variant.binary(),
                 self.container_name
             ),
-        );
+        )
+        .await;
         if was_running {
-            let _ = self.container_start();
+            let _ = self.container_start().await;
         }
         publish_result
     }
@@ -1454,10 +1543,12 @@ impl EnvironmentDriver for DriverLxd {
         true
     }
 
-    fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
+    async fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
         if self.vm {
             // Flush guest-cached writes before taking a disk-only VM snapshot.
-            let _ = self.exec_in_container(&["sync"], None, true, &[], Capture::ALL);
+            let _ = self
+                .exec_in_container(&["sync"], None, true, &[], Capture::ALL)
+                .await;
         }
         let mut cmd = self.lxd_cmd("snapshot");
         match self.variant {
@@ -1482,10 +1573,11 @@ impl EnvironmentDriver for DriverLxd {
                 self.container_name
             ),
         )
+        .await
     }
 
-    fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
-        let entry = self.container_list_entry()?.ok_or_else(|| {
+    async fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        let entry = self.container_list_entry().await?.ok_or_else(|| {
             anyhow::anyhow!(
                 "{} {} {} not found",
                 self.variant.binary(),
@@ -1495,7 +1587,7 @@ impl EnvironmentDriver for DriverLxd {
         })?;
         // Stateless VM snapshots require the VM to be stopped before restore.
         if self.vm && Self::is_entry_running(&entry) {
-            self.container_stop()?;
+            self.container_stop().await?;
         }
         let mut cmd = match self.variant {
             LxdVariant::Lxd => {
@@ -1516,11 +1608,12 @@ impl EnvironmentDriver for DriverLxd {
                 self.variant.binary(),
                 self.container_name
             ),
-        )?;
-        let after = self.container_list_entry()?;
+        )
+        .await?;
+        let after = self.container_list_entry().await?;
         let started = !after.as_ref().is_some_and(Self::is_entry_running);
         if started {
-            self.container_start()?;
+            self.container_start().await?;
         }
         // Only run full `Boot` readiness (including `cloud-init status --wait`)
         // when the instance had to be booted from stopped (`container_start()`
@@ -1533,14 +1626,14 @@ impl EnvironmentDriver for DriverLxd {
             } else {
                 &[StartupReadiness::Boot, StartupReadiness::Network]
             };
-            self.wait_ready(readiness, timeout)
+            self.wait_ready(readiness, timeout).await
         } else {
-            self.wait_exec_only(timeout)?;
-            self.wait_network_ready(timeout)
+            self.wait_exec_only(timeout).await?;
+            self.wait_network_ready(timeout).await
         }
     }
 
-    fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
+    async fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
         let mut cmd = match self.variant {
             LxdVariant::Lxd => {
                 let mut c = self.lxd_cmd("delete");
@@ -1557,6 +1650,7 @@ impl EnvironmentDriver for DriverLxd {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()
+            .await
             .with_context(|| {
                 format!(
                     "deleting {} snapshot '{name}' for {} failed",
@@ -1584,29 +1678,31 @@ impl EnvironmentDriver for DriverLxd {
         true
     }
 
-    fn reboot_resource(&self, prepare_only: bool) -> anyhow::Result<()> {
+    async fn reboot_resource(&self, prepare_only: bool) -> anyhow::Result<()> {
         let initial_marker = if prepare_only {
-            self.read_boot_marker()
+            self.read_boot_marker().await
         } else {
             None
         };
         // Release any test waiting on `/tmp/autopkgtest-reboot-prepare` once
         // we have captured the pre-reboot marker.
-        let _ = self.exec_in_container(
-            &["rm", "-f", "/run/autopkgtest-reboot-prepare-mark"],
-            None,
-            true,
-            &[],
-            Capture::ALL,
-        );
+        let _ = self
+            .exec_in_container(
+                &["rm", "-f", "/run/autopkgtest-reboot-prepare-mark"],
+                None,
+                true,
+                &[],
+                Capture::ALL,
+            )
+            .await;
 
         if prepare_only {
             if let Some(ref marker) = initial_marker {
-                self.wait_boot_marker_change(marker)?;
+                self.wait_boot_marker_change(marker).await?;
             } else {
                 // Fallback when the boot marker could not be read: wait briefly
                 // for shutdown to begin, then wait for boot readiness.
-                std::thread::sleep(std::time::Duration::from_secs(3));
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
             }
         } else {
             run_checked(
@@ -1617,15 +1713,17 @@ impl EnvironmentDriver for DriverLxd {
                     self.instance_noun(),
                     self.container_name
                 ),
-            )?;
+            )
+            .await?;
         }
         self.wait_ready(
             &[StartupReadiness::Boot, StartupReadiness::Network],
             self.boot_timeout(),
         )
+        .await
     }
 
-    fn spawn_raw_exec(
+    async fn spawn_raw_exec(
         &self,
         cmd: &[&str],
         user: Option<&str>,
@@ -1633,25 +1731,26 @@ impl EnvironmentDriver for DriverLxd {
         stdin: Stdio,
         stdout: Stdio,
         stderr: Stdio,
-    ) -> std::io::Result<std::process::Child> {
+    ) -> std::io::Result<tokio::process::Child> {
         self.spawn_exec_with_stderr(cmd, user, tty, stdin, stdout, stderr)
+            .await
     }
 
-    fn normal_user(&self) -> Option<String> {
-        self.container_passwd(&BUILD_USER_UID.to_string())
-            .ok()
-            .map(|entry| entry.name)
-            .or_else(|| {
-                self.container_passwd("debmagic")
-                    .ok()
-                    .map(|entry| entry.name)
-            })
+    async fn normal_user(&self) -> Option<String> {
+        match self.container_passwd(&BUILD_USER_UID.to_string()).await {
+            Ok(entry) => Some(entry.name),
+            Err(_) => self
+                .container_passwd("debmagic")
+                .await
+                .ok()
+                .map(|entry| entry.name),
+        }
     }
 
-    fn destroy_resource(&self) -> anyhow::Result<()> {
-        match self.container_list_entry() {
+    async fn destroy_resource(&self) -> anyhow::Result<()> {
+        match self.container_list_entry().await {
             Ok(None) => Ok(()),
-            Ok(Some(_)) | Err(_) => self.container_delete_force(),
+            Ok(Some(_)) | Err(_) => self.container_delete_force().await,
         }
     }
 }

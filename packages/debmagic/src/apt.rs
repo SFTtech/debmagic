@@ -374,8 +374,8 @@ pub fn refresh_commands() -> Vec<Vec<String>> {
         .collect()
 }
 
-pub fn refresh(driver: &dyn EnvironmentDriver, cwd: &Path) -> io::Result<()> {
-    run(driver, cwd, &refresh_commands())
+pub async fn refresh(driver: &impl EnvironmentDriver, cwd: &Path) -> io::Result<()> {
+    run(driver, cwd, &refresh_commands()).await
 }
 
 /// What a run needs installed, in one apt transaction where the release's
@@ -434,15 +434,15 @@ pub fn install_commands(
 /// in `archives` retried preferring that suite: apt doesn't take a version
 /// only that suite has otherwise, while preferring it upfront would take
 /// everything it has.
-pub fn install(
-    driver: &dyn EnvironmentDriver,
+pub async fn install(
+    driver: &impl EnvironmentDriver,
     cwd: &Path,
     distro: &DistroVersion,
     archives: &Archives,
-    install: &Install,
+    install: &Install<'_>,
 ) -> io::Result<()> {
     let satisfy = apt::has_satisfy(distro);
-    let result = run(driver, cwd, &install_commands(satisfy, install, None));
+    let result = run(driver, cwd, &install_commands(satisfy, install, None)).await;
     match apt::retry_suite(archives) {
         Some(suite) if result.is_err() => {
             println!("debmagic: retrying preferring the packages from {suite}");
@@ -451,6 +451,7 @@ pub fn install(
                 cwd,
                 &install_commands(satisfy, install, Some(suite)),
             )
+            .await
         }
         _ => result,
     }
@@ -489,10 +490,16 @@ fn apt_get<S: Into<String>>(args: impl IntoIterator<Item = S>) -> Vec<String> {
         .collect()
 }
 
-fn run(driver: &dyn EnvironmentDriver, cwd: &Path, commands: &[Vec<String>]) -> io::Result<()> {
+async fn run(
+    driver: &impl EnvironmentDriver,
+    cwd: &Path,
+    commands: &[Vec<String>],
+) -> io::Result<()> {
     for command in commands {
         let command: Vec<&str> = command.iter().map(String::as_str).collect();
-        driver.run_provisioning_checked(&command, cwd, true, &ENV)?;
+        driver
+            .run_provisioning_checked(&command, cwd, true, &ENV)
+            .await?;
     }
     Ok(())
 }

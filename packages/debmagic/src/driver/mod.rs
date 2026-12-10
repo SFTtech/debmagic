@@ -5,11 +5,14 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
     fmt::Debug,
-    fs, io,
+    fs,
+    future::Future,
+    io,
     path::{Path, PathBuf},
-    process::Command,
     time::SystemTime,
 };
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::process::Command;
 
 use crate::apt::AptPlan;
 use crate::driver::{
@@ -124,18 +127,23 @@ pub fn provisioning_capture() -> Capture {
 
 /// Run `action` with a container started, restoring a previously stopped
 /// container to the stopped state afterwards.
-pub(super) fn with_running_container<T>(
+pub(super) async fn with_running_container<T, StartFut, StopFut, ActionFut>(
     label: &str,
     was_running: bool,
-    start: impl FnOnce() -> anyhow::Result<()>,
-    stop: impl FnOnce() -> anyhow::Result<()>,
-    action: impl FnOnce() -> io::Result<T>,
-) -> io::Result<T> {
+    start: impl FnOnce() -> StartFut,
+    stop: impl FnOnce() -> StopFut,
+    action: impl FnOnce() -> ActionFut,
+) -> io::Result<T>
+where
+    StartFut: Future<Output = anyhow::Result<()>>,
+    StopFut: Future<Output = anyhow::Result<()>>,
+    ActionFut: Future<Output = io::Result<T>>,
+{
     if !was_running {
-        start().map_err(io::Error::other)?;
+        start().await.map_err(io::Error::other)?;
     }
-    let result = action();
-    let stop_result = if was_running { Ok(()) } else { stop() };
+    let result = action().await;
+    let stop_result = if was_running { Ok(()) } else { stop().await };
     match (result, stop_result) {
         (Ok(value), Ok(())) => Ok(value),
         (Err(e), Ok(())) => Err(e),
@@ -148,21 +156,25 @@ pub(super) fn with_running_container<T>(
 
 /// Wait for `conditions` on a container driver, sharing validation and
 /// `none`/empty short-circuiting across drivers.
-pub(super) fn wait_container_ready(
+pub(super) async fn wait_container_ready<BootFut, NetFut>(
     conditions: &[StartupReadiness],
     timeout: std::time::Duration,
-    wait_boot: impl FnOnce(std::time::Duration) -> anyhow::Result<()>,
-    wait_network: impl FnOnce(std::time::Duration) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+    wait_boot: impl FnOnce(std::time::Duration) -> BootFut,
+    wait_network: impl FnOnce(std::time::Duration) -> NetFut,
+) -> anyhow::Result<()>
+where
+    BootFut: Future<Output = anyhow::Result<()>>,
+    NetFut: Future<Output = anyhow::Result<()>>,
+{
     StartupReadiness::validate(conditions)?;
     if conditions.is_empty() || conditions.contains(&StartupReadiness::None) {
         return Ok(());
     }
     if conditions.contains(&StartupReadiness::Boot) {
-        wait_boot(timeout)?;
+        wait_boot(timeout).await?;
     }
     if conditions.contains(&StartupReadiness::Network) {
-        wait_network(timeout)?;
+        wait_network(timeout).await?;
     }
     Ok(())
 }
@@ -175,19 +187,21 @@ pub(super) fn wait_container_ready(
 /// captures stdout and stderr merged chronologically via a single OS pipe and
 /// replays the combined log to stderr only on failure, keeping stdout clean
 /// for `--json` and stderr concise.
-pub fn run_checked(cmd: &mut Command, context: &str) -> anyhow::Result<()> {
+pub async fn run_checked(cmd: &mut Command, context: &str) -> anyhow::Result<()> {
     if crate::output::is_verbose() {
         let status = cmd
             .stdout(std::io::stderr())
             .status()
+            .await
             .with_context(|| format!("Error running {context}"))?;
         if !status.success() {
             anyhow::bail!("{context} failed (exit status: {status})");
         }
         return Ok(());
     }
-    let (status, output) =
-        subprocess::run_merged(cmd).with_context(|| format!("Error running {context}"))?;
+    let (status, output) = subprocess::run_merged_async(cmd)
+        .await
+        .with_context(|| format!("Error running {context}"))?;
     if !status.success() {
         use std::io::Write;
         if !output.is_empty() {
@@ -812,12 +826,11 @@ impl Environment {
         }
     }
 
-    /// Resolve the target container working directory for one command or shell:
-    /// an explicit container path is used verbatim; a host path is translated
-    /// relative to the Environment's `root_dir`.
+    /// Only container drivers need to translate host paths relative to `root_dir`.
     pub fn resolve_workdir(&self, workdir: Workdir<'_>) -> io::Result<PathBuf> {
         match workdir {
             Workdir::Container(explicit) => Ok(PathBuf::from(explicit)),
+            Workdir::Host(host) if self.driver == DriverType::Bare => Ok(host.to_path_buf()),
             Workdir::Host(host) => translate_path_in_container(&self.root_dir, host)
                 .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e)),
         }
@@ -827,12 +840,21 @@ impl Environment {
         self.root_dir.join("work")
     }
 
+    /// Driver snapshots do not cover the bind-mounted Host root. Tests need
+    /// their own scratch tree even when `--env` selects a build environment.
+    pub fn test_dir(&self) -> PathBuf {
+        self.root_dir.join("autopkgtest")
+    }
+
+    pub fn test_source_dir(&self) -> PathBuf {
+        self.test_dir().join("source")
+    }
+
     pub fn temp_dir(&self) -> PathBuf {
         self.root_dir.join("temp")
     }
 
-    /// Directory the Environment module's own staging uses. Build and test
-    /// trees live in kind-specific directories under the work dir instead.
+    /// Directory for an Environment with no build or test tree yet.
     /// Standalone envs have no package identifier and use `work_dir` directly.
     pub fn staged_source_dir(&self) -> PathBuf {
         if self.package_identifier.is_empty() {
@@ -872,13 +894,14 @@ pub struct EnvironmentMetadata {
 }
 
 /// Run `getent passwd` using a command prepared up to its command arguments.
-pub fn getent_passwd(mut command: Command, user: &str) -> io::Result<PasswdEntry> {
+pub async fn getent_passwd(mut command: Command, user: &str) -> io::Result<PasswdEntry> {
     command
         .args(["getent", "passwd", user])
         .stdin(std::process::Stdio::null());
-    let result = subprocess::command(command)
+    let result = subprocess::command_async(command)
         .capture(Capture::STDOUT)
-        .run()?;
+        .run()
+        .await?;
     if result.exit_code != 0 {
         return Err(io::Error::other(format!(
             "no user {user} in the environment"
@@ -935,7 +958,7 @@ pub struct CommandOptions<'a> {
     pub terminal: bool,
 }
 
-pub trait EnvironmentDriver {
+pub trait EnvironmentDriver: Send + Sync {
     fn driver_metadata(&self) -> HashMap<String, String>;
 
     /// Run `cmd` in the environment. Streams selected by `capture` are
@@ -946,7 +969,7 @@ pub trait EnvironmentDriver {
         cmd: &[&str],
         cwd: &Path,
         options: CommandOptions<'_>,
-    ) -> io::Result<CommandResult>;
+    ) -> impl Future<Output = io::Result<CommandResult>> + Send;
 
     fn run_command_checked(
         &self,
@@ -954,21 +977,23 @@ pub trait EnvironmentDriver {
         cwd: &Path,
         requires_root: bool,
         env_add: &[(&str, &str)],
-    ) -> io::Result<()> {
-        let options = CommandOptions {
-            requires_root,
-            env_add,
-            terminal: false,
-            ..Default::default()
-        };
-        let result = self.run_command(cmd, cwd, options)?;
-        if result.exit_code != 0 {
-            return Err(io::Error::other(format!(
-                "Command failed with exit code: {}",
-                result.exit_code
-            )));
+    ) -> impl Future<Output = io::Result<()>> + Send {
+        async move {
+            let options = CommandOptions {
+                requires_root,
+                env_add,
+                terminal: false,
+                ..Default::default()
+            };
+            let result = self.run_command(cmd, cwd, options).await?;
+            if result.exit_code != 0 {
+                return Err(io::Error::other(format!(
+                    "Command failed with exit code: {}",
+                    result.exit_code
+                )));
+            }
+            Ok(())
         }
-        Ok(())
     }
 
     /// Run a checked internal/provisioning command whose output should never
@@ -983,30 +1008,36 @@ pub trait EnvironmentDriver {
         cwd: &Path,
         requires_root: bool,
         env_add: &[(&str, &str)],
-    ) -> io::Result<()> {
-        let capture = provisioning_capture();
-        let options = CommandOptions {
-            requires_root,
-            env_add,
-            terminal: false,
-            capture,
-            ..Default::default()
-        };
-        let result = self.run_command(cmd, cwd, options)?;
-        if result.exit_code != 0 {
-            if capture == Capture::Merged {
-                replay_stderr(result.stdout.as_deref());
+    ) -> impl Future<Output = io::Result<()>> + Send {
+        async move {
+            let capture = provisioning_capture();
+            let options = CommandOptions {
+                requires_root,
+                env_add,
+                terminal: false,
+                capture,
+                ..Default::default()
+            };
+            let result = self.run_command(cmd, cwd, options).await?;
+            if result.exit_code != 0 {
+                if capture == Capture::Merged {
+                    replay_stderr(result.stdout.as_deref());
+                }
+                return Err(io::Error::other(format!(
+                    "Command failed with exit code: {}",
+                    result.exit_code
+                )));
             }
-            return Err(io::Error::other(format!(
-                "Command failed with exit code: {}",
-                result.exit_code
-            )));
+            Ok(())
         }
-        Ok(())
     }
 
     /// Start the selected user's login shell on the terminal. Returns its exit code.
-    fn interactive_shell(&self, cwd: Workdir<'_>, user: Option<&str>) -> io::Result<i32>;
+    fn interactive_shell(
+        &self,
+        cwd: Workdir<'_>,
+        user: Option<&str>,
+    ) -> impl Future<Output = io::Result<i32>> + Send;
 
     /// Copy a file or directory from the host into the Environment.
     /// `user` selects the owning container user (defaults to `root`).
@@ -1016,31 +1047,36 @@ pub trait EnvironmentDriver {
         remote: &str,
         recursive: bool,
         user: Option<&str>,
-    ) -> anyhow::Result<()>;
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
 
     /// Copy a file or directory from the Environment to the host.
-    fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()>;
+    fn pull_file(
+        &self,
+        remote: &str,
+        local: &Path,
+        recursive: bool,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
 
     /// Extract a tar archive stream into `remote` inside the Environment
     /// (directory when `is_dir` is true, single file otherwise).
     ///
     /// Used by remote controllers to transfer files without touching host disk.
-    fn push_tar_stream(
+    fn push_tar_stream<R: AsyncRead + Unpin + Send + ?Sized>(
         &self,
-        reader: &mut dyn io::Read,
+        reader: &mut R,
         remote: &str,
         is_dir: bool,
         user: Option<&str>,
-    ) -> anyhow::Result<()>;
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
 
     /// Archive `remote` inside the Environment as a tar stream written to
     /// `writer` (directory when `is_dir` is true, single file otherwise).
-    fn pull_tar_stream(
+    fn pull_tar_stream<W: AsyncWrite + Unpin + Send + ?Sized>(
         &self,
         remote: &str,
         is_dir: bool,
-        writer: &mut dyn io::Write,
-    ) -> anyhow::Result<()>;
+        writer: &mut W,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
 
     /// Attach a host directory as a bind mount on an existing Environment.
     fn add_mount(
@@ -1049,20 +1085,20 @@ pub trait EnvironmentDriver {
         host: &Path,
         container_path: &str,
         readonly: bool,
-    ) -> anyhow::Result<()>;
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
 
     /// Remove a previously attached bind mount by name.
-    fn remove_mount(&self, name: &str) -> anyhow::Result<()>;
+    fn remove_mount(&self, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
 
     /// List bind mounts currently attached to this Environment.
-    fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>>;
+    fn list_mounts(&self) -> impl Future<Output = anyhow::Result<Vec<AttachedMount>>> + Send;
 
     fn driver_type(&self) -> DriverType;
 
     /// Isolation this driver's Environment actually provides.
     fn isolation_capability(&self) -> IsolationCapability;
 
-    fn reset_root(&self) -> io::Result<()>;
+    fn reset_root(&self) -> impl Future<Output = io::Result<()>> + Send;
 
     fn reused_environment(&self) -> bool {
         true
@@ -1075,16 +1111,16 @@ pub trait EnvironmentDriver {
     }
 
     /// Whether the Driver resource for this Environment still exists.
-    fn probe_resource(&self) -> ResourceStatus;
+    fn probe_resource(&self) -> impl Future<Output = ResourceStatus> + Send;
 
     /// Runtime state (running flag and reachable IP address, when applicable).
-    fn resource_state(&self) -> anyhow::Result<ResourceState> {
-        Ok(ResourceState::default())
+    fn resource_state(&self) -> impl Future<Output = anyhow::Result<ResourceState>> + Send {
+        async { Ok(ResourceState::default()) }
     }
 
     /// Start a stopped Driver resource (no-op if already running).
-    fn start_resource(&self) -> anyhow::Result<()> {
-        Ok(())
+    fn start_resource(&self) -> impl Future<Output = anyhow::Result<()>> + Send {
+        async { Ok(()) }
     }
 
     /// Wait until the requested startup readiness conditions hold, bounded by
@@ -1093,25 +1129,31 @@ pub trait EnvironmentDriver {
         &self,
         conditions: &[StartupReadiness],
         timeout: std::time::Duration,
-    ) -> anyhow::Result<()> {
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
         let _ = (conditions, timeout);
-        Ok(())
+        async { Ok(()) }
     }
 
     /// Stop a running Driver resource (no-op if already stopped).
-    fn stop_resource(&self) -> anyhow::Result<()> {
-        Ok(())
+    fn stop_resource(&self) -> impl Future<Output = anyhow::Result<()>> + Send {
+        async { Ok(()) }
     }
 
     /// Snapshot this Environment's container into a reusable Driver image
     /// named `image_name`. When `force` is false, fails if `image_name` already
     /// exists.
-    fn publish_image(&self, image_name: &str, force: bool) -> anyhow::Result<()> {
+    fn publish_image(
+        &self,
+        image_name: &str,
+        force: bool,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
         let _ = (image_name, force);
-        anyhow::bail!(
-            "publishing images is not supported by the {} driver",
-            self.driver_type().as_str()
-        )
+        async {
+            anyhow::bail!(
+                "publishing images is not supported by the {} driver",
+                self.driver_type().as_str()
+            )
+        }
     }
 
     /// Whether this Driver supports taking and restoring full-system snapshots.
@@ -1120,28 +1162,32 @@ pub trait EnvironmentDriver {
     }
 
     /// Create (or overwrite) a named snapshot of this Environment.
-    fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
+    fn create_snapshot(&self, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send {
         let _ = name;
-        anyhow::bail!(
-            "snapshots are not supported by the {} driver",
-            self.driver_type().as_str()
-        )
+        async {
+            anyhow::bail!(
+                "snapshots are not supported by the {} driver",
+                self.driver_type().as_str()
+            )
+        }
     }
 
     /// Restore a previously created named snapshot and ensure the Environment
     /// is running and ready.
-    fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
+    fn restore_snapshot(&self, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send {
         let _ = name;
-        anyhow::bail!(
-            "snapshots are not supported by the {} driver",
-            self.driver_type().as_str()
-        )
+        async {
+            anyhow::bail!(
+                "snapshots are not supported by the {} driver",
+                self.driver_type().as_str()
+            )
+        }
     }
 
     /// Delete a previously created named snapshot. Succeeds if already absent.
-    fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
+    fn delete_snapshot(&self, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send {
         let _ = name;
-        Ok(())
+        async { Ok(()) }
     }
 
     /// Whether this Driver supports rebooting the Environment while preserving
@@ -1154,12 +1200,17 @@ pub trait EnvironmentDriver {
     /// until it is ready again. When `prepare_only` is true, release a guest
     /// test waiting on `/run/autopkgtest-reboot-prepare-mark` and wait for the
     /// guest-initiated reboot to complete instead of issuing a host restart.
-    fn reboot_resource(&self, prepare_only: bool) -> anyhow::Result<()> {
+    fn reboot_resource(
+        &self,
+        prepare_only: bool,
+    ) -> impl Future<Output = anyhow::Result<()>> + Send {
         let _ = prepare_only;
-        anyhow::bail!(
-            "rebooting is not supported by the {} driver",
-            self.driver_type().as_str()
-        )
+        async {
+            anyhow::bail!(
+                "rebooting is not supported by the {} driver",
+                self.driver_type().as_str()
+            )
+        }
     }
 
     /// Spawn a command inside the Environment with explicit stdio wiring and
@@ -1173,17 +1224,17 @@ pub trait EnvironmentDriver {
         stdin: std::process::Stdio,
         stdout: std::process::Stdio,
         stderr: std::process::Stdio,
-    ) -> io::Result<std::process::Child>;
+    ) -> impl Future<Output = io::Result<tokio::process::Child>> + Send;
 
     /// Resolve a non-root normal user present inside the Environment (typically
     /// the UID 1000 user, e.g. `ubuntu` or `debmagic`).
-    fn normal_user(&self) -> Option<String> {
-        None
+    fn normal_user(&self) -> impl Future<Output = Option<String>> + Send {
+        async { None }
     }
 
     /// Destroy the Driver resource even if this is a Persistent driver.
     /// Succeeds when the resource is already gone.
-    fn destroy_resource(&self) -> anyhow::Result<()>;
+    fn destroy_resource(&self) -> impl Future<Output = anyhow::Result<()>> + Send;
 }
 
 /// A live environment driver, created for one build/test run.
@@ -1193,7 +1244,7 @@ pub enum Driver {
     Lxd(DriverLxd),
 }
 
-/// Dispatch an [`EnvironmentDriver`] method on [`Driver`] to the wrapped driver.
+/// Dispatch a synchronous [`EnvironmentDriver`] method on [`Driver`] to the wrapped driver.
 macro_rules! dispatch_driver {
     ($self:expr, $method:ident($($arg:expr),* $(,)?)) => {
         match $self {
@@ -1204,73 +1255,84 @@ macro_rules! dispatch_driver {
     };
 }
 
+/// Dispatch an async [`EnvironmentDriver`] method on [`Driver`] to the wrapped driver.
+macro_rules! dispatch_driver_async {
+    ($self:expr, $method:ident($($arg:expr),* $(,)?)) => {
+        match $self {
+            Self::Docker(d) => d.$method($($arg),*).await,
+            Self::Bare(d) => d.$method($($arg),*).await,
+            Self::Lxd(d) => d.$method($($arg),*).await,
+        }
+    };
+}
+
 impl EnvironmentDriver for Driver {
     fn driver_metadata(&self) -> HashMap<String, String> {
         dispatch_driver!(self, driver_metadata())
     }
 
-    fn run_command(
+    async fn run_command(
         &self,
         cmd: &[&str],
         cwd: &Path,
         options: CommandOptions<'_>,
     ) -> io::Result<CommandResult> {
-        dispatch_driver!(self, run_command(cmd, cwd, options))
+        dispatch_driver_async!(self, run_command(cmd, cwd, options))
     }
 
-    fn interactive_shell(&self, cwd: Workdir<'_>, user: Option<&str>) -> io::Result<i32> {
-        dispatch_driver!(self, interactive_shell(cwd, user))
+    async fn interactive_shell(&self, cwd: Workdir<'_>, user: Option<&str>) -> io::Result<i32> {
+        dispatch_driver_async!(self, interactive_shell(cwd, user))
     }
 
-    fn push_file(
+    async fn push_file(
         &self,
         local: &Path,
         remote: &str,
         recursive: bool,
         user: Option<&str>,
     ) -> anyhow::Result<()> {
-        dispatch_driver!(self, push_file(local, remote, recursive, user))
+        dispatch_driver_async!(self, push_file(local, remote, recursive, user))
     }
 
-    fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()> {
-        dispatch_driver!(self, pull_file(remote, local, recursive))
+    async fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()> {
+        dispatch_driver_async!(self, pull_file(remote, local, recursive))
     }
 
-    fn push_tar_stream(
+    async fn push_tar_stream<R: AsyncRead + Unpin + Send + ?Sized>(
         &self,
-        reader: &mut dyn io::Read,
+        reader: &mut R,
         remote: &str,
         is_dir: bool,
         user: Option<&str>,
     ) -> anyhow::Result<()> {
-        dispatch_driver!(self, push_tar_stream(reader, remote, is_dir, user))
+        dispatch_driver_async!(self, push_tar_stream(reader, remote, is_dir, user))
     }
 
-    fn pull_tar_stream(
+    async fn pull_tar_stream<W: AsyncWrite + Unpin + Send + ?Sized>(
         &self,
         remote: &str,
         is_dir: bool,
-        writer: &mut dyn io::Write,
+        writer: &mut W,
     ) -> anyhow::Result<()> {
-        dispatch_driver!(self, pull_tar_stream(remote, is_dir, writer))
+        dispatch_driver_async!(self, pull_tar_stream(remote, is_dir, writer))
     }
 
-    fn add_mount(
+    async fn add_mount(
         &self,
         name: &str,
         host: &Path,
         container_path: &str,
         readonly: bool,
     ) -> anyhow::Result<()> {
-        dispatch_driver!(self, add_mount(name, host, container_path, readonly))
+        dispatch_driver_async!(self, add_mount(name, host, container_path, readonly))
     }
 
-    fn remove_mount(&self, name: &str) -> anyhow::Result<()> {
-        dispatch_driver!(self, remove_mount(name))
+    async fn remove_mount(&self, name: &str) -> anyhow::Result<()> {
+        dispatch_driver_async!(self, remove_mount(name))
     }
 
-    fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
-        dispatch_driver!(self, list_mounts())
+    async fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
+        dispatch_driver_async!(self, list_mounts())
     }
 
     fn driver_type(&self) -> DriverType {
@@ -1281,8 +1343,8 @@ impl EnvironmentDriver for Driver {
         dispatch_driver!(self, isolation_capability())
     }
 
-    fn reset_root(&self) -> io::Result<()> {
-        dispatch_driver!(self, reset_root())
+    async fn reset_root(&self) -> io::Result<()> {
+        dispatch_driver_async!(self, reset_root())
     }
 
     fn reused_environment(&self) -> bool {
@@ -1293,59 +1355,59 @@ impl EnvironmentDriver for Driver {
         dispatch_driver!(self, packages_refreshed_at())
     }
 
-    fn probe_resource(&self) -> ResourceStatus {
-        dispatch_driver!(self, probe_resource())
+    async fn probe_resource(&self) -> ResourceStatus {
+        dispatch_driver_async!(self, probe_resource())
     }
 
-    fn resource_state(&self) -> anyhow::Result<ResourceState> {
-        dispatch_driver!(self, resource_state())
+    async fn resource_state(&self) -> anyhow::Result<ResourceState> {
+        dispatch_driver_async!(self, resource_state())
     }
 
-    fn start_resource(&self) -> anyhow::Result<()> {
-        dispatch_driver!(self, start_resource())
+    async fn start_resource(&self) -> anyhow::Result<()> {
+        dispatch_driver_async!(self, start_resource())
     }
 
-    fn wait_ready(
+    async fn wait_ready(
         &self,
         conditions: &[StartupReadiness],
         timeout: std::time::Duration,
     ) -> anyhow::Result<()> {
-        dispatch_driver!(self, wait_ready(conditions, timeout))
+        dispatch_driver_async!(self, wait_ready(conditions, timeout))
     }
 
-    fn stop_resource(&self) -> anyhow::Result<()> {
-        dispatch_driver!(self, stop_resource())
+    async fn stop_resource(&self) -> anyhow::Result<()> {
+        dispatch_driver_async!(self, stop_resource())
     }
 
-    fn publish_image(&self, image_name: &str, force: bool) -> anyhow::Result<()> {
-        dispatch_driver!(self, publish_image(image_name, force))
+    async fn publish_image(&self, image_name: &str, force: bool) -> anyhow::Result<()> {
+        dispatch_driver_async!(self, publish_image(image_name, force))
     }
 
     fn supports_revert(&self) -> bool {
         dispatch_driver!(self, supports_revert())
     }
 
-    fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
-        dispatch_driver!(self, create_snapshot(name))
+    async fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        dispatch_driver_async!(self, create_snapshot(name))
     }
 
-    fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
-        dispatch_driver!(self, restore_snapshot(name))
+    async fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        dispatch_driver_async!(self, restore_snapshot(name))
     }
 
-    fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
-        dispatch_driver!(self, delete_snapshot(name))
+    async fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
+        dispatch_driver_async!(self, delete_snapshot(name))
     }
 
     fn supports_reboot(&self) -> bool {
         dispatch_driver!(self, supports_reboot())
     }
 
-    fn reboot_resource(&self, prepare_only: bool) -> anyhow::Result<()> {
-        dispatch_driver!(self, reboot_resource(prepare_only))
+    async fn reboot_resource(&self, prepare_only: bool) -> anyhow::Result<()> {
+        dispatch_driver_async!(self, reboot_resource(prepare_only))
     }
 
-    fn spawn_raw_exec(
+    async fn spawn_raw_exec(
         &self,
         cmd: &[&str],
         user: Option<&str>,
@@ -1353,20 +1415,20 @@ impl EnvironmentDriver for Driver {
         stdin: std::process::Stdio,
         stdout: std::process::Stdio,
         stderr: std::process::Stdio,
-    ) -> io::Result<std::process::Child> {
-        dispatch_driver!(self, spawn_raw_exec(cmd, user, tty, stdin, stdout, stderr))
+    ) -> io::Result<tokio::process::Child> {
+        dispatch_driver_async!(self, spawn_raw_exec(cmd, user, tty, stdin, stdout, stderr))
     }
 
-    fn normal_user(&self) -> Option<String> {
-        dispatch_driver!(self, normal_user())
+    async fn normal_user(&self) -> Option<String> {
+        dispatch_driver_async!(self, normal_user())
     }
 
-    fn destroy_resource(&self) -> anyhow::Result<()> {
-        dispatch_driver!(self, destroy_resource())
+    async fn destroy_resource(&self) -> anyhow::Result<()> {
+        dispatch_driver_async!(self, destroy_resource())
     }
 }
 
-pub fn create_driver(
+pub async fn create_driver(
     environment: &Environment,
     driver_config: &DriverConfig,
     apt: &AptPlan,
@@ -1386,6 +1448,7 @@ pub fn create_driver(
             environment.purpose,
             pkg,
         )
+        .await
     {
         crate::output::step(&format!("Using local base image '{discovered}'"));
         effective_overrides.set_base_image_for(environment.driver, discovered);
@@ -1394,14 +1457,17 @@ pub fn create_driver(
     let setup_state =
         EnvironmentSetupState::from_creation(environment, driver_config, apt, overrides);
     let driver = match environment.driver {
-        DriverType::Docker => Driver::Docker(DriverDocker::create(
-            environment,
-            driver_config,
-            &overrides.docker,
-            apt,
-            &overrides.mounts,
-            overrides.force_recreate,
-        )?),
+        DriverType::Docker => Driver::Docker(
+            DriverDocker::create(
+                environment,
+                driver_config,
+                &overrides.docker,
+                apt,
+                &overrides.mounts,
+                overrides.force_recreate,
+            )
+            .await?,
+        ),
         DriverType::Bare => Driver::Bare(DriverBare::create(
             environment,
             driver_config,
@@ -1412,15 +1478,18 @@ pub fn create_driver(
                 DriverType::Lxd => LxdVariant::Lxd,
                 _ => LxdVariant::Incus,
             };
-            Driver::Lxd(DriverLxd::create(
-                variant,
-                environment,
-                driver_config,
-                &overrides.lxd,
-                apt,
-                &overrides.mounts,
-                overrides.force_recreate,
-            )?)
+            Driver::Lxd(
+                DriverLxd::create(
+                    variant,
+                    environment,
+                    driver_config,
+                    &overrides.lxd,
+                    apt,
+                    &overrides.mounts,
+                    overrides.force_recreate,
+                )
+                .await?,
+            )
         }
     };
     Ok((driver, setup_state))
@@ -1444,54 +1513,60 @@ pub fn planned_driver_metadata(
 }
 
 /// Check whether a Driver image named `image_name` already exists.
-pub fn driver_image_exists(
+pub async fn driver_image_exists(
     driver: DriverType,
     driver_config: &DriverConfig,
     overrides: &DriverOverrides,
     image_name: &str,
 ) -> anyhow::Result<bool> {
     match driver {
-        DriverType::Docker => DriverDocker::image_exists(image_name),
+        DriverType::Docker => DriverDocker::image_exists(image_name).await,
         DriverType::Lxd => {
             DriverLxd::image_exists(LxdVariant::Lxd, driver_config, &overrides.lxd, image_name)
+                .await
         }
         DriverType::Incus => {
             DriverLxd::image_exists(LxdVariant::Incus, driver_config, &overrides.lxd, image_name)
+                .await
         }
         DriverType::Bare => anyhow::bail!("images are not supported by the bare driver"),
     }
 }
 
 /// List local images stored by `driver`.
-pub fn list_driver_images(
+pub async fn list_driver_images(
     driver: DriverType,
     driver_config: &DriverConfig,
     overrides: &DriverOverrides,
 ) -> anyhow::Result<Vec<DriverImageInfo>> {
     match driver {
-        DriverType::Docker => DriverDocker::list_images(),
-        DriverType::Lxd => DriverLxd::list_images(LxdVariant::Lxd, driver_config, &overrides.lxd),
+        DriverType::Docker => DriverDocker::list_images().await,
+        DriverType::Lxd => {
+            DriverLxd::list_images(LxdVariant::Lxd, driver_config, &overrides.lxd).await
+        }
         DriverType::Incus => {
-            DriverLxd::list_images(LxdVariant::Incus, driver_config, &overrides.lxd)
+            DriverLxd::list_images(LxdVariant::Incus, driver_config, &overrides.lxd).await
         }
         DriverType::Bare => anyhow::bail!("images are not supported by the bare driver"),
     }
 }
 
 /// Delete a local image from `driver`.
-pub fn delete_driver_image(
+pub async fn delete_driver_image(
     driver: DriverType,
     driver_config: &DriverConfig,
     overrides: &DriverOverrides,
     image_name: &str,
 ) -> anyhow::Result<()> {
     match driver {
-        DriverType::Docker => DriverDocker::delete_image(image_name),
+        DriverType::Docker => DriverDocker::delete_image(image_name).await,
         DriverType::Lxd => {
             DriverLxd::delete_image(LxdVariant::Lxd, driver_config, &overrides.lxd, image_name)
+                .await
         }
         DriverType::Incus => {
             DriverLxd::delete_image(LxdVariant::Incus, driver_config, &overrides.lxd, image_name)
+                .await
         }
         DriverType::Bare => anyhow::bail!("images are not supported by the bare driver"),
     }
@@ -1568,7 +1643,7 @@ pub fn default_image_name(
 /// Candidate local image names checked during automatic base-image discovery
 /// when no explicit `--base-image` or `base_images[...]` config entry is set:
 /// package-scoped first (when `package_name` is non-empty), then distro-generic.
-pub fn discover_local_base_image(
+pub async fn discover_local_base_image(
     driver: DriverType,
     driver_config: &DriverConfig,
     overrides: &DriverOverrides,
@@ -1594,15 +1669,21 @@ pub fn discover_local_base_image(
         candidates.push(default_image_name(distro, purpose, Some(pkg)));
     }
     candidates.push(default_image_name(distro, purpose, None));
-    candidates
-        .into_iter()
-        .find(|name| driver_image_exists(driver, driver_config, overrides, name).unwrap_or(false))
+    for name in candidates {
+        if driver_image_exists(driver, driver_config, overrides, &name)
+            .await
+            .unwrap_or(false)
+        {
+            return Some(name);
+        }
+    }
+    None
 }
 
 /// Remove `root` from the host. If files are owned by a container user the host
 /// cannot delete, delete them from inside that environment first. Never requires
 /// host root.
-pub fn remove_environment_root(
+pub async fn remove_environment_root(
     root: &Path,
     driver_config: &DriverConfig,
     metadata: Option<&EnvironmentMetadata>,
@@ -1628,7 +1709,7 @@ pub fn remove_environment_root(
                         root.display()
                     )
                 })?;
-            driver.reset_root().with_context(|| {
+            driver.reset_root().await.with_context(|| {
                 format!(
                     "failed to delete files inside the environment at {}",
                     root.display()

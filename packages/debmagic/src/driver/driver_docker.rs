@@ -1,15 +1,18 @@
 use std::{
     collections::HashMap,
     fs,
+    future::Future,
     io::IsTerminal,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     time::SystemTime,
 };
 
 use anyhow::{Context, anyhow};
 use debmagic_common::distro::DistroVersion;
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::process::Command;
 
 use crate::apt;
 use crate::driver::{
@@ -103,10 +106,10 @@ fn sanitize_docker_reference(name: &str) -> String {
         .collect()
 }
 
-fn build_build_image(
+async fn build_build_image(
     environment: &Environment,
     dockerfile: &str,
-    setup: &apt::Setup,
+    setup: &apt::Setup<'_>,
     image_name: &str,
 ) -> anyhow::Result<()> {
     setup
@@ -135,17 +138,18 @@ fn build_build_image(
         .arg(dockerfile_path)
         .arg(environment.temp_dir());
 
-    run_checked(&mut build_cmd, "building docker image")?;
+    run_checked(&mut build_cmd, "building docker image").await?;
 
     Ok(())
 }
 
 /// The image's creation time, `None` if it doesn't exist.
-fn image_created(image_name: &str) -> anyhow::Result<Option<SystemTime>> {
+async fn image_created(image_name: &str) -> anyhow::Result<Option<SystemTime>> {
     let output = Command::new("docker")
         .args(["image", "inspect", "--format", "{{.Created}}", image_name])
         .stderr(Stdio::null())
         .output()
+        .await
         .map_err(|error| anyhow!("Failed to inspect Docker image: {error}"))?;
     if !output.status.success() {
         return Ok(None);
@@ -158,12 +162,13 @@ fn image_created(image_name: &str) -> anyhow::Result<Option<SystemTime>> {
 
 /// Inspect `container_name` via `docker inspect`, returning `Ok(None)` when
 /// the container does not exist.
-fn inspect_container(container_name: &str) -> anyhow::Result<Option<serde_json::Value>> {
+async fn inspect_container(container_name: &str) -> anyhow::Result<Option<serde_json::Value>> {
     let output = Command::new("docker")
         .args(["inspect", container_name])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output()
+        .await
         .map_err(|error| anyhow!("failed to inspect Docker container: {error}"))?;
     if !output.status.success() {
         // docker inspect exits non-zero when the container doesn't exist.
@@ -176,26 +181,29 @@ fn inspect_container(container_name: &str) -> anyhow::Result<Option<serde_json::
 
 /// The environment fingerprint stored in the container's labels, or `None`
 /// if the container does not exist (or has no fingerprint label).
-fn container_environment_fingerprint(container_name: &str) -> anyhow::Result<Option<String>> {
-    Ok(inspect_container(container_name)?.and_then(|container| {
-        container
-            .pointer("/Config/Labels")
-            .and_then(|labels| labels.get(ENVIRONMENT_LABEL))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    }))
+async fn container_environment_fingerprint(container_name: &str) -> anyhow::Result<Option<String>> {
+    Ok(inspect_container(container_name)
+        .await?
+        .and_then(|container| {
+            container
+                .pointer("/Config/Labels")
+                .and_then(|labels| labels.get(ENVIRONMENT_LABEL))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+        }))
 }
 
 impl DriverDocker {
-    pub fn image_exists(image_name: &str) -> anyhow::Result<bool> {
-        Ok(image_created(image_name)?.is_some())
+    pub async fn image_exists(image_name: &str) -> anyhow::Result<bool> {
+        Ok(image_created(image_name).await?.is_some())
     }
 
-    pub fn list_images() -> anyhow::Result<Vec<DriverImageInfo>> {
+    pub async fn list_images() -> anyhow::Result<Vec<DriverImageInfo>> {
         let output = Command::new("docker")
             .args(["images", "--format", "{{json .}}"])
             .stdout(Stdio::piped())
             .output()
+            .await
             .map_err(|error| anyhow!("listing Docker images failed: {error}"))?;
         if !output.status.success() {
             anyhow::bail!(
@@ -242,28 +250,31 @@ impl DriverDocker {
         Ok(images)
     }
 
-    pub fn delete_image(image_name: &str) -> anyhow::Result<()> {
+    pub async fn delete_image(image_name: &str) -> anyhow::Result<()> {
         run_checked(
             Command::new("docker").args(["rmi", image_name]),
             &format!("deleting Docker image '{image_name}'"),
         )
+        .await
     }
 
-    fn container_start(&self) -> anyhow::Result<()> {
+    async fn container_start(&self) -> anyhow::Result<()> {
         run_checked(
             Command::new("docker").args(["start", &self.container_name]),
             "starting docker container",
         )
+        .await
     }
 
-    fn container_stop(&self) -> anyhow::Result<()> {
+    async fn container_stop(&self) -> anyhow::Result<()> {
         run_checked(
             Command::new("docker").args(["stop", &self.container_name]),
             "stopping docker container",
         )
+        .await
     }
 
-    fn container_is_running(&self) -> anyhow::Result<bool> {
+    async fn container_is_running(&self) -> anyhow::Result<bool> {
         let output = Command::new("docker")
             .args([
                 "inspect",
@@ -272,6 +283,7 @@ impl DriverDocker {
                 &self.container_name,
             ])
             .output()
+            .await
             .map_err(|error| anyhow!("failed to inspect Docker container: {error}"))?;
         if !output.status.success() {
             return Err(anyhow!(
@@ -282,25 +294,28 @@ impl DriverDocker {
         Ok(String::from_utf8_lossy(&output.stdout).trim() == "true")
     }
 
-    fn container_remove_force(&self) -> anyhow::Result<()> {
+    async fn container_remove_force(&self) -> anyhow::Result<()> {
         run_checked(
             Command::new("docker").args(["rm", "-f", &self.container_name]),
             "removing docker container",
         )
+        .await
     }
 
     /// Whether `/debmagic` in the container still resolves to the current
     /// build-root inode on the host.
-    fn mount_is_live(&self) -> anyhow::Result<bool> {
+    async fn mount_is_live(&self) -> anyhow::Result<bool> {
         let container_probe = crate::driver::write_mount_probe(&self.environment.root_dir)?;
-        let output = self.run_command(
-            &["test", "-f", &container_probe.to_string_lossy()],
-            &self.environment.root_dir,
-            CommandOptions {
-                requires_root: true,
-                ..Default::default()
-            },
-        );
+        let output = self
+            .run_command(
+                &["test", "-f", &container_probe.to_string_lossy()],
+                &self.environment.root_dir,
+                CommandOptions {
+                    requires_root: true,
+                    ..Default::default()
+                },
+            )
+            .await;
         crate::driver::remove_mount_probe(&self.environment.root_dir);
         Ok(output?.exit_code == 0)
     }
@@ -318,7 +333,7 @@ impl DriverDocker {
         container_name_metadata(&Self::container_name_for(environment))
     }
 
-    pub fn create(
+    pub async fn create(
         environment: &Environment,
         driver_config: &DriverConfig,
         overrides: &DriverDockerConfigOverrides,
@@ -363,17 +378,34 @@ impl DriverDocker {
             reused_environment: false,
             image_created: None,
         };
-        let environment_matches = container_environment_fingerprint(&driver.container_name)?
+        let environment_matches = container_environment_fingerprint(&driver.container_name)
+            .await?
             .as_deref()
             == Some(&desired_fingerprint);
 
         let mut reuse = !force_recreate && environment.persistence.reuses() && environment_matches;
         if reuse {
-            if !driver.container_is_running()? {
-                driver.container_start()?;
+            if !mounts.is_empty() {
+                let attached = driver.list_mounts().await?;
+                for mount in mounts {
+                    if !attached.iter().any(|m| {
+                        m.host_path == mount.host_path
+                            && m.container_path == mount.container_path
+                            && m.readonly == mount.readonly
+                    }) {
+                        anyhow::bail!(
+                            "Docker cannot change the mount at '{}' on an existing container; \
+                             recreate it with `debmagic env launch --force`",
+                            mount.container_path
+                        );
+                    }
+                }
             }
-            if !driver.mount_is_live()? {
-                driver.container_remove_force()?;
+            if !driver.container_is_running().await? {
+                driver.container_start().await?;
+            }
+            if !driver.mount_is_live().await? {
+                driver.container_remove_force().await?;
                 reuse = false;
             }
         }
@@ -386,13 +418,14 @@ impl DriverDocker {
                 .args(["rm", "-f", &driver.container_name])
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
-                .status();
+                .status()
+                .await;
 
             let docker_image_name = format!("debmagic-env-{}", &image_fingerprint[..16]);
-            driver.image_created = image_created(&docker_image_name)?;
+            driver.image_created = image_created(&docker_image_name).await?;
             if driver.image_created.is_none() {
-                build_build_image(environment, &dockerfile, &setup, &docker_image_name)?;
-                driver.image_created = image_created(&docker_image_name)?;
+                build_build_image(environment, &dockerfile, &setup, &docker_image_name).await?;
+                driver.image_created = image_created(&docker_image_name).await?;
             }
             let mut run = Command::new("docker");
             run.args([
@@ -417,7 +450,7 @@ impl DriverDocker {
                 ));
             }
             run.arg(&docker_image_name);
-            run_checked(&mut run, "starting docker container")?;
+            run_checked(&mut run, "starting docker container").await?;
         }
 
         Ok(driver)
@@ -436,7 +469,7 @@ impl DriverDocker {
         })
     }
 
-    fn exec(
+    async fn exec(
         &self,
         cmd: &[&str],
         cwd: &Path,
@@ -469,10 +502,10 @@ impl DriverDocker {
             exec_cmd.args(["--env", key]);
         }
         exec_cmd.arg(&self.container_name).args(cmd);
-        let builder = subprocess::command(exec_cmd).capture(options.capture);
+        let builder = subprocess::command_async(exec_cmd).capture(options.capture);
         match options.stdin {
-            Some(input) => builder.input(input).run(),
-            None => builder.run(),
+            Some(input) => builder.input(input).run().await,
+            None => builder.run().await,
         }
     }
 
@@ -486,7 +519,7 @@ impl DriverDocker {
         stdin: Stdio,
         stdout: Stdio,
         stderr: Stdio,
-    ) -> std::io::Result<std::process::Child> {
+    ) -> std::io::Result<tokio::process::Child> {
         let mut exec_cmd = Command::new("docker");
         exec_cmd.args(["exec", "--interactive"]);
         if tty {
@@ -510,7 +543,7 @@ impl DriverDocker {
         user: Option<&str>,
         stdin: Stdio,
         stdout: Stdio,
-    ) -> std::io::Result<std::process::Child> {
+    ) -> std::io::Result<tokio::process::Child> {
         self.spawn_exec_with_stderr(cmd, user, false, stdin, stdout, Stdio::piped())
     }
 
@@ -522,24 +555,31 @@ impl DriverDocker {
         )
     }
 
-    fn with_running_container<T>(
+    async fn with_running_container<T, Fut>(
         &self,
-        action: impl FnOnce(&Self) -> std::io::Result<T>,
-    ) -> std::io::Result<T> {
-        let was_running = self.container_is_running().map_err(std::io::Error::other)?;
+        action: impl FnOnce() -> Fut,
+    ) -> std::io::Result<T>
+    where
+        Fut: Future<Output = std::io::Result<T>>,
+    {
+        let was_running = self
+            .container_is_running()
+            .await
+            .map_err(std::io::Error::other)?;
         with_running_container(
             "docker",
             was_running,
             || self.container_start(),
             || self.container_stop(),
-            || action(self),
+            action,
         )
+        .await
     }
 
-    fn account(&self, user: &str) -> std::io::Result<crate::driver::PasswdEntry> {
+    async fn account(&self, user: &str) -> std::io::Result<crate::driver::PasswdEntry> {
         let mut getent = Command::new("docker");
         getent.args(["exec", &self.container_name]);
-        getent_passwd(getent, user)
+        getent_passwd(getent, user).await
     }
 }
 
@@ -548,7 +588,7 @@ impl EnvironmentDriver for DriverDocker {
         container_name_metadata(&self.container_name)
     }
 
-    fn run_command(
+    async fn run_command(
         &self,
         cmd: &[&str],
         cwd: &Path,
@@ -560,13 +600,14 @@ impl EnvironmentDriver for DriverDocker {
         };
         let container_path = self.environment.resolve_workdir(workdir)?;
         if !options.terminal {
-            return self.exec(cmd, &container_path, options);
+            return self.exec(cmd, &container_path, options).await;
         }
-        self.with_running_container(|driver| driver.exec(cmd, &container_path, options))
+        self.with_running_container(|| self.exec(cmd, &container_path, options))
+            .await
     }
 
-    fn reset_root(&self) -> std::io::Result<()> {
-        self.with_running_container(|driver| {
+    async fn reset_root(&self) -> std::io::Result<()> {
+        self.with_running_container(|| async {
             let find_cmd = [
                 "find",
                 ENVIRONMENT_DIR_IN_CONTAINER,
@@ -575,15 +616,17 @@ impl EnvironmentDriver for DriverDocker {
                 "-delete",
             ];
             let capture = provisioning_capture();
-            let result = driver.exec(
-                &find_cmd,
-                Path::new("/"),
-                CommandOptions {
-                    requires_root: true,
-                    capture,
-                    ..Default::default()
-                },
-            )?;
+            let result = self
+                .exec(
+                    &find_cmd,
+                    Path::new("/"),
+                    CommandOptions {
+                        requires_root: true,
+                        capture,
+                        ..Default::default()
+                    },
+                )
+                .await?;
             if result.exit_code != 0 {
                 if capture == crate::subprocess::Capture::Merged {
                     replay_stderr(result.stdout.as_deref());
@@ -594,6 +637,7 @@ impl EnvironmentDriver for DriverDocker {
             }
             Ok(())
         })
+        .await
     }
 
     fn reused_environment(&self) -> bool {
@@ -604,90 +648,122 @@ impl EnvironmentDriver for DriverDocker {
         self.image_created
     }
 
-    fn interactive_shell(&self, cwd: Workdir<'_>, user: Option<&str>) -> std::io::Result<i32> {
-        self.with_running_container(|driver| {
-            let account = driver.account(user.unwrap_or("root"))?;
-            let container_path = driver.environment.resolve_workdir(cwd)?;
-            driver
-                .exec(
-                    &[&account.shell],
-                    &container_path,
-                    CommandOptions {
-                        user,
-                        env_add: &[("HOME", &account.home)],
-                        terminal: true,
-                        ..Default::default()
-                    },
-                )
-                .map(|result| result.exit_code)
+    async fn interactive_shell(
+        &self,
+        cwd: Workdir<'_>,
+        user: Option<&str>,
+    ) -> std::io::Result<i32> {
+        self.with_running_container(|| async {
+            let account = self.account(user.unwrap_or("root")).await?;
+            let container_path = self.environment.resolve_workdir(cwd)?;
+            self.exec(
+                &[&account.shell],
+                &container_path,
+                CommandOptions {
+                    user,
+                    env_add: &[("HOME", &account.home)],
+                    terminal: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .map(|result| result.exit_code)
         })
+        .await
     }
 
-    fn push_file(
+    async fn push_file(
         &self,
         local: &Path,
         remote: &str,
         recursive: bool,
         user: Option<&str>,
     ) -> anyhow::Result<()> {
-        self.with_running_container(|driver| {
-            crate::driver::push_via_tar(local, remote, recursive, user, |cmd, u, stdin, stdout| {
-                driver.spawn_exec(cmd, u, stdin, stdout)
-            })
+        self.with_running_container(|| async {
+            crate::driver::push_via_tar(
+                local,
+                remote,
+                recursive,
+                user,
+                |cmd, u, stdin, stdout| async move {
+                    let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                    self.spawn_exec(&refs, u.as_deref(), stdin, stdout)
+                },
+            )
+            .await
             .map_err(std::io::Error::other)
         })
+        .await
         .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()> {
-        self.with_running_container(|driver| {
-            crate::driver::pull_via_tar(remote, local, recursive, |cmd, u, stdin, stdout| {
-                driver.spawn_exec(cmd, u, stdin, stdout)
-            })
+    async fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()> {
+        self.with_running_container(|| async {
+            crate::driver::pull_via_tar(
+                remote,
+                local,
+                recursive,
+                |cmd, u, stdin, stdout| async move {
+                    let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                    self.spawn_exec(&refs, u.as_deref(), stdin, stdout)
+                },
+            )
+            .await
             .map_err(std::io::Error::other)
         })
+        .await
         .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    fn push_tar_stream(
+    async fn push_tar_stream<R: AsyncRead + Unpin + Send + ?Sized>(
         &self,
-        reader: &mut dyn std::io::Read,
+        reader: &mut R,
         remote: &str,
         is_dir: bool,
         user: Option<&str>,
     ) -> anyhow::Result<()> {
-        self.with_running_container(|driver| {
+        self.with_running_container(|| async {
             crate::driver::push_tar_stream_via_exec(
                 reader,
                 remote,
                 is_dir,
                 user,
-                |cmd, u, stdin, stdout| driver.spawn_exec(cmd, u, stdin, stdout),
+                |cmd, u, stdin, stdout| async move {
+                    let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                    self.spawn_exec(&refs, u.as_deref(), stdin, stdout)
+                },
             )
+            .await
             .map_err(std::io::Error::other)
         })
+        .await
         .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    fn pull_tar_stream(
+    async fn pull_tar_stream<W: AsyncWrite + Unpin + Send + ?Sized>(
         &self,
         remote: &str,
         is_dir: bool,
-        writer: &mut dyn std::io::Write,
+        writer: &mut W,
     ) -> anyhow::Result<()> {
-        self.with_running_container(|driver| {
+        self.with_running_container(|| async {
             crate::driver::pull_tar_stream_via_exec(
                 remote,
                 is_dir,
                 writer,
-                |cmd, u, stdin, stdout| driver.spawn_exec(cmd, u, stdin, stdout),
+                |cmd, u, stdin, stdout| async move {
+                    let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                    self.spawn_exec(&refs, u.as_deref(), stdin, stdout)
+                },
             )
+            .await
             .map_err(std::io::Error::other)
         })
+        .await
         .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
-    fn add_mount(
+    async fn add_mount(
         &self,
         _name: &str,
         _host: &Path,
@@ -700,15 +776,15 @@ impl EnvironmentDriver for DriverDocker {
         )
     }
 
-    fn remove_mount(&self, _name: &str) -> anyhow::Result<()> {
+    async fn remove_mount(&self, _name: &str) -> anyhow::Result<()> {
         anyhow::bail!(
             "Docker does not support removing mounts from an existing container; \
              recreate with `debmagic env launch --force` or use the lxd/incus driver"
         )
     }
 
-    fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
-        let Some(container) = inspect_container(&self.container_name)? else {
+    async fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
+        let Some(container) = inspect_container(&self.container_name).await? else {
             anyhow::bail!("Docker container {} not found", self.container_name);
         };
         let mut mounts = Vec::new();
@@ -744,12 +820,13 @@ impl EnvironmentDriver for DriverDocker {
         IsolationCapability::Container
     }
 
-    fn probe_resource(&self) -> ResourceStatus {
+    async fn probe_resource(&self) -> ResourceStatus {
         match Command::new("docker")
             .args(["inspect", &self.container_name])
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()
+            .await
         {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 ResourceStatus::Unreachable
@@ -768,8 +845,8 @@ impl EnvironmentDriver for DriverDocker {
         }
     }
 
-    fn resource_state(&self) -> anyhow::Result<ResourceState> {
-        let Some(container) = inspect_container(&self.container_name)? else {
+    async fn resource_state(&self) -> anyhow::Result<ResourceState> {
+        let Some(container) = inspect_container(&self.container_name).await? else {
             return Ok(ResourceState::default());
         };
         let running = container
@@ -801,14 +878,14 @@ impl EnvironmentDriver for DriverDocker {
         Ok(ResourceState { running, address })
     }
 
-    fn start_resource(&self) -> anyhow::Result<()> {
-        if !self.container_is_running()? {
-            self.container_start()?;
+    async fn start_resource(&self) -> anyhow::Result<()> {
+        if !self.container_is_running().await? {
+            self.container_start().await?;
         }
         Ok(())
     }
 
-    fn wait_ready(
+    async fn wait_ready(
         &self,
         conditions: &[StartupReadiness],
         timeout: std::time::Duration,
@@ -818,36 +895,47 @@ impl EnvironmentDriver for DriverDocker {
             conditions,
             timeout,
             |t| {
-                wait_exec_ready(&desc, t, || {
-                    self.exec(
-                        &["true"],
-                        Path::new("/"),
-                        CommandOptions {
-                            requires_root: true,
-                            capture: crate::subprocess::Capture::ALL,
-                            ..Default::default()
-                        },
-                    )
-                    .map(|res| res.exit_code)
-                })
+                let desc = desc.clone();
+                async move {
+                    wait_exec_ready(&desc, t, || async {
+                        self.exec(
+                            &["true"],
+                            Path::new("/"),
+                            CommandOptions {
+                                requires_root: true,
+                                capture: crate::subprocess::Capture::ALL,
+                                ..Default::default()
+                            },
+                        )
+                        .await
+                        .map(|res| res.exit_code)
+                    })
+                    .await
+                }
             },
             |t| {
-                wait_network_ready_via_exec(&desc, t, |cmd, u, stdin, stdout| {
-                    self.spawn_exec(cmd, u, stdin, stdout)
-                })
+                let desc = desc.clone();
+                async move {
+                    wait_network_ready_via_exec(&desc, t, |cmd, u, stdin, stdout| async move {
+                        let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                        self.spawn_exec(&refs, u.as_deref(), stdin, stdout)
+                    })
+                    .await
+                }
             },
         )
+        .await
     }
 
-    fn stop_resource(&self) -> anyhow::Result<()> {
-        if self.container_is_running()? {
-            self.container_stop()?;
+    async fn stop_resource(&self) -> anyhow::Result<()> {
+        if self.container_is_running().await? {
+            self.container_stop().await?;
         }
         Ok(())
     }
 
-    fn publish_image(&self, image_name: &str, force: bool) -> anyhow::Result<()> {
-        if !force && Self::image_exists(image_name)? {
+    async fn publish_image(&self, image_name: &str, force: bool) -> anyhow::Result<()> {
+        if !force && Self::image_exists(image_name).await? {
             anyhow::bail!("Docker image '{image_name}' already exists; pass --force to replace it");
         }
         run_checked(
@@ -857,13 +945,14 @@ impl EnvironmentDriver for DriverDocker {
                 self.container_name
             ),
         )
+        .await
     }
 
     fn supports_revert(&self) -> bool {
         true
     }
 
-    fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
+    async fn create_snapshot(&self, name: &str) -> anyhow::Result<()> {
         let image = self.snapshot_image_name(name);
         run_checked(
             Command::new("docker").args(["commit", &self.container_name, &image]),
@@ -872,16 +961,17 @@ impl EnvironmentDriver for DriverDocker {
                 self.container_name
             ),
         )
+        .await
     }
 
-    fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
+    async fn restore_snapshot(&self, name: &str) -> anyhow::Result<()> {
         let image = self.snapshot_image_name(name);
-        if !Self::image_exists(&image)? {
+        if !Self::image_exists(&image).await? {
             anyhow::bail!("Docker snapshot image '{image}' does not exist");
         }
-        let fingerprint = container_environment_fingerprint(&self.container_name)?;
-        let mounts = self.list_mounts()?;
-        self.container_remove_force()?;
+        let fingerprint = container_environment_fingerprint(&self.container_name).await?;
+        let mounts = self.list_mounts().await?;
+        self.container_remove_force().await?;
 
         let mut run = Command::new("docker");
         run.args(["run", "--detach", "--name", &self.container_name]);
@@ -910,20 +1000,23 @@ impl EnvironmentDriver for DriverDocker {
                 "restoring Docker container {} from snapshot '{name}'",
                 self.container_name
             ),
-        )?;
+        )
+        .await?;
         self.wait_ready(
             &[StartupReadiness::Boot],
             std::time::Duration::from_secs(15),
         )
+        .await
     }
 
-    fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
+    async fn delete_snapshot(&self, name: &str) -> anyhow::Result<()> {
         let image = self.snapshot_image_name(name);
         let output = Command::new("docker")
             .args(["rmi", "-f", &image])
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .output()
+            .await
             .with_context(|| format!("deleting Docker snapshot image '{image}' failed"))?;
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -939,7 +1032,7 @@ impl EnvironmentDriver for DriverDocker {
         Ok(())
     }
 
-    fn spawn_raw_exec(
+    async fn spawn_raw_exec(
         &self,
         cmd: &[&str],
         user: Option<&str>,
@@ -947,23 +1040,25 @@ impl EnvironmentDriver for DriverDocker {
         stdin: Stdio,
         stdout: Stdio,
         stderr: Stdio,
-    ) -> std::io::Result<std::process::Child> {
+    ) -> std::io::Result<tokio::process::Child> {
         self.spawn_exec_with_stderr(cmd, user, tty, stdin, stdout, stderr)
     }
 
-    fn normal_user(&self) -> Option<String> {
+    async fn normal_user(&self) -> Option<String> {
         let uid = unsafe { libc::geteuid() };
         let lookup_uid = if uid == 0 { 1000 } else { uid };
-        self.account(&lookup_uid.to_string())
-            .ok()
-            .map(|entry| entry.name)
-            .or_else(|| self.account("debmagic").ok().map(|entry| entry.name))
+        match self.account(&lookup_uid.to_string()).await {
+            Ok(entry) => Some(entry.name),
+            Err(_) => self.account("debmagic").await.ok().map(|entry| entry.name),
+        }
     }
 
-    fn destroy_resource(&self) -> anyhow::Result<()> {
-        match self.probe_resource() {
+    async fn destroy_resource(&self) -> anyhow::Result<()> {
+        match self.probe_resource().await {
             ResourceStatus::Absent => Ok(()),
-            ResourceStatus::Present | ResourceStatus::Unreachable => self.container_remove_force(),
+            ResourceStatus::Present | ResourceStatus::Unreachable => {
+                self.container_remove_force().await
+            }
         }
     }
 }

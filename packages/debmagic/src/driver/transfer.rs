@@ -1,11 +1,13 @@
 //! Tar-stream file and directory transfers shared across container drivers.
 
 use std::fs;
+use std::future::Future;
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::Context;
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::PasswdEntry;
 
@@ -24,9 +26,13 @@ fn normalize_remote_path(remote: &str) -> anyhow::Result<String> {
 
 /// Probe whether `remote` exists inside a container and is a real directory
 /// (not a symlink to a directory).
-pub(crate) fn probe_remote_is_dir<F>(remote: &str, spawn_exec: &mut F) -> anyhow::Result<bool>
+pub(crate) async fn probe_remote_is_dir<F, Fut>(
+    remote: &str,
+    spawn_exec: &mut F,
+) -> anyhow::Result<bool>
 where
-    F: FnMut(&[&str], Option<&str>, Stdio, Stdio) -> io::Result<std::process::Child>,
+    F: FnMut(Vec<String>, Option<String>, Stdio, Stdio) -> Fut,
+    Fut: Future<Output = io::Result<tokio::process::Child>>,
 {
     let remote = normalize_remote_path(remote)?;
     let probe_script = format!(
@@ -34,13 +40,14 @@ where
         crate::apt::shell_quote(&remote)
     );
     let probe = spawn_exec(
-        &["sh", "-c", &probe_script],
+        vec!["sh".into(), "-c".into(), probe_script],
         None,
         Stdio::null(),
         Stdio::piped(),
     )
+    .await
     .with_context(|| format!("checking remote path '{remote}' failed"))?;
-    let probe_out = probe.wait_with_output()?;
+    let probe_out = probe.wait_with_output().await?;
     if !probe_out.status.success() {
         anyhow::bail!("remote path '{remote}' does not exist in container");
     }
@@ -163,32 +170,37 @@ fn remote_extract_target(remote: &str, is_dir: bool) -> String {
 }
 
 /// Create `target_dir` inside the container, owned by `user` if specified.
-fn ensure_remote_dir<F>(
+async fn ensure_remote_dir<F, Fut>(
     target_dir: &str,
     user: Option<&str>,
     spawn_exec: &mut F,
 ) -> anyhow::Result<()>
 where
-    F: FnMut(&[&str], Option<&str>, Stdio, Stdio) -> io::Result<std::process::Child>,
+    F: FnMut(Vec<String>, Option<String>, Stdio, Stdio) -> Fut,
+    Fut: Future<Output = io::Result<tokio::process::Child>>,
 {
     let mkdir_as_user = spawn_exec(
-        &["mkdir", "-p", "--", target_dir],
-        user,
+        vec!["mkdir".into(), "-p".into(), "--".into(), target_dir.into()],
+        user.map(str::to_string),
         Stdio::null(),
         Stdio::piped(),
     )
+    .await
     .with_context(|| format!("creating target directory '{target_dir}' in container failed"))?
-    .wait_with_output()?;
+    .wait_with_output()
+    .await?;
     if !mkdir_as_user.status.success() {
         if let Some(target_user) = user {
             let passwd_out = spawn_exec(
-                &["getent", "passwd", target_user],
+                vec!["getent".into(), "passwd".into(), target_user.into()],
                 None,
                 Stdio::null(),
                 Stdio::piped(),
             )
+            .await
             .with_context(|| format!("looking up user '{target_user}' in container failed"))?
-            .wait_with_output()?;
+            .wait_with_output()
+            .await?;
             let entry =
                 PasswdEntry::parse(target_user, &String::from_utf8_lossy(&passwd_out.stdout))?;
             let owner = format!("{}:{}", entry.uid, entry.gid);
@@ -198,15 +210,17 @@ where
                 o = crate::apt::shell_quote(&owner),
             );
             let fallback = spawn_exec(
-                &["sh", "-ec", &setup_script],
+                vec!["sh".into(), "-ec".into(), setup_script],
                 None,
                 Stdio::null(),
                 Stdio::piped(),
             )
+            .await
             .with_context(|| {
                 format!("creating target directory '{target_dir}' in container failed")
             })?
-            .wait_with_output()?;
+            .wait_with_output()
+            .await?;
             if !fallback.status.success() {
                 let stderr = String::from_utf8_lossy(&fallback.stderr);
                 anyhow::bail!(
@@ -229,35 +243,47 @@ where
 /// container (`is_dir = true` extracts into `remote`; `is_dir = false`
 /// extracts into `remote`'s parent directory, expecting a single entry named
 /// after `remote`'s basename).
-pub(crate) fn push_tar_stream_via_exec<F>(
-    reader: &mut dyn io::Read,
+pub(crate) async fn push_tar_stream_via_exec<R, F, Fut>(
+    reader: &mut R,
     remote: &str,
     is_dir: bool,
     user: Option<&str>,
     mut spawn_exec: F,
 ) -> anyhow::Result<()>
 where
-    F: FnMut(&[&str], Option<&str>, Stdio, Stdio) -> io::Result<std::process::Child>,
+    R: AsyncRead + Unpin + ?Sized,
+    F: FnMut(Vec<String>, Option<String>, Stdio, Stdio) -> Fut,
+    Fut: Future<Output = io::Result<tokio::process::Child>>,
 {
     let remote = normalize_remote_path(remote)?;
     let target_dir = remote_extract_target(&remote, is_dir);
-    ensure_remote_dir(&target_dir, user, &mut spawn_exec)?;
+    ensure_remote_dir(&target_dir, user, &mut spawn_exec).await?;
 
     let mut tar_child = spawn_exec(
-        &["tar", "-xf", "-", "--no-same-owner", "-C", &target_dir],
-        user,
+        vec![
+            "tar".into(),
+            "-xf".into(),
+            "-".into(),
+            "--no-same-owner".into(),
+            "-C".into(),
+            target_dir.clone(),
+        ],
+        user.map(str::to_string),
         Stdio::piped(),
         Stdio::piped(),
     )
+    .await
     .with_context(|| format!("starting tar extraction into '{target_dir}' failed"))?;
 
     let copy_res = {
         let mut stdin = tar_child.stdin.take().expect("tar stdin is piped");
-        io::copy(reader, &mut stdin)
+        tokio::io::copy(reader, &mut stdin)
+            .await
             .with_context(|| format!("streaming tar archive into '{remote}' failed"))
     };
     let out = tar_child
         .wait_with_output()
+        .await
         .context("waiting for container tar extraction failed")?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -273,28 +299,32 @@ where
 /// Stream a tar archive of `remote` from a container directly into `writer`
 /// (`is_dir = true` archives contents of `remote`; `is_dir = false` archives
 /// the single file `remote`'s basename from its parent directory).
-pub(crate) fn pull_tar_stream_via_exec<F>(
+pub(crate) async fn pull_tar_stream_via_exec<W, F, Fut>(
     remote: &str,
     is_dir: bool,
-    writer: &mut dyn io::Write,
+    writer: &mut W,
     mut spawn_exec: F,
 ) -> anyhow::Result<()>
 where
-    F: FnMut(&[&str], Option<&str>, Stdio, Stdio) -> io::Result<std::process::Child>,
+    W: AsyncWrite + Unpin + ?Sized,
+    F: FnMut(Vec<String>, Option<String>, Stdio, Stdio) -> Fut,
+    Fut: Future<Output = io::Result<tokio::process::Child>>,
 {
     let remote = normalize_remote_path(remote)?;
     let argv = remote_tar_create_argv(&remote, is_dir)?;
-    let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let mut tar_child = spawn_exec(&argv_refs, None, Stdio::null(), Stdio::piped())
+    let mut tar_child = spawn_exec(argv, None, Stdio::null(), Stdio::piped())
+        .await
         .with_context(|| format!("archiving remote path '{remote}' failed"))?;
 
     let copy_res = {
         let mut stdout = tar_child.stdout.take().expect("tar stdout is piped");
-        io::copy(&mut stdout, writer)
+        tokio::io::copy(&mut stdout, writer)
+            .await
             .with_context(|| format!("streaming tar archive from '{remote}' failed"))
     };
     let out = tar_child
         .wait_with_output()
+        .await
         .context("waiting for container tar archive failed")?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -311,7 +341,7 @@ where
 /// `dst/a`, never `dst/<basename(src)>/a`), auto-creates missing parent/target
 /// directories inside the container, and owns extracted files as `user`
 /// (defaulting to `root`, never leaking host numeric UIDs).
-pub(super) fn push_via_tar<F>(
+pub(super) async fn push_via_tar<F, Fut>(
     local: &Path,
     remote: &str,
     recursive: bool,
@@ -319,7 +349,8 @@ pub(super) fn push_via_tar<F>(
     mut spawn_exec: F,
 ) -> anyhow::Result<()>
 where
-    F: FnMut(&[&str], Option<&str>, Stdio, Stdio) -> io::Result<std::process::Child>,
+    F: FnMut(Vec<String>, Option<String>, Stdio, Stdio) -> Fut,
+    Fut: Future<Output = io::Result<tokio::process::Child>>,
 {
     let remote = normalize_remote_path(remote)?;
     let is_dir = local.is_dir();
@@ -330,24 +361,38 @@ where
         );
     }
     let target_dir = remote_extract_target(&remote, is_dir);
-    ensure_remote_dir(&target_dir, user, &mut spawn_exec)?;
+    ensure_remote_dir(&target_dir, user, &mut spawn_exec).await?;
 
-    let mut tar_child = spawn_exec(
-        &["tar", "-xf", "-", "--no-same-owner", "-C", &target_dir],
-        user,
-        Stdio::piped(),
+    let (pipe_reader, pipe_writer) = io::pipe()?;
+    let tar_child = spawn_exec(
+        vec![
+            "tar".into(),
+            "-xf".into(),
+            "-".into(),
+            "--no-same-owner".into(),
+            "-C".into(),
+            target_dir.clone(),
+        ],
+        user.map(str::to_string),
+        Stdio::from(pipe_reader),
         Stdio::piped(),
     )
+    .await
     .with_context(|| format!("starting tar extraction into '{target_dir}' failed"))?;
 
-    let write_res = {
-        let stdin = tar_child.stdin.take().expect("tar stdin is piped");
-        write_local_tar(stdin, local, &remote, is_dir)
-    };
+    let local_owned = local.to_path_buf();
+    let remote_owned = remote.clone();
+    let write_task = tokio::task::spawn_blocking(move || {
+        write_local_tar(pipe_writer, &local_owned, &remote_owned, is_dir)
+    });
 
     let out = tar_child
         .wait_with_output()
+        .await
         .context("waiting for container tar extraction failed")?;
+    let write_res = write_task
+        .await
+        .context("local tar archive builder task panicked")?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!(
@@ -364,30 +409,40 @@ where
 ///
 /// Uses exact-target `cp -rT` semantics for directories and auto-creates
 /// missing parent/target directories on the host.
-pub(super) fn pull_via_tar<F>(
+pub(super) async fn pull_via_tar<F, Fut>(
     remote: &str,
     local: &Path,
     recursive: bool,
     mut spawn_exec: F,
 ) -> anyhow::Result<()>
 where
-    F: FnMut(&[&str], Option<&str>, Stdio, Stdio) -> io::Result<std::process::Child>,
+    F: FnMut(Vec<String>, Option<String>, Stdio, Stdio) -> Fut,
+    Fut: Future<Output = io::Result<tokio::process::Child>>,
 {
     let remote = normalize_remote_path(remote)?;
-    let is_dir = probe_remote_is_dir(&remote, &mut spawn_exec)?;
+    let is_dir = probe_remote_is_dir(&remote, &mut spawn_exec).await?;
     if is_dir && !recursive {
         anyhow::bail!("'{remote}' is a directory; pass --recursive / -r to copy directories");
     }
 
     let argv = remote_tar_create_argv(&remote, is_dir)?;
-    let argv_refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let mut tar_child = spawn_exec(&argv_refs, None, Stdio::null(), Stdio::piped())
+    let (pipe_reader, pipe_writer) = io::pipe()?;
+    let tar_child = spawn_exec(argv, None, Stdio::null(), Stdio::from(pipe_writer))
+        .await
         .with_context(|| format!("archiving remote path '{remote}' failed"))?;
-    let stdout = tar_child.stdout.take().expect("tar stdout is piped");
-    let unpack_res = unpack_local_tar(stdout, &remote, local, is_dir);
+
+    let local_owned = local.to_path_buf();
+    let remote_owned = remote.clone();
+    let unpack_task = tokio::task::spawn_blocking(move || {
+        unpack_local_tar(pipe_reader, &remote_owned, &local_owned, is_dir)
+    });
     let out = tar_child
         .wait_with_output()
+        .await
         .context("waiting for container tar archive failed")?;
+    let unpack_res = unpack_task
+        .await
+        .context("local tar archive unpack task panicked")?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         anyhow::bail!("archiving '{remote}' failed: {}", stderr.trim());
@@ -397,8 +452,6 @@ where
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
-
     use super::*;
 
     #[test]
@@ -411,8 +464,8 @@ mod tests {
         assert!(normalize_remote_path("relative/path").is_err());
     }
 
-    #[test]
-    fn push_and_pull_via_tar_roundtrip_cp_rt_semantics() -> anyhow::Result<()> {
+    #[tokio::test]
+    async fn push_and_pull_via_tar_roundtrip_cp_rt_semantics() -> anyhow::Result<()> {
         let tmp = tempfile::Builder::new()
             .prefix("debmagic-tar-transfer-")
             .tempdir()?;
@@ -425,8 +478,8 @@ mod tests {
         let remote_dir = tmp.path().join("container/deep/dst");
         let remote_dir_str = remote_dir.to_string_lossy().into_owned();
 
-        let local_exec = |cmd: &[&str], _user: Option<&str>, stdin: Stdio, stdout: Stdio| {
-            Command::new(cmd[0])
+        let local_exec = |cmd: Vec<String>, _user: Option<String>, stdin: Stdio, stdout: Stdio| async move {
+            tokio::process::Command::new(&cmd[0])
                 .args(&cmd[1..])
                 .stdin(stdin)
                 .stdout(stdout)
@@ -435,11 +488,15 @@ mod tests {
         };
 
         // Pushing a directory without -r is rejected.
-        assert!(push_via_tar(&src_dir, &remote_dir_str, false, None, local_exec).is_err());
+        assert!(
+            push_via_tar(&src_dir, &remote_dir_str, false, None, local_exec)
+                .await
+                .is_err()
+        );
 
         // First push creates nested remote_dir; repeat push stays idempotent (no dst/src/).
-        push_via_tar(&src_dir, &remote_dir_str, true, None, local_exec)?;
-        push_via_tar(&src_dir, &remote_dir_str, true, None, local_exec)?;
+        push_via_tar(&src_dir, &remote_dir_str, true, None, local_exec).await?;
+        push_via_tar(&src_dir, &remote_dir_str, true, None, local_exec).await?;
         assert_eq!(fs::read_to_string(remote_dir.join("root.txt"))?, "root");
         assert_eq!(fs::read_to_string(remote_dir.join(".hidden"))?, "dot");
         assert_eq!(
@@ -450,8 +507,12 @@ mod tests {
 
         // Pull directory back into a non-existent nested host directory.
         let pulled_dir = tmp.path().join("pulled/a/b");
-        assert!(pull_via_tar(&remote_dir_str, &pulled_dir, false, local_exec).is_err());
-        pull_via_tar(&remote_dir_str, &pulled_dir, true, local_exec)?;
+        assert!(
+            pull_via_tar(&remote_dir_str, &pulled_dir, false, local_exec)
+                .await
+                .is_err()
+        );
+        pull_via_tar(&remote_dir_str, &pulled_dir, true, local_exec).await?;
         assert_eq!(fs::read_to_string(pulled_dir.join(".hidden"))?, "dot");
         assert_eq!(
             fs::read_to_string(pulled_dir.join("sub/nested.txt"))?,
@@ -467,18 +528,19 @@ mod tests {
             false,
             None,
             local_exec,
-        )?;
+        )
+        .await?;
         let pulled_file = tmp.path().join("host/x/y/out.txt");
-        pull_via_tar(&remote_file_str, &pulled_file, false, local_exec)?;
+        pull_via_tar(&remote_file_str, &pulled_file, false, local_exec).await?;
         assert_eq!(fs::read_to_string(&pulled_file)?, "root");
 
         // Stream roundtrip without touching intermediate files.
         let mut tar_buf = Vec::new();
-        pull_tar_stream_via_exec(&remote_dir_str, true, &mut tar_buf, local_exec)?;
+        pull_tar_stream_via_exec(&remote_dir_str, true, &mut tar_buf, local_exec).await?;
         let streamed_dir = tmp.path().join("streamed/dir");
         let streamed_dir_str = streamed_dir.to_string_lossy().into_owned();
         let mut cursor = io::Cursor::new(&tar_buf);
-        push_tar_stream_via_exec(&mut cursor, &streamed_dir_str, true, None, local_exec)?;
+        push_tar_stream_via_exec(&mut cursor, &streamed_dir_str, true, None, local_exec).await?;
         assert_eq!(fs::read_to_string(streamed_dir.join("root.txt"))?, "root");
         assert_eq!(
             fs::read_to_string(streamed_dir.join("sub/nested.txt"))?,

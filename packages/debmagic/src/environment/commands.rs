@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -14,7 +13,9 @@ use super::{
 };
 use crate::cli::EnvTargetArgs;
 use crate::config::Config;
-use crate::driver::{EnvironmentDriver, EnvironmentPurpose, StartupReadiness};
+use crate::driver::{
+    Driver, EnvironmentDriver, EnvironmentPurpose, EnvironmentSetupState, StartupReadiness,
+};
 use crate::package::{load_package, resolve_package_dir};
 
 /// Structured view of one Environment, emitted by `debmagic env list --json`
@@ -86,7 +87,7 @@ pub async fn keep_environment(
         resolve_target(current_dir, config_file, target, source_dir).await?;
     let env_id = registered.environment.id();
     claim_existing(&registry, &config.driver, &registered).await?;
-    let hold_result: anyhow::Result<()> = async {
+    let hold_result = wait_until_released(async || {
         let refreshed = registry
             .get(&env_id)
             .await?
@@ -95,16 +96,14 @@ pub async fn keep_environment(
         let info = EnvironmentInfo::from_assessed(&refreshed, &assessed);
         if json {
             println!("{}", serde_json::to_string_pretty(&info)?);
-            let _ = std::io::stdout().flush();
         } else {
             let label = info.name.as_deref().unwrap_or(info.id.as_str());
             eprintln!(
                 "Holding exclusive ownership of Environment '{label}' (Ctrl-C or EOF to release)..."
             );
         }
-        wait_until_released().await;
         Ok(())
-    }
+    })
     .await;
     let release_result = release_claim(&registry, &env_id).await;
     hold_result?;
@@ -258,10 +257,11 @@ pub async fn start_environment(
     let (config, registry, registered) =
         resolve_target(current_dir, config_file, target, source_dir).await?;
     let (conditions, timeout) = launch::resolve_startup_ready(startup_ready_cli, &config)?;
-    with_attached_environment(&registry, &config.driver, &registered, |driver| {
-        driver.start_resource()?;
+    with_attached_environment(&registry, &config.driver, &registered, async |driver| {
+        driver.start_resource().await?;
         driver
             .wait_ready(conditions, timeout)
+            .await
             .context("waiting for Environment startup readiness failed")
     })
     .await
@@ -281,7 +281,7 @@ pub async fn stop_environment(
         &config.driver,
         &registered,
         "stopping",
-        |driver| driver.stop_resource(),
+        async |driver| driver.stop_resource().await,
     )
     .await
 }
@@ -549,8 +549,8 @@ pub async fn push_file_environment(
         resolve_target(current_dir, config_file, target, source_dir).await?;
     let local = std::path::absolute(local)
         .with_context(|| format!("resolving local path '{}' failed", local.display()))?;
-    with_attached_environment(&registry, &config.driver, &registered, |driver| {
-        driver.push_file(&local, remote, recursive, user)
+    with_attached_environment(&registry, &config.driver, &registered, async |driver| {
+        driver.push_file(&local, remote, recursive, user).await
     })
     .await
 }
@@ -570,10 +570,29 @@ pub async fn pull_file_environment(
         resolve_target(current_dir, config_file, target, source_dir).await?;
     let local = std::path::absolute(local)
         .with_context(|| format!("resolving local path '{}' failed", local.display()))?;
-    with_attached_environment(&registry, &config.driver, &registered, |driver| {
-        driver.pull_file(remote, &local, recursive)
+    with_attached_environment(&registry, &config.driver, &registered, async |driver| {
+        driver.pull_file(remote, &local, recursive).await
     })
     .await
+}
+
+/// A removed or manually replaced device is no longer the source checkout.
+async fn forget_source_mount(
+    registry: &Registry,
+    registered: &RegisteredEnvironment,
+    driver: &Driver,
+    name: &str,
+) -> anyhow::Result<()> {
+    if let Some(mut state) = EnvironmentSetupState::from_metadata(registered.driver_metadata())
+        && let Some(target) = &state.source_mount_target
+        && super::MountSpec::device_name_for(target) == name
+    {
+        state.source_mount_target = None;
+        super::record_driver_metadata(registry, &registered.environment, driver, &state)
+            .await
+            .context("clearing the source mount in the registry failed")?;
+    }
+    Ok(())
 }
 
 /// Attach a bind mount to an existing Environment.
@@ -592,8 +611,11 @@ pub async fn add_mount_environment(
         resolve_target(current_dir, config_file, target, source_dir).await?;
     let host_path = std::fs::canonicalize(host_path)
         .with_context(|| format!("resolving host mount path '{}' failed", host_path.display()))?;
-    with_attached_environment(&registry, &config.driver, &registered, |driver| {
-        driver.add_mount(name, &host_path, container_path, readonly)
+    with_attached_environment(&registry, &config.driver, &registered, async |driver| {
+        driver
+            .add_mount(name, &host_path, container_path, readonly)
+            .await?;
+        forget_source_mount(&registry, &registered, driver, name).await
     })
     .await
 }
@@ -608,8 +630,9 @@ pub async fn remove_mount_environment(
 ) -> anyhow::Result<()> {
     let (config, registry, registered) =
         resolve_target(current_dir, config_file, target, source_dir).await?;
-    with_attached_environment(&registry, &config.driver, &registered, |driver| {
-        driver.remove_mount(name)
+    with_attached_environment(&registry, &config.driver, &registered, async |driver| {
+        driver.remove_mount(name).await?;
+        forget_source_mount(&registry, &registered, driver, name).await
     })
     .await
 }
@@ -624,10 +647,11 @@ pub async fn list_mounts_environment(
 ) -> anyhow::Result<()> {
     let (config, registry, registered) =
         resolve_target(current_dir, config_file, target, source_dir).await?;
-    let mounts = with_attached_environment(&registry, &config.driver, &registered, |driver| {
-        driver.list_mounts()
-    })
-    .await?;
+    let mounts =
+        with_attached_environment(&registry, &config.driver, &registered, async |driver| {
+            driver.list_mounts().await
+        })
+        .await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&mounts)?);
         return Ok(());

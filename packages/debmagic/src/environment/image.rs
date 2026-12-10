@@ -44,9 +44,7 @@ pub(super) fn ensure_profile_base_image<'a>(
         if !config.environment.profile.contains_key(&image_name) {
             return Ok(());
         }
-        let exists = crate::subprocess::run_blocking(|| {
-            driver_image_exists(driver, &config.driver, overrides, &image_name)
-        })?;
+        let exists = driver_image_exists(driver, &config.driver, overrides, &image_name).await?;
         if exists {
             return Ok(());
         }
@@ -156,28 +154,32 @@ async fn build_and_publish_image(
         &apt,
         driver_overrides,
         HostRootPolicy::Keep,
-        |_, _| Ok(()),
+        async |_, _| Ok(()),
     )
     .await
     .with_context(|| {
         format!("creating temporary builder Environment for image '{image_name}' failed")
     })?;
 
-    let build_result: anyhow::Result<()> = crate::subprocess::run_blocking(|| {
+    let build_result: anyhow::Result<()> = async {
         let (startup_ready, startup_timeout) = super::launch::resolve_startup_ready(&[], config)?;
         claimed
             .driver()
             .wait_ready(startup_ready, startup_timeout)
+            .await
             .context("waiting for temporary builder Environment startup readiness failed")?;
         provision_launched(&claimed, package, purpose, setup_commands)
+            .await
             .with_context(|| format!("provisioning image '{image_name}' failed"))?;
         crate::output::step(&format!("Publishing image '{image_name}'"));
         claimed
             .driver()
             .publish_image(image_name, force)
+            .await
             .with_context(|| format!("publishing image '{image_name}' failed"))?;
         Ok(())
-    });
+    }
+    .await;
 
     let builder_id = claimed.environment().id();
     if let Err(error) = build_result {
@@ -225,7 +227,7 @@ pub async fn publish_environment(
         &config.driver,
         &registered,
         "publishing",
-        |driver| driver.publish_image(image_name, force),
+        async |driver| driver.publish_image(image_name, force).await,
     )
     .await?;
     println!("Published image '{image_name}'.");
@@ -304,9 +306,8 @@ pub async fn build_image(
         default_image_name(&distro, purpose, package.as_ref().map(|p| p.name()))
     });
 
-    let exists = crate::subprocess::run_blocking(|| {
-        driver_image_exists(driver, &config.driver, &driver_overrides, &image_name)
-    })?;
+    let exists =
+        driver_image_exists(driver, &config.driver, &driver_overrides, &image_name).await?;
     if !args.force && exists {
         bail!(
             "image '{image_name}' already exists on driver {}; pass --force to rebuild it",
@@ -369,8 +370,7 @@ pub async fn list_images(
     let driver = resolve_driver(driver, config.driver.default, false)?;
     let mut overrides = DriverOverrides::default();
     overrides.lxd.project = lxd.project.clone();
-    let images =
-        crate::subprocess::run_blocking(|| list_driver_images(driver, &config.driver, &overrides))?;
+    let images = list_driver_images(driver, &config.driver, &overrides).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&images)?);
         return Ok(());
@@ -407,9 +407,7 @@ pub async fn remove_image(
     let driver = resolve_driver(driver, config.driver.default, false)?;
     let mut overrides = DriverOverrides::default();
     overrides.lxd.project = lxd.project.clone();
-    crate::subprocess::run_blocking(|| {
-        delete_driver_image(driver, &config.driver, &overrides, name)
-    })?;
+    delete_driver_image(driver, &config.driver, &overrides, name).await?;
     println!("Removed image '{name}'.");
     Ok(())
 }

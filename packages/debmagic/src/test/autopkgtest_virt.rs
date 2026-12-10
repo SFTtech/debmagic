@@ -5,16 +5,22 @@
 //! operations to a live [`EnvironmentControllerClient`] (or directly to a
 //! managed standalone Environment).
 
-use std::io::{self, BufRead, Read, Write};
-use std::os::fd::AsRawFd;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::io;
+use std::os::fd::{AsRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use anyhow::{Context, bail};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 
 use crate::config::Config;
 use crate::driver::config::DriverOverrides;
-use crate::driver::{Environment, EnvironmentPurpose, Persistence, resolve_driver};
+use crate::driver::{
+    Environment, EnvironmentDriver, EnvironmentPurpose, Persistence, resolve_driver,
+};
 use crate::environment::remote::{
     ControllerServerOptions, EnvironmentControllerClient, EnvironmentControllerServer,
     RemoteCapabilities,
@@ -23,6 +29,28 @@ use crate::environment::{HostRootPolicy, Registry, acquire_environment};
 
 /// Baseline snapshot name taken on `open` when the testbed supports revert.
 pub const CLEAN_SNAPSHOT_NAME: &str = "debmagic-clean";
+
+/// Finish snapshots left to the caller on close or by an interrupted controller.
+/// Keep the baseline for recovery if restoring it fails.
+pub(super) async fn finish_snapshots(
+    driver: &impl EnvironmentDriver,
+    snapshots: BTreeSet<String>,
+    restore: bool,
+) -> anyhow::Result<()> {
+    if restore && snapshots.contains(CLEAN_SNAPSHOT_NAME) {
+        driver
+            .restore_snapshot(CLEAN_SNAPSHOT_NAME)
+            .await
+            .context("restoring the testbed failed; kept the clean snapshot for recovery")?;
+    }
+    for name in snapshots {
+        driver
+            .delete_snapshot(&name)
+            .await
+            .with_context(|| format!("deleting testbed snapshot '{name}' failed"))?;
+    }
+    Ok(())
+}
 
 /// Options for one `autopkgtest-virt` session.
 #[derive(Debug, Clone, Default)]
@@ -38,105 +66,119 @@ pub struct VirtSessionOptions {
     pub exec_prefix: Vec<String>,
 }
 
-/// Abstract backend driven by [`serve_autopkgtest_virt`], allowing full unit
-/// testing without real sockets or containers.
-pub trait VirtBackend {
-    fn capabilities(&mut self) -> anyhow::Result<RemoteCapabilities>;
-    fn snapshot(&mut self, name: &str) -> anyhow::Result<()>;
-    fn restore(&mut self, name: &str) -> anyhow::Result<()>;
-    fn delete_snapshot(&mut self, name: &str) -> anyhow::Result<()>;
-    fn reboot(&mut self, prepare_only: bool) -> anyhow::Result<()>;
-    /// Run a small helper command synchronously on the testbed and return its
+/// Abstract async backend driven by [`serve_autopkgtest_virt`], allowing full
+/// unit testing without real sockets or containers.
+pub trait VirtBackend: Send {
+    fn capabilities(&mut self) -> impl Future<Output = anyhow::Result<RemoteCapabilities>> + Send;
+    fn snapshot(&mut self, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn restore(&mut self, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn delete_snapshot(&mut self, name: &str) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn reboot(&mut self, prepare_only: bool) -> impl Future<Output = anyhow::Result<()>> + Send;
+    /// Run a small helper command on the testbed and return its
     /// `(exit_code, stdout, stderr)`.
-    fn exec_capture(&mut self, cmd: &[&str]) -> anyhow::Result<(i32, String, String)>;
+    fn exec_capture(
+        &mut self,
+        cmd: &[&str],
+    ) -> impl Future<Output = anyhow::Result<(i32, String, String)>> + Send;
     fn push_path(
         &mut self,
         local: &Path,
         remote: &str,
         is_dir: Option<bool>,
-    ) -> anyhow::Result<()>;
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
     fn pull_path(
         &mut self,
         remote: &str,
         local: &Path,
         is_dir: Option<bool>,
-    ) -> anyhow::Result<()>;
-    fn shell(&mut self, cwd: Option<&str>, env: &[String]) -> anyhow::Result<i32>;
+    ) -> impl Future<Output = anyhow::Result<()>> + Send;
+    fn shell(
+        &mut self,
+        cwd: Option<&str>,
+        env: &[String],
+    ) -> impl Future<Output = anyhow::Result<i32>> + Send;
 }
 
 impl VirtBackend for EnvironmentControllerClient {
-    fn capabilities(&mut self) -> anyhow::Result<RemoteCapabilities> {
-        EnvironmentControllerClient::capabilities(self)
+    async fn capabilities(&mut self) -> anyhow::Result<RemoteCapabilities> {
+        EnvironmentControllerClient::capabilities(self).await
     }
 
-    fn snapshot(&mut self, name: &str) -> anyhow::Result<()> {
-        EnvironmentControllerClient::snapshot(self, name)
+    async fn snapshot(&mut self, name: &str) -> anyhow::Result<()> {
+        EnvironmentControllerClient::snapshot(self, name).await
     }
 
-    fn restore(&mut self, name: &str) -> anyhow::Result<()> {
-        EnvironmentControllerClient::restore(self, name)
+    async fn restore(&mut self, name: &str) -> anyhow::Result<()> {
+        EnvironmentControllerClient::restore(self, name).await
     }
 
-    fn delete_snapshot(&mut self, name: &str) -> anyhow::Result<()> {
-        EnvironmentControllerClient::delete_snapshot(self, name)
+    async fn delete_snapshot(&mut self, name: &str) -> anyhow::Result<()> {
+        EnvironmentControllerClient::delete_snapshot(self, name).await
     }
 
-    fn reboot(&mut self, prepare_only: bool) -> anyhow::Result<()> {
-        EnvironmentControllerClient::reboot(self, prepare_only)
+    async fn reboot(&mut self, prepare_only: bool) -> anyhow::Result<()> {
+        EnvironmentControllerClient::reboot(self, prepare_only).await
     }
 
-    fn exec_capture(&mut self, cmd: &[&str]) -> anyhow::Result<(i32, String, String)> {
+    async fn exec_capture(&mut self, cmd: &[&str]) -> anyhow::Result<(i32, String, String)> {
         let (in_r, in_w) = io::pipe()?;
         drop(in_w);
-        let (mut out_r, out_w) = io::pipe()?;
-        let (mut err_r, err_w) = io::pipe()?;
+        let (out_r, out_w) = io::pipe()?;
+        let (err_r, err_w) = io::pipe()?;
+        let mut async_out = tokio::net::unix::pipe::Receiver::from_owned_fd(OwnedFd::from(out_r))
+            .context("wrapping exec stdout pipe failed")?;
+        let mut async_err = tokio::net::unix::pipe::Receiver::from_owned_fd(OwnedFd::from(err_r))
+            .context("wrapping exec stderr pipe failed")?;
         let cmd_vec: Vec<String> = cmd.iter().map(|s| (*s).to_string()).collect();
 
-        // Drain stdout/stderr concurrently so large outputs cannot deadlock.
-        let out_thread = std::thread::spawn(move || {
+        // Drain stdout/stderr concurrently with the remote exec so large
+        // outputs cannot deadlock on OS pipe buffers.
+        let out_task = tokio::spawn(async move {
             let mut s = String::new();
-            let _ = out_r.read_to_string(&mut s);
+            let _ = async_out.read_to_string(&mut s).await;
             s
         });
-        let err_thread = std::thread::spawn(move || {
+        let err_task = tokio::spawn(async move {
             let mut s = String::new();
-            let _ = err_r.read_to_string(&mut s);
+            let _ = async_err.read_to_string(&mut s).await;
             s
         });
-        let code = self.exec_with_stdio(
-            &cmd_vec,
-            None,
-            in_r.as_raw_fd(),
-            out_w.as_raw_fd(),
-            err_w.as_raw_fd(),
-        );
+        let code = self
+            .exec_with_stdio(
+                &cmd_vec,
+                None,
+                in_r.as_raw_fd(),
+                out_w.as_raw_fd(),
+                err_w.as_raw_fd(),
+            )
+            .await;
         drop(in_r);
         drop(out_w);
         drop(err_w);
-        let stdout = out_thread.join().unwrap_or_default();
-        let stderr = err_thread.join().unwrap_or_default();
+        let stdout = out_task.await.unwrap_or_default();
+        let stderr = err_task.await.unwrap_or_default();
         Ok((code?, stdout, stderr))
     }
 
-    fn push_path(
+    async fn push_path(
         &mut self,
         local: &Path,
         remote: &str,
         is_dir: Option<bool>,
     ) -> anyhow::Result<()> {
-        EnvironmentControllerClient::push_path(self, local, remote, is_dir, None)
+        EnvironmentControllerClient::push_path(self, local, remote, is_dir, None).await
     }
 
-    fn pull_path(
+    async fn pull_path(
         &mut self,
         remote: &str,
         local: &Path,
         is_dir: Option<bool>,
     ) -> anyhow::Result<()> {
-        EnvironmentControllerClient::pull_path(self, remote, local, is_dir)
+        EnvironmentControllerClient::pull_path(self, remote, local, is_dir).await
     }
 
-    fn shell(&mut self, cwd: Option<&str>, env: &[String]) -> anyhow::Result<i32> {
+    async fn shell(&mut self, cwd: Option<&str>, env: &[String]) -> anyhow::Result<i32> {
         let mut env = env.to_vec();
         if !env.iter().any(|entry| entry.starts_with("TERM="))
             && let Ok(term) = std::env::var("TERM")
@@ -153,7 +195,7 @@ impl VirtBackend for EnvironmentControllerClient {
         match tty {
             Ok(file) => {
                 let fd = file.as_raw_fd();
-                self.shell_with_stdio(cwd, &env, fd, fd, fd)
+                self.shell_with_stdio(cwd, &env, fd, fd, fd).await
             }
             Err(_) => {
                 let stdin = io::stdin();
@@ -165,6 +207,7 @@ impl VirtBackend for EnvironmentControllerClient {
                     stderr.as_raw_fd(),
                     stderr.as_raw_fd(),
                 )
+                .await
             }
         }
     }
@@ -286,8 +329,8 @@ fn user_snapshot_key(name: &str) -> String {
 /// and avoids `/tmp` tmpfs limits) with mode `1777` (isolated) or `0755`.
 /// Reuses `existing` if already chosen so built trees with embedded paths keep
 /// working across `revert` / `close`+`open` / `reboot`.
-fn ensure_scratchspace(
-    backend: &mut dyn VirtBackend,
+async fn ensure_scratchspace<B: VirtBackend + ?Sized>(
+    backend: &mut B,
     existing: &mut Option<String>,
     isolated: bool,
 ) -> anyhow::Result<String> {
@@ -297,7 +340,7 @@ fn ensure_scratchspace(
             "mkdir -p -- {p} && chmod {mode} -- {p}",
             p = crate::apt::shell_quote(path)
         );
-        let (code, _stdout, stderr) = backend.exec_capture(&["sh", "-ec", &script])?;
+        let (code, _stdout, stderr) = backend.exec_capture(&["sh", "-ec", &script]).await?;
         if code != 0 {
             bail!(
                 "ensuring testbed scratchspace '{path}' failed (exit {code}): {}",
@@ -309,7 +352,7 @@ fn ensure_scratchspace(
     let script = format!(
         "d=$(mktemp -d /var/tmp/autopkgtest.XXXXXX) && chmod {mode} \"$d\" && printf '%s' \"$d\""
     );
-    let (code, stdout, stderr) = backend.exec_capture(&["sh", "-ec", &script])?;
+    let (code, stdout, stderr) = backend.exec_capture(&["sh", "-ec", &script]).await?;
     if code != 0 {
         bail!(
             "creating testbed scratchspace failed (exit {code}): {}",
@@ -324,10 +367,10 @@ fn ensure_scratchspace(
     Ok(path)
 }
 
-fn write_line<W: Write>(writer: &mut W, line: &str) -> io::Result<()> {
-    writer.write_all(line.as_bytes())?;
-    writer.write_all(b"\n")?;
-    writer.flush()
+async fn write_line<W: AsyncWrite + Unpin>(writer: &mut W, line: &str) -> io::Result<()> {
+    writer.write_all(line.as_bytes()).await?;
+    writer.write_all(b"\n").await?;
+    writer.flush().await
 }
 
 struct VirtSessionState {
@@ -349,9 +392,12 @@ impl VirtSessionState {
         }
     }
 
-    fn caps(&mut self, backend: &mut dyn VirtBackend) -> anyhow::Result<&RemoteCapabilities> {
+    async fn caps<B: VirtBackend + ?Sized>(
+        &mut self,
+        backend: &mut B,
+    ) -> anyhow::Result<&RemoteCapabilities> {
         if self.cached_caps.is_none() {
-            self.cached_caps = Some(backend.capabilities()?);
+            self.cached_caps = Some(backend.capabilities().await?);
         }
         Ok(self.cached_caps.as_ref().expect("populated above"))
     }
@@ -364,42 +410,65 @@ impl VirtSessionState {
         })
     }
 
-    fn cleanup_user_snapshots(&mut self, backend: &mut dyn VirtBackend) {
+    async fn cleanup_user_snapshots<B: VirtBackend + ?Sized>(
+        &mut self,
+        backend: &mut B,
+    ) -> anyhow::Result<()> {
         for name in self.user_snapshots.drain(..) {
-            let _ = backend.delete_snapshot(&user_snapshot_key(&name));
+            backend
+                .delete_snapshot(&user_snapshot_key(&name))
+                .await
+                .with_context(|| format!("deleting snapshot '{name}' failed"))?;
         }
+        Ok(())
     }
 
-    fn close(&mut self, backend: &mut dyn VirtBackend, preserve_on_close: bool) {
+    async fn close<B: VirtBackend + ?Sized>(
+        &mut self,
+        backend: &mut B,
+        preserve_on_close: bool,
+    ) -> anyhow::Result<()> {
         if !self.is_open {
-            return;
+            return Ok(());
         }
-        self.cleanup_user_snapshots(backend);
+        self.cleanup_user_snapshots(backend).await?;
         if self.snapshot_taken && !preserve_on_close {
-            let _ = backend.restore(CLEAN_SNAPSHOT_NAME);
-            let _ = backend.delete_snapshot(CLEAN_SNAPSHOT_NAME);
+            backend
+                .restore(CLEAN_SNAPSHOT_NAME)
+                .await
+                .context("restoring clean testbed snapshot failed")?;
+            backend
+                .delete_snapshot(CLEAN_SNAPSHOT_NAME)
+                .await
+                .context("deleting clean testbed snapshot failed")?;
             self.snapshot_taken = false;
         }
         self.is_open = false;
+        Ok(())
     }
 }
 
 /// Run the autopkgtest virtualisation server line protocol loop on
 /// `reader` / `writer` backed by `backend`.
-pub fn serve_autopkgtest_virt<R: BufRead, W: Write>(
-    backend: &mut dyn VirtBackend,
+pub async fn serve_autopkgtest_virt<B, R, W>(
+    backend: &mut B,
     options: &VirtSessionOptions,
     mut reader: R,
     mut writer: W,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<()>
+where
+    B: VirtBackend + ?Sized,
+    R: AsyncBufRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let mut state = VirtSessionState::new();
-    write_line(&mut writer, "ok")?;
+    write_line(&mut writer, "ok").await?;
 
     let mut line = String::new();
     loop {
         line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            state.close(backend, options.preserve_on_close);
+        if reader.read_line(&mut line).await? == 0 {
+            state.close(backend, options.preserve_on_close).await?;
             break;
         }
         let trimmed = line.trim_end_matches(['\r', '\n']);
@@ -428,39 +497,41 @@ pub fn serve_autopkgtest_virt<R: BufRead, W: Write>(
 
         match cmd {
             "capabilities" => {
-                let caps = state.caps(backend)?.clone();
+                let caps = state.caps(backend).await?.clone();
                 let list = format_capabilities(&caps, &options.extra_capabilities);
                 let reply = if list.is_empty() {
                     "ok".to_string()
                 } else {
                     format!("ok {}", list.join(" "))
                 };
-                write_line(&mut writer, &reply)?;
+                write_line(&mut writer, &reply).await?;
             }
             "open" => {
-                let can_revert = state.caps(backend)?.revert;
+                let can_revert = state.caps(backend).await?.revert;
                 if can_revert {
                     backend
                         .snapshot(CLEAN_SNAPSHOT_NAME)
+                        .await
                         .context("creating clean testbed snapshot failed")?;
                     state.snapshot_taken = true;
                 }
                 let isolated = state.is_isolated(options);
-                let dir = ensure_scratchspace(backend, &mut state.scratch_open, isolated)?;
+                let dir = ensure_scratchspace(backend, &mut state.scratch_open, isolated).await?;
                 state.is_open = true;
-                write_line(&mut writer, &format!("ok {dir}"))?;
+                write_line(&mut writer, &format!("ok {dir}")).await?;
             }
             "revert" => {
                 if !state.snapshot_taken {
                     bail!("received 'revert' but testbed does not support snapshots");
                 }
-                state.cleanup_user_snapshots(backend);
+                state.cleanup_user_snapshots(backend).await?;
                 backend
                     .restore(CLEAN_SNAPSHOT_NAME)
+                    .await
                     .context("restoring clean testbed snapshot failed")?;
                 let isolated = state.is_isolated(options);
-                let dir = ensure_scratchspace(backend, &mut state.scratch_open, isolated)?;
-                write_line(&mut writer, &format!("ok {dir}"))?;
+                let dir = ensure_scratchspace(backend, &mut state.scratch_open, isolated).await?;
+                write_line(&mut writer, &format!("ok {dir}")).await?;
             }
             "snapshot-create" => {
                 let name = parse_snapshot_arg(cmd, &args)?;
@@ -469,9 +540,10 @@ pub fn serve_autopkgtest_virt<R: BufRead, W: Write>(
                 }
                 backend
                     .snapshot(&user_snapshot_key(&name))
+                    .await
                     .with_context(|| format!("creating snapshot '{name}' failed"))?;
                 state.user_snapshots.push(name);
-                write_line(&mut writer, "ok")?;
+                write_line(&mut writer, "ok").await?;
             }
             "snapshot-restore" => {
                 let name = parse_snapshot_arg(cmd, &args)?;
@@ -480,8 +552,9 @@ pub fn serve_autopkgtest_virt<R: BufRead, W: Write>(
                 }
                 backend
                     .restore(&user_snapshot_key(&name))
+                    .await
                     .with_context(|| format!("restoring snapshot '{name}' failed"))?;
-                write_line(&mut writer, "ok")?;
+                write_line(&mut writer, "ok").await?;
             }
             "snapshot-delete" => {
                 let name = parse_snapshot_arg(cmd, &args)?;
@@ -490,9 +563,10 @@ pub fn serve_autopkgtest_virt<R: BufRead, W: Write>(
                 };
                 backend
                     .delete_snapshot(&user_snapshot_key(&name))
+                    .await
                     .with_context(|| format!("deleting snapshot '{name}' failed"))?;
                 state.user_snapshots.remove(pos);
-                write_line(&mut writer, "ok")?;
+                write_line(&mut writer, "ok").await?;
             }
             "reboot" => {
                 let prepare_only = match args.as_slice() {
@@ -502,11 +576,12 @@ pub fn serve_autopkgtest_virt<R: BufRead, W: Write>(
                 };
                 backend
                     .reboot(prepare_only)
+                    .await
                     .context("rebooting testbed failed")?;
                 let isolated = state.is_isolated(options);
-                ensure_scratchspace(backend, &mut state.scratch_open, isolated)?;
+                ensure_scratchspace(backend, &mut state.scratch_open, isolated).await?;
                 // Autopkgtest 5.x/6.x expects `ok` with 0 parameters for `reboot`.
-                write_line(&mut writer, "ok")?;
+                write_line(&mut writer, "ok").await?;
             }
             "print-execute-command" => {
                 let encoded: Vec<String> = options
@@ -514,7 +589,7 @@ pub fn serve_autopkgtest_virt<R: BufRead, W: Write>(
                     .iter()
                     .map(|arg| url_encode(arg))
                     .collect();
-                write_line(&mut writer, &format!("ok {}", encoded.join(",")))?;
+                write_line(&mut writer, &format!("ok {}", encoded.join(","))).await?;
             }
             "copydown" | "copyup" => {
                 if args.len() != 2 {
@@ -524,12 +599,12 @@ pub fn serve_autopkgtest_virt<R: BufRead, W: Write>(
                 let dst = url_decode(args[1])?;
                 let is_dir = (src.ends_with('/') && dst.ends_with('/')).then_some(true);
                 if cmd == "copydown" {
-                    backend.push_path(Path::new(&src), &dst, is_dir)
+                    backend.push_path(Path::new(&src), &dst, is_dir).await
                 } else {
-                    backend.pull_path(&src, Path::new(&dst), is_dir)
+                    backend.pull_path(&src, Path::new(&dst), is_dir).await
                 }
                 .with_context(|| format!("{cmd} '{src}' -> '{dst}' failed"))?;
-                write_line(&mut writer, "ok")?;
+                write_line(&mut writer, "ok").await?;
             }
             "shell" => {
                 let cwd = args.first().map(|s| url_decode(s)).transpose()?;
@@ -538,18 +613,18 @@ pub fn serve_autopkgtest_virt<R: BufRead, W: Write>(
                     .skip(1)
                     .map(|s| url_decode(s))
                     .collect::<anyhow::Result<_>>()?;
-                let _ = backend.shell(cwd.as_deref(), &env)?;
-                write_line(&mut writer, "ok")?;
+                let _ = backend.shell(cwd.as_deref(), &env).await?;
+                write_line(&mut writer, "ok").await?;
             }
             "auxverb_debug_fail" => {
-                write_line(&mut writer, "ok")?;
+                write_line(&mut writer, "ok").await?;
             }
             "close" => {
-                state.close(backend, options.preserve_on_close);
-                write_line(&mut writer, "ok")?;
+                state.close(backend, options.preserve_on_close).await?;
+                write_line(&mut writer, "ok").await?;
             }
             "quit" => {
-                state.close(backend, options.preserve_on_close);
+                state.close(backend, options.preserve_on_close).await?;
                 // autopkgtest waits for the virt-server to exit silently with status 0.
                 break;
             }
@@ -595,13 +670,15 @@ pub async fn run_autopkgtest_virt_cli(
         let stdin = io::stdin();
         let stdout = io::stdout();
         let stderr = io::stderr();
-        let code = client.exec_with_stdio(
-            &args.command,
-            None,
-            stdin.as_raw_fd(),
-            stdout.as_raw_fd(),
-            stderr.as_raw_fd(),
-        )?;
+        let code = client
+            .exec_with_stdio(
+                &args.command,
+                None,
+                stdin.as_raw_fd(),
+                stdout.as_raw_fd(),
+                stderr.as_raw_fd(),
+            )
+            .await?;
         // Per autopkgtest virt spec, exit status 255 from the execute helper
         // indicates an auxverb failure; translate a testbed command's 255 to 253.
         return Ok(if code == 255 { 253 } else { code });
@@ -617,9 +694,13 @@ pub async fn run_autopkgtest_virt_cli(
         let mut client = EnvironmentControllerClient::new(sock.clone());
         let options =
             build_virt_options(self_exe, sock, &args.capabilities, args.preserve_on_close);
-        let stdin = io::stdin();
-        let stdout = io::stdout();
-        serve_autopkgtest_virt(&mut client, &options, stdin.lock(), stdout.lock())?;
+        serve_autopkgtest_virt(
+            &mut client,
+            &options,
+            BufReader::new(tokio::io::stdin()),
+            tokio::io::stdout(),
+        )
+        .await?;
         return Ok(0);
     }
 
@@ -665,13 +746,13 @@ pub async fn run_autopkgtest_virt_cli(
         &apt,
         &overrides,
         HostRootPolicy::Reset,
-        |_, _| Ok(()),
+        async |_, _| Ok(()),
     )
     .await?;
 
     let sock: PathBuf = claimed.environment().temp_dir().join("env-controller.sock");
     let server = EnvironmentControllerServer::start(
-        claimed.driver_arc() as Arc<dyn crate::driver::EnvironmentDriver + Send + Sync>,
+        claimed.driver_arc(),
         sock.clone(),
         ControllerServerOptions::default(),
     )?;
@@ -684,15 +765,19 @@ pub async fn run_autopkgtest_virt_cli(
         persistence != Persistence::No,
     );
 
-    let serve_result = crate::subprocess::run_blocking(|| {
-        let stdin = io::stdin();
-        let stdout = io::stdout();
-        serve_autopkgtest_virt(&mut client, &options, stdin.lock(), stdout.lock())
-    });
+    let serve_result = serve_autopkgtest_virt(
+        &mut client,
+        &options,
+        BufReader::new(tokio::io::stdin()),
+        tokio::io::stdout(),
+    )
+    .await;
 
-    server.stop();
+    let cleanup =
+        async { finish_snapshots(claimed.driver(), server.stop().await?, false).await }.await;
     let finish_result = claimed.complete().await;
     serve_result?;
+    cleanup?;
     finish_result?;
     Ok(0)
 }
@@ -705,6 +790,7 @@ mod tests {
         caps: RemoteCapabilities,
         snapshots: Vec<String>,
         restores: Vec<String>,
+        fail_restore: bool,
         deleted_snapshots: Vec<String>,
         reboots: Vec<bool>,
         copies_down: Vec<(PathBuf, String, Option<bool>)>,
@@ -727,6 +813,7 @@ mod tests {
                 },
                 snapshots: Vec::new(),
                 restores: Vec::new(),
+                fail_restore: false,
                 deleted_snapshots: Vec::new(),
                 reboots: Vec::new(),
                 copies_down: Vec::new(),
@@ -738,31 +825,34 @@ mod tests {
     }
 
     impl VirtBackend for MockBackend {
-        fn capabilities(&mut self) -> anyhow::Result<RemoteCapabilities> {
+        async fn capabilities(&mut self) -> anyhow::Result<RemoteCapabilities> {
             Ok(self.caps.clone())
         }
 
-        fn snapshot(&mut self, name: &str) -> anyhow::Result<()> {
+        async fn snapshot(&mut self, name: &str) -> anyhow::Result<()> {
             self.snapshots.push(name.to_string());
             Ok(())
         }
 
-        fn restore(&mut self, name: &str) -> anyhow::Result<()> {
+        async fn restore(&mut self, name: &str) -> anyhow::Result<()> {
             self.restores.push(name.to_string());
+            if self.fail_restore {
+                bail!("restore failed");
+            }
             Ok(())
         }
 
-        fn delete_snapshot(&mut self, name: &str) -> anyhow::Result<()> {
+        async fn delete_snapshot(&mut self, name: &str) -> anyhow::Result<()> {
             self.deleted_snapshots.push(name.to_string());
             Ok(())
         }
 
-        fn reboot(&mut self, prepare_only: bool) -> anyhow::Result<()> {
+        async fn reboot(&mut self, prepare_only: bool) -> anyhow::Result<()> {
             self.reboots.push(prepare_only);
             Ok(())
         }
 
-        fn exec_capture(&mut self, cmd: &[&str]) -> anyhow::Result<(i32, String, String)> {
+        async fn exec_capture(&mut self, cmd: &[&str]) -> anyhow::Result<(i32, String, String)> {
             let joined = cmd.join(" ");
             if joined.contains("mktemp -d") {
                 self.next_scratch += 1;
@@ -775,7 +865,7 @@ mod tests {
             Ok((0, String::new(), String::new()))
         }
 
-        fn push_path(
+        async fn push_path(
             &mut self,
             local: &Path,
             remote: &str,
@@ -786,7 +876,7 @@ mod tests {
             Ok(())
         }
 
-        fn pull_path(
+        async fn pull_path(
             &mut self,
             remote: &str,
             local: &Path,
@@ -797,7 +887,7 @@ mod tests {
             Ok(())
         }
 
-        fn shell(&mut self, cwd: Option<&str>, env: &[String]) -> anyhow::Result<i32> {
+        async fn shell(&mut self, cwd: Option<&str>, env: &[String]) -> anyhow::Result<i32> {
             self.shells.push((cwd.map(str::to_string), env.to_vec()));
             Ok(0)
         }
@@ -832,8 +922,8 @@ mod tests {
         assert!(!list.iter().any(|c| c.starts_with("downtmp-host")));
     }
 
-    #[test]
-    fn protocol_session_handles_full_lifecycle_and_preserve_on_close() -> anyhow::Result<()> {
+    #[tokio::test]
+    async fn protocol_session_handles_full_lifecycle_and_preserve_on_close() -> anyhow::Result<()> {
         let mut backend = MockBackend::machine();
         let options = VirtSessionOptions {
             extra_capabilities: Vec::new(),
@@ -863,7 +953,7 @@ close
 quit
 ";
         let mut output = Vec::new();
-        serve_autopkgtest_virt(&mut backend, &options, input.as_bytes(), &mut output)?;
+        serve_autopkgtest_virt(&mut backend, &options, input.as_bytes(), &mut output).await?;
         let lines: Vec<&str> = std::str::from_utf8(&output)?.lines().collect();
 
         assert_eq!(lines[0], "ok");
@@ -919,8 +1009,8 @@ quit
         Ok(())
     }
 
-    #[test]
-    fn non_preserved_close_reverts_and_deletes_snapshot() -> anyhow::Result<()> {
+    #[tokio::test]
+    async fn non_preserved_close_reverts_and_deletes_snapshot() -> anyhow::Result<()> {
         let mut backend = MockBackend::machine();
         let options = VirtSessionOptions {
             preserve_on_close: false,
@@ -928,9 +1018,29 @@ quit
         };
         let input = "open\nclose\nquit\n";
         let mut output = Vec::new();
-        serve_autopkgtest_virt(&mut backend, &options, input.as_bytes(), &mut output)?;
+        serve_autopkgtest_virt(&mut backend, &options, input.as_bytes(), &mut output).await?;
         assert_eq!(backend.restores, vec![CLEAN_SNAPSHOT_NAME]);
         assert_eq!(backend.deleted_snapshots, vec![CLEAN_SNAPSHOT_NAME]);
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_close_reports_restore_error_and_keeps_baseline() {
+        let mut backend = MockBackend::machine();
+        backend.fail_restore = true;
+        let error = serve_autopkgtest_virt(
+            &mut backend,
+            &VirtSessionOptions::default(),
+            "open\nclose\n".as_bytes(),
+            &mut Vec::new(),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("restoring clean testbed snapshot")
+        );
+        assert!(backend.deleted_snapshots.is_empty());
     }
 }

@@ -1,7 +1,9 @@
-use std::{ffi::OsString, path::Path, process::Command};
+use std::{ffi::OsString, path::Path};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::process::Command;
 
 use crate::build::artifacts::copy_dir_all;
 use crate::driver::{
@@ -51,7 +53,7 @@ impl EnvironmentDriver for DriverBare {
         std::collections::HashMap::from([])
     }
 
-    fn run_command(
+    async fn run_command(
         &self,
         cmd: &[&str],
         cwd: &Path,
@@ -72,18 +74,19 @@ impl EnvironmentDriver for DriverBare {
             .args(&argv[1..])
             .current_dir(effective_cwd)
             .envs(options.env_add.iter().copied());
-        let builder = subprocess::command(command).capture(options.capture);
+        let builder = subprocess::command_async(command).capture(options.capture);
         match options.stdin {
-            Some(input) => builder.input(input).run(),
-            None => builder.run(),
+            Some(input) => builder.input(input).run().await,
+            None => builder.run().await,
         }
     }
 
-    fn interactive_shell(&self, cwd: Workdir<'_>, user: Option<&str>) -> std::io::Result<i32> {
-        let effective_cwd = match cwd {
-            Workdir::Host(path) => path,
-            Workdir::Container(path) => Path::new(path),
-        };
+    async fn interactive_shell(
+        &self,
+        cwd: Workdir<'_>,
+        user: Option<&str>,
+    ) -> std::io::Result<i32> {
+        let effective_cwd = self.environment.resolve_workdir(cwd)?;
         let mut command = match user {
             Some(user) => {
                 // -H prevents the caller's SHELL from replacing the target's.
@@ -95,11 +98,11 @@ impl EnvironmentDriver for DriverBare {
                 Command::new(std::env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/sh")))
             }
         };
-        let status = command.current_dir(effective_cwd).status()?;
+        let status = command.current_dir(effective_cwd).status().await?;
         Ok(subprocess::shell_exit_code(status))
     }
 
-    fn push_file(
+    async fn push_file(
         &self,
         local: &Path,
         remote: &str,
@@ -109,16 +112,24 @@ impl EnvironmentDriver for DriverBare {
         if user.is_some() {
             anyhow::bail!("--user on `env file push` is not supported by the bare driver");
         }
-        copy_local_path(local, Path::new(remote), recursive)
+        let local = local.to_path_buf();
+        let remote = Path::new(remote).to_path_buf();
+        tokio::task::spawn_blocking(move || copy_local_path(&local, &remote, recursive))
+            .await
+            .context("file copy task panicked")?
     }
 
-    fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()> {
-        copy_local_path(Path::new(remote), local, recursive)
+    async fn pull_file(&self, remote: &str, local: &Path, recursive: bool) -> anyhow::Result<()> {
+        let remote = Path::new(remote).to_path_buf();
+        let local = local.to_path_buf();
+        tokio::task::spawn_blocking(move || copy_local_path(&remote, &local, recursive))
+            .await
+            .context("file copy task panicked")?
     }
 
-    fn push_tar_stream(
+    async fn push_tar_stream<R: AsyncRead + Unpin + Send + ?Sized>(
         &self,
-        reader: &mut dyn std::io::Read,
+        reader: &mut R,
         remote: &str,
         is_dir: bool,
         user: Option<&str>,
@@ -128,24 +139,49 @@ impl EnvironmentDriver for DriverBare {
             remote,
             is_dir,
             user,
-            |cmd, u, stdin, stdout| {
-                self.spawn_raw_exec(cmd, u, false, stdin, stdout, std::process::Stdio::piped())
+            |cmd, u, stdin, stdout| async move {
+                let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                self.spawn_raw_exec(
+                    &refs,
+                    u.as_deref(),
+                    false,
+                    stdin,
+                    stdout,
+                    std::process::Stdio::piped(),
+                )
+                .await
             },
         )
+        .await
     }
 
-    fn pull_tar_stream(
+    async fn pull_tar_stream<W: AsyncWrite + Unpin + Send + ?Sized>(
         &self,
         remote: &str,
         is_dir: bool,
-        writer: &mut dyn std::io::Write,
+        writer: &mut W,
     ) -> anyhow::Result<()> {
-        crate::driver::pull_tar_stream_via_exec(remote, is_dir, writer, |cmd, u, stdin, stdout| {
-            self.spawn_raw_exec(cmd, u, false, stdin, stdout, std::process::Stdio::piped())
-        })
+        crate::driver::pull_tar_stream_via_exec(
+            remote,
+            is_dir,
+            writer,
+            |cmd, u, stdin, stdout| async move {
+                let refs: Vec<&str> = cmd.iter().map(String::as_str).collect();
+                self.spawn_raw_exec(
+                    &refs,
+                    u.as_deref(),
+                    false,
+                    stdin,
+                    stdout,
+                    std::process::Stdio::piped(),
+                )
+                .await
+            },
+        )
+        .await
     }
 
-    fn add_mount(
+    async fn add_mount(
         &self,
         _name: &str,
         _host: &Path,
@@ -155,11 +191,11 @@ impl EnvironmentDriver for DriverBare {
         anyhow::bail!("mounts are not supported by the bare driver")
     }
 
-    fn remove_mount(&self, _name: &str) -> anyhow::Result<()> {
+    async fn remove_mount(&self, _name: &str) -> anyhow::Result<()> {
         anyhow::bail!("mounts are not supported by the bare driver")
     }
 
-    fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
+    async fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
         Ok(Vec::new())
     }
 
@@ -171,14 +207,14 @@ impl EnvironmentDriver for DriverBare {
         IsolationCapability::None
     }
 
-    fn reset_root(&self) -> std::io::Result<()> {
+    async fn reset_root(&self) -> std::io::Result<()> {
         if self.environment.root_dir.exists() {
             std::fs::remove_dir_all(&self.environment.root_dir)?;
         }
         Ok(())
     }
 
-    fn probe_resource(&self) -> ResourceStatus {
+    async fn probe_resource(&self) -> ResourceStatus {
         if self.environment.root_dir.exists() {
             ResourceStatus::Present
         } else {
@@ -186,7 +222,7 @@ impl EnvironmentDriver for DriverBare {
         }
     }
 
-    fn resource_state(&self) -> anyhow::Result<ResourceState> {
+    async fn resource_state(&self) -> anyhow::Result<ResourceState> {
         let present = self.environment.root_dir.exists();
         Ok(ResourceState {
             running: present,
@@ -194,7 +230,7 @@ impl EnvironmentDriver for DriverBare {
         })
     }
 
-    fn spawn_raw_exec(
+    async fn spawn_raw_exec(
         &self,
         cmd: &[&str],
         user: Option<&str>,
@@ -202,7 +238,7 @@ impl EnvironmentDriver for DriverBare {
         stdin: std::process::Stdio,
         stdout: std::process::Stdio,
         stderr: std::process::Stdio,
-    ) -> std::io::Result<std::process::Child> {
+    ) -> std::io::Result<tokio::process::Child> {
         let is_root = unsafe { libc::geteuid() == 0 };
         let mut argv: Vec<OsString> = if let Some(user) = user {
             ["sudo", "-u", user, "--"].map(OsString::from).into()
@@ -221,7 +257,7 @@ impl EnvironmentDriver for DriverBare {
         command.spawn()
     }
 
-    fn normal_user(&self) -> Option<String> {
+    async fn normal_user(&self) -> Option<String> {
         let uid = unsafe { libc::geteuid() };
         let lookup = if uid == 0 {
             "1000".to_string()
@@ -229,11 +265,12 @@ impl EnvironmentDriver for DriverBare {
             uid.to_string()
         };
         crate::driver::getent_passwd(Command::new("env"), &lookup)
+            .await
             .ok()
             .map(|entry| entry.name)
     }
 
-    fn destroy_resource(&self) -> anyhow::Result<()> {
+    async fn destroy_resource(&self) -> anyhow::Result<()> {
         Ok(())
     }
 }

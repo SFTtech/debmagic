@@ -269,6 +269,9 @@ fn staged_entries(
     mode: SourceSyncMode,
     output_dir: &Path,
 ) -> anyhow::Result<Vec<SourcePath>> {
+    if mode == SourceSyncMode::Tracked {
+        warn_untracked(src, output_dir);
+    }
     let entries = source_tree_entries(src, mode)?;
     let Some(output) = owned_output_dir(src, output_dir) else {
         return Ok(entries);
@@ -550,6 +553,47 @@ fn sync_source_tree(
     write_source_manifest(environment, kind, &current)
 }
 
+fn warn_untracked(source_dir: &Path, output_dir: &Path) {
+    // The artifacts of earlier builds are not the user's to `git add`.
+    let output = owned_output_dir(source_dir, output_dir);
+    let untracked: Vec<PathBuf> = git_untracked_paths(source_dir)
+        .into_iter()
+        .filter(|path| {
+            output
+                .as_ref()
+                .is_none_or(|output| !path.starts_with(output))
+        })
+        .collect();
+    if untracked.is_empty() {
+        return;
+    }
+    eprintln!(
+        "debmagic: warning: {} untracked file(s) not staged into the build tree:",
+        untracked.len()
+    );
+    for path in untracked.iter().take(20) {
+        eprintln!("  {}", path.display());
+    }
+    if untracked.len() > 20 {
+        eprintln!("  ... and {} more", untracked.len() - 20);
+    }
+    eprintln!("  `git add` them or use `--source-sync worktree` to include them");
+}
+
+/// autopkgtest consumes a fresh source tree, not the build's incremental
+/// manifest, build outputs or orig tarballs.
+pub(crate) fn stage_test_sources(
+    environment: &Environment,
+    package: &SourcePackage,
+    mode: SourceSyncMode,
+    output_dir: &Path,
+) -> anyhow::Result<()> {
+    let src = package.source_dir()?;
+    let entries = staged_entries(src, mode, output_dir)?;
+    copy_source_entries(src, &environment.test_source_dir(), &entries)
+        .context("failed to copy source tree for autopkgtest")
+}
+
 pub fn stage_source_tree(
     environment: &Environment,
     kind: BuildKind,
@@ -559,31 +603,6 @@ pub fn stage_source_tree(
     output_dir: &Path,
 ) -> anyhow::Result<()> {
     let source_dir = package.source_dir()?;
-    if source_sync_mode == SourceSyncMode::Tracked {
-        // the artifacts of earlier builds are not the user's to `git add`
-        let output = owned_output_dir(source_dir, output_dir);
-        let untracked: Vec<PathBuf> = git_untracked_paths(source_dir)
-            .into_iter()
-            .filter(|path| {
-                output
-                    .as_ref()
-                    .is_none_or(|output| !path.starts_with(output))
-            })
-            .collect();
-        if !untracked.is_empty() {
-            eprintln!(
-                "debmagic: warning: {} untracked file(s) not staged into the build tree:",
-                untracked.len()
-            );
-            for path in untracked.iter().take(20) {
-                eprintln!("  {}", path.display());
-            }
-            if untracked.len() > 20 {
-                eprintln!("  ... and {} more", untracked.len() - 20);
-            }
-            eprintln!("  `git add` them or use `--source-sync worktree` to include them");
-        }
-    }
     let target_dir = stage_dir(environment, package, kind);
     if incremental && source_manifest_path(environment, kind).is_file() && target_dir.is_dir() {
         sync_source_tree(environment, kind, package, source_sync_mode, output_dir)
@@ -822,7 +841,7 @@ mod tests {
     /// touch the binary tree or its manifest: it stages into its own tree
     /// and syncs against its own manifest.
     #[test]
-    fn source_stage_sync_leaves_binary_tree_untouched() -> anyhow::Result<()> {
+    fn source_and_test_staging_leave_binary_tree_untouched() -> anyhow::Result<()> {
         let _test_root_tmp = tempfile::Builder::new()
             .prefix("debmagic-source-stage-test-")
             .tempdir()
@@ -908,6 +927,16 @@ mod tests {
             )?,
             "changed"
         );
+
+        fs::write(source_dir.join("new-test"), "new test")?;
+        stage_test_sources(
+            &environment,
+            &package,
+            SourceSyncMode::Worktree,
+            &source_dir.join("build"),
+        )?;
+        assert!(environment.test_source_dir().join("new-test").is_file());
+        assert!(!environment.test_source_dir().join("compiled.o").exists());
 
         // the binary tree and its manifest are untouched throughout
         assert_eq!(

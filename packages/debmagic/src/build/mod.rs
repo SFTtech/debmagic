@@ -102,7 +102,7 @@ fn needs_quilt_unapply(source_format: SourceFormat, staged_source_dir: &Path) ->
 /// changes" (or a binary build silently compile unpatched sources).
 /// `dpkg-source --after-build --unapply-patches` restores the pre-patch
 /// state from the `.pc` backups and removes the quilt db entirely.
-fn unapply_quilt_patches(
+async fn unapply_quilt_patches(
     driver: &Driver,
     environment: &Environment,
     kind: BuildKind,
@@ -119,6 +119,7 @@ fn unapply_quilt_patches(
             false,
             &[],
         )
+        .await
         .context("failed to unapply quilt patches left in the build tree")
 }
 
@@ -183,10 +184,10 @@ struct BuildRequest<'a> {
 /// Shared build orchestration: claim the Environment, run `build_commands`
 /// in it, export the artifacts to the output dir, and sign them if requested.
 /// Recording, the failure shell, and finish belong to [`claim_command`].
-async fn run_build(
-    request: &BuildRequest<'_>,
-    build_commands: impl FnOnce(&ClaimedEnvironment) -> anyhow::Result<()>,
-) -> anyhow::Result<BuildOutput> {
+async fn run_build<F>(request: &BuildRequest<'_>, build_commands: F) -> anyhow::Result<BuildOutput>
+where
+    F: AsyncFnOnce(&ClaimedEnvironment<'_>) -> anyhow::Result<()>,
+{
     let sign = &request.intent.config.sign;
     let registry = Registry::open_default_or_ephemeral().await?;
 
@@ -200,13 +201,13 @@ async fn run_build(
     let build_kind = request.intent.kind;
     let version = package.version().to_string();
 
-    let stage = |environment: &Environment, driver: Option<&Driver>| {
+    let stage = async |environment: &Environment, driver: Option<&Driver>| {
         crate::output_dir::create(&request.intent.output_dir)
             .context("failed to create output directory")?;
         if planned.incremental
             && let Some(driver) = driver
         {
-            unapply_quilt_patches(driver, environment, build_kind, package)?;
+            unapply_quilt_patches(driver, environment, build_kind, package).await?;
         }
         crate::output::step("Staging source tree");
         stage_source_tree(
@@ -218,8 +219,8 @@ async fn run_build(
             &request.intent.output_dir,
         )
     };
-    let run_fn = |claimed: &ClaimedEnvironment<'_>| {
-        let built = build_commands(claimed);
+    let run_fn = async |claimed: &ClaimedEnvironment<'_>| {
+        let built = build_commands(claimed).await;
         let shell_worthy = built.is_err();
         let result = built.and_then(|()| {
             let environment = claimed.environment();
@@ -328,7 +329,7 @@ async fn build_binary_package_with_output(
         target,
         apt,
     };
-    run_build(&request, |claimed| {
+    run_build(&request, async |claimed| {
         crate::output::stage("Building binary package(s)");
         let staged_source_dir =
             stage_dir(claimed.environment(), &target.package, BuildKind::Binary);
@@ -351,7 +352,8 @@ async fn build_binary_package_with_output(
             packages,
             Some(BuildScope::Full),
             &profiles,
-        )?;
+        )
+        .await?;
         let inherited_options = std::env::var("DEB_BUILD_OPTIONS").ok();
         let options = deb_build_options(
             inherited_options.as_deref(),
@@ -388,16 +390,19 @@ async fn build_binary_package_with_output(
         } else {
             crate::subprocess::Capture::None
         };
-        let res = claimed.driver().run_command(
-            &dpkg_buildpackage_args,
-            &staged_source_dir,
-            crate::driver::CommandOptions {
-                requires_root: false,
-                env_add: &env_add,
-                capture,
-                ..Default::default()
-            },
-        )?;
+        let res = claimed
+            .driver()
+            .run_command(
+                &dpkg_buildpackage_args,
+                &staged_source_dir,
+                crate::driver::CommandOptions {
+                    requires_root: false,
+                    env_add: &env_add,
+                    capture,
+                    ..Default::default()
+                },
+            )
+            .await?;
         if res.exit_code != 0 {
             anyhow::bail!("Command failed with exit code: {}", res.exit_code);
         }
@@ -432,8 +437,8 @@ fn gain_root_package(target: &PackageTarget) -> anyhow::Result<Option<&'static s
 
 /// Install `packages` and, for `scope`, the build relations of the staged
 /// source tree, evaluated with `profiles`.
-fn install_packages(
-    claimed: &ClaimedEnvironment,
+async fn install_packages(
+    claimed: &ClaimedEnvironment<'_>,
     target: &PackageTarget,
     kind: BuildKind,
     packages: Vec<&str>,
@@ -466,6 +471,7 @@ fn install_packages(
         archives,
         &install,
     )
+    .await
     .context("installing the build dependencies failed")
 }
 
@@ -587,7 +593,7 @@ async fn build_source_package_with_output(
         target,
         apt,
     };
-    run_build(&request, |claimed| {
+    run_build(&request, async |claimed| {
         crate::output::stage("Building source package");
         let staged_source_dir = stage_dir(claimed.environment(), &target.package, BuildKind::Source);
         for tarball in &orig_tarballs {
@@ -608,14 +614,7 @@ async fn build_source_package_with_output(
         // dpkg-buildpackage looks for the gain-root command even for -S
         let packages = gain_root_package(target)?.into_iter().collect();
         let scope = intent.config.clean.then_some(BuildScope::Clean);
-        install_packages(
-            claimed,
-            target,
-            BuildKind::Source,
-            packages,
-            scope,
-            &[],
-        )?;
+        install_packages(claimed, target, BuildKind::Source, packages, scope, &[]).await?;
         let mut args: Vec<String> = vec![
             "dpkg-buildpackage".into(),
             "-S".into(),
@@ -653,6 +652,7 @@ async fn build_source_package_with_output(
                     ..Default::default()
                 },
             )
+            .await
             .and_then(|res| {
                 if res.exit_code == 0 {
                     Ok(())

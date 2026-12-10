@@ -5,10 +5,10 @@
 //! bind-mounted Unix domain socket and a zero-storage Python stdlib virt relay
 //! (`virt_relay.py`) using `SCM_RIGHTS` fd-passing and streaming tar transfers.
 
-use std::fs;
+use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::{fs, io};
 
 use anyhow::{Context, bail};
 use debmagic_common::distro::DistroVersion;
@@ -24,7 +24,17 @@ use crate::environment::{
     ClaimedEnvironment, DestroyWhen, HostRootPolicy, MountSpec, Registry, acquire_environment,
     claim_and_destroy,
 };
-use crate::subprocess::Capture;
+use crate::subprocess::{Capture, CommandResult};
+
+pub(super) fn controller_exit_code(result: io::Result<CommandResult>) -> i32 {
+    match result {
+        Ok(result) => result.exit_code,
+        Err(error) => {
+            eprintln!("Running the autopkgtest controller failed: {error}");
+            -1
+        }
+    }
+}
 
 /// Default local cached image name for the autopkgtest controller container.
 pub fn default_controller_image_name(distro: &DistroVersion) -> String {
@@ -172,14 +182,13 @@ async fn ensure_controller_image(
         return Ok(explicit.to_string());
     }
     let image_name = default_controller_image_name(distro);
-    let exists = crate::subprocess::run_blocking(|| {
-        driver_image_exists(
-            controller_driver,
-            &config.driver,
-            base_overrides,
-            &image_name,
-        )
-    })?;
+    let exists = driver_image_exists(
+        controller_driver,
+        &config.driver,
+        base_overrides,
+        &image_name,
+    )
+    .await?;
     if exists {
         return Ok(image_name);
     }
@@ -214,13 +223,13 @@ async fn ensure_controller_image(
         &apt,
         &builder_overrides,
         HostRootPolicy::Keep,
-        |_, _| Ok(()),
+        async |_, _| Ok(()),
     )
     .await
     .with_context(|| format!("creating controller image builder for '{image_name}' failed"))?;
 
     let builder_id = claimed.environment().id();
-    let install_and_publish: anyhow::Result<()> = crate::subprocess::run_blocking(|| {
+    let install_and_publish: anyhow::Result<()> = async {
         let install = crate::apt::Install {
             packages: vec!["autopkgtest", "autodep8", "python3", "tar"],
             ..Default::default()
@@ -232,13 +241,16 @@ async fn ensure_controller_image(
             &apt.archives,
             &install,
         )
+        .await
         .context("installing autopkgtest in controller image failed")?;
         claimed
             .driver()
             .publish_image(&image_name, true)
+            .await
             .with_context(|| format!("publishing controller image '{image_name}' failed"))?;
         Ok(())
-    });
+    }
+    .await;
 
     if let Err(error) = install_and_publish {
         return claimed.abort_launch(error, false).await;
@@ -262,18 +274,17 @@ pub struct IsolatedRunRequest<'a> {
     pub config: &'a Config,
     pub testbed: &'a ClaimedEnvironment<'a>,
     pub driver_overrides: &'a DriverOverrides,
-    pub staged_source_dir: &'a Path,
-    pub changes_filename: Option<&'a str>,
-    pub autopkgtest_out_host: &'a Path,
     pub common_args: &'a [String],
     pub interactive: bool,
-    pub quiet_stdout: bool,
+    pub capture: Capture,
     pub preserve_on_close: bool,
 }
 
 /// Run `autopkgtest` inside an ephemeral sibling controller container wired to
 /// `testbed` via the host's [`EnvironmentControllerServer`].
-pub async fn run_in_isolated_controller(req: IsolatedRunRequest<'_>) -> anyhow::Result<i32> {
+pub async fn run_in_isolated_controller(
+    req: IsolatedRunRequest<'_>,
+) -> anyhow::Result<(i32, BTreeSet<String>)> {
     let launch_spec = ControllerLaunchSpec::parse(&req.config.test.launch_command)?;
     let extra_mount = launch_spec.extra_mount()?;
     let controller_driver =
@@ -317,13 +328,11 @@ pub async fn run_in_isolated_controller(req: IsolatedRunRequest<'_>) -> anyhow::
     )
     .with_slot(Environment::fresh_slot(), &req.config.environments_dir);
 
-    // Mount the testbed's root_dir at /debmagic-testbed inside the
-    // controller (outside /debmagic so resetting the controller's own
-    // /debmagic host root never touches the testbed mount).
-    let testbed_root_mount = "/debmagic-testbed";
+    // The controller only needs the test inputs and output, not the build tree.
+    let workspace = "/debmagic-testbed";
     ctrl_overrides.mounts.push(MountSpec {
-        host_path: req.testbed.environment().root_dir.clone(),
-        container_path: testbed_root_mount.to_string(),
+        host_path: req.testbed.environment().test_dir(),
+        container_path: workspace.to_string(),
         readonly: false,
     });
 
@@ -334,22 +343,19 @@ pub async fn run_in_isolated_controller(req: IsolatedRunRequest<'_>) -> anyhow::
         &apt,
         &ctrl_overrides,
         HostRootPolicy::Reset,
-        |_, _| Ok(()),
+        async |_, _| Ok(()),
     )
     .await
     .context("launching isolated autopkgtest controller container failed")?;
 
-    let run_result: anyhow::Result<i32> = (|| {
-        // Start the host remote controller socket inside the testbed's temp_dir
-        // (bind-mounted at /debmagic/testbed-io/temp inside the controller).
-        let sock_host = req
-            .testbed
+    let run_result: anyhow::Result<_> = async {
+        let sock_host = ctrl_claimed
             .environment()
             .temp_dir()
             .join("env-controller.sock");
-        let sock_container = format!("{testbed_root_mount}/temp/env-controller.sock");
+        let sock_container = format!("{ENVIRONMENT_DIR_IN_CONTAINER}/temp/env-controller.sock");
         let server = EnvironmentControllerServer::start(
-            req.testbed.driver_arc() as Arc<dyn EnvironmentDriver + Send + Sync>,
+            req.testbed.driver_arc(),
             sock_host,
             ControllerServerOptions {
                 world_accessible_socket: true,
@@ -362,18 +368,6 @@ pub async fn run_in_isolated_controller(req: IsolatedRunRequest<'_>) -> anyhow::
             .with_context(|| format!("writing {} failed", relay_host.display()))?;
         fs::set_permissions(&relay_host, fs::Permissions::from_mode(0o755))?;
         let relay_container = format!("{ENVIRONMENT_DIR_IN_CONTAINER}/temp/virt-relay.py");
-
-        let source_tree_name = req
-            .staged_source_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .context("staged source dir has no file name")?;
-        let out_rel = req
-            .autopkgtest_out_host
-            .strip_prefix(&req.testbed.environment().root_dir)
-            .context("autopkgtest output dir is not under testbed root_dir")?;
-        let out_container = format!("{testbed_root_mount}/{}", out_rel.display());
-        let summary_container = format!("{out_container}/summary");
 
         // Run autopkgtest inside the sibling controller container.
         // Under `lxc exec` in an unprivileged user namespace, fd 2 is a
@@ -388,21 +382,7 @@ pub async fn run_in_isolated_controller(req: IsolatedRunRequest<'_>) -> anyhow::
             "_".to_string(),
             launch_spec.container_executable(),
         ];
-        for arg in req.common_args {
-            // Rewrite host paths for --output-dir / --summary into container paths.
-            if arg.starts_with("--output-dir=") {
-                cmd_owned.push(format!("--output-dir={out_container}"));
-            } else if arg.starts_with("--summary=") {
-                cmd_owned.push(format!("--summary={summary_container}"));
-            } else {
-                cmd_owned.push(arg.clone());
-            }
-        }
-        if let Some(changes) = req.changes_filename {
-            cmd_owned.push(format!("{testbed_root_mount}/work/{changes}"));
-        }
-        cmd_owned.push(format!("{testbed_root_mount}/work/{source_tree_name}/"));
-        cmd_owned.push("--".to_string());
+        cmd_owned.extend_from_slice(req.common_args);
         cmd_owned.push(relay_container);
         cmd_owned.push("--socket".to_string());
         cmd_owned.push(sock_container);
@@ -426,31 +406,25 @@ pub async fn run_in_isolated_controller(req: IsolatedRunRequest<'_>) -> anyhow::
         }
 
         let cmd_refs: Vec<&str> = cmd_owned.iter().map(String::as_str).collect();
-        let capture = if req.quiet_stdout && !req.interactive {
-            Capture::ToStderr
-        } else {
-            Capture::None
-        };
-        let exit_code = crate::subprocess::run_blocking(|| {
-            ctrl_claimed.driver().run_command(
+        let result = ctrl_claimed
+            .driver()
+            .run_command(
                 &cmd_refs,
                 &ctrl_claimed.environment().work_dir(),
                 CommandOptions {
                     requires_root: true,
-                    container_cwd: Some(&format!("{testbed_root_mount}/work")),
+                    container_cwd: Some(workspace),
                     env_add: &env_add,
                     terminal: req.interactive,
-                    capture,
+                    capture: req.capture,
                     ..Default::default()
                 },
             )
-        })
-        .map(|r| r.exit_code)
-        .unwrap_or(-1);
+            .await;
 
-        server.stop();
-        Ok(exit_code)
-    })();
+        Ok((controller_exit_code(result), server.stop().await?))
+    }
+    .await;
 
     let finish_res = ctrl_claimed.complete().await;
     if let Err(err) = finish_res {
@@ -461,6 +435,8 @@ pub async fn run_in_isolated_controller(req: IsolatedRunRequest<'_>) -> anyhow::
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
@@ -506,10 +482,12 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn virt_shim_end_to_end_against_remote_controller() -> anyhow::Result<()> {
-        use std::io::Write;
-        use std::process::{Command, Stdio};
+    #[tokio::test]
+    async fn virt_shim_end_to_end_against_remote_controller() -> anyhow::Result<()> {
+        use std::process::Stdio;
+        use std::sync::Arc;
+        use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+        use tokio::process::Command;
 
         use crate::driver::{
             AttachedMount, CommandOptions, IsolationCapability, ResourceStatus, Workdir,
@@ -521,7 +499,7 @@ mod tests {
             fn driver_metadata(&self) -> std::collections::HashMap<String, String> {
                 Default::default()
             }
-            fn run_command(
+            async fn run_command(
                 &self,
                 _cmd: &[&str],
                 _cwd: &Path,
@@ -529,14 +507,14 @@ mod tests {
             ) -> std::io::Result<CommandResult> {
                 unreachable!()
             }
-            fn interactive_shell(
+            async fn interactive_shell(
                 &self,
                 _cwd: Workdir<'_>,
                 _user: Option<&str>,
             ) -> std::io::Result<i32> {
                 Ok(0)
             }
-            fn push_file(
+            async fn push_file(
                 &self,
                 _local: &Path,
                 _remote: &str,
@@ -545,7 +523,7 @@ mod tests {
             ) -> anyhow::Result<()> {
                 Ok(())
             }
-            fn pull_file(
+            async fn pull_file(
                 &self,
                 _remote: &str,
                 _local: &Path,
@@ -553,9 +531,9 @@ mod tests {
             ) -> anyhow::Result<()> {
                 Ok(())
             }
-            fn push_tar_stream(
+            async fn push_tar_stream<R: AsyncRead + Unpin + Send + ?Sized>(
                 &self,
-                reader: &mut dyn std::io::Read,
+                reader: &mut R,
                 remote: &str,
                 is_dir: bool,
                 user: Option<&str>,
@@ -565,8 +543,8 @@ mod tests {
                     remote,
                     is_dir,
                     user,
-                    |cmd, _u, stdin, stdout| {
-                        Command::new(cmd[0])
+                    |cmd, _u, stdin, stdout| async move {
+                        Command::new(&cmd[0])
                             .args(&cmd[1..])
                             .stdin(stdin)
                             .stdout(stdout)
@@ -574,19 +552,20 @@ mod tests {
                             .spawn()
                     },
                 )
+                .await
             }
-            fn pull_tar_stream(
+            async fn pull_tar_stream<W: AsyncWrite + Unpin + Send + ?Sized>(
                 &self,
                 remote: &str,
                 is_dir: bool,
-                writer: &mut dyn std::io::Write,
+                writer: &mut W,
             ) -> anyhow::Result<()> {
                 crate::driver::pull_tar_stream_via_exec(
                     remote,
                     is_dir,
                     writer,
-                    |cmd, _u, stdin, stdout| {
-                        Command::new(cmd[0])
+                    |cmd, _u, stdin, stdout| async move {
+                        Command::new(&cmd[0])
                             .args(&cmd[1..])
                             .stdin(stdin)
                             .stdout(stdout)
@@ -594,8 +573,9 @@ mod tests {
                             .spawn()
                     },
                 )
+                .await
             }
-            fn add_mount(
+            async fn add_mount(
                 &self,
                 _name: &str,
                 _host: &Path,
@@ -604,10 +584,10 @@ mod tests {
             ) -> anyhow::Result<()> {
                 Ok(())
             }
-            fn remove_mount(&self, _name: &str) -> anyhow::Result<()> {
+            async fn remove_mount(&self, _name: &str) -> anyhow::Result<()> {
                 Ok(())
             }
-            fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
+            async fn list_mounts(&self) -> anyhow::Result<Vec<AttachedMount>> {
                 Ok(Vec::new())
             }
             fn driver_type(&self) -> DriverType {
@@ -616,22 +596,22 @@ mod tests {
             fn isolation_capability(&self) -> IsolationCapability {
                 IsolationCapability::Container
             }
-            fn reset_root(&self) -> std::io::Result<()> {
+            async fn reset_root(&self) -> std::io::Result<()> {
                 Ok(())
             }
-            fn probe_resource(&self) -> ResourceStatus {
+            async fn probe_resource(&self) -> ResourceStatus {
                 ResourceStatus::Present
             }
             fn supports_revert(&self) -> bool {
                 true
             }
-            fn create_snapshot(&self, _name: &str) -> anyhow::Result<()> {
+            async fn create_snapshot(&self, _name: &str) -> anyhow::Result<()> {
                 Ok(())
             }
-            fn restore_snapshot(&self, _name: &str) -> anyhow::Result<()> {
+            async fn restore_snapshot(&self, _name: &str) -> anyhow::Result<()> {
                 Ok(())
             }
-            fn spawn_raw_exec(
+            async fn spawn_raw_exec(
                 &self,
                 cmd: &[&str],
                 _user: Option<&str>,
@@ -639,7 +619,7 @@ mod tests {
                 stdin: Stdio,
                 stdout: Stdio,
                 stderr: Stdio,
-            ) -> std::io::Result<std::process::Child> {
+            ) -> std::io::Result<tokio::process::Child> {
                 Command::new(cmd[0])
                     .args(&cmd[1..])
                     .stdin(stdin)
@@ -647,10 +627,10 @@ mod tests {
                     .stderr(stderr)
                     .spawn()
             }
-            fn normal_user(&self) -> Option<String> {
+            async fn normal_user(&self) -> Option<String> {
                 Some("ubuntu".into())
             }
-            fn destroy_resource(&self) -> anyhow::Result<()> {
+            async fn destroy_resource(&self) -> anyhow::Result<()> {
                 Ok(())
             }
         }
@@ -701,9 +681,9 @@ mod tests {
                 crate::test::autopkgtest_virt::url_encode(&remote_dir.to_string_lossy()),
                 crate::test::autopkgtest_virt::url_encode(&pulled_dir.to_string_lossy()),
             );
-            stdin.write_all(cmds.as_bytes())?;
+            stdin.write_all(cmds.as_bytes()).await?;
         }
-        let out = child.wait_with_output()?;
+        let out = child.wait_with_output().await?;
         assert!(
             out.status.success(),
             "virt-relay.py failed: {}",
@@ -738,7 +718,8 @@ mod tests {
                 "-c",
                 "printf hi-from-shim; exit 3",
             ])
-            .output()?;
+            .output()
+            .await?;
         assert_eq!(exec_out.status.code(), Some(3));
         assert_eq!(String::from_utf8_lossy(&exec_out.stdout), "hi-from-shim");
 
@@ -746,7 +727,12 @@ mod tests {
             let _ = fs::remove_dir_all(scratch);
         }
 
-        server.stop();
+        assert!(
+            server
+                .stop()
+                .await?
+                .contains(crate::test::autopkgtest_virt::CLEAN_SNAPSHOT_NAME)
+        );
         Ok(())
     }
 }

@@ -3,65 +3,97 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use super::autopkgtest_virt::finish_snapshots;
+use super::controller::controller_exit_code;
 use super::intent::TestIntent;
 use crate::apt::AptConfig;
 use crate::build::artifacts::{copy_changes_artifacts, copy_dir_all};
-use crate::build::source::{stage_dir, stage_source_tree};
-use crate::build_intent::BuildKind;
-use crate::driver::{DriverType, Environment, EnvironmentDriver, EnvironmentPurpose};
+use crate::build::source::stage_test_sources;
+use crate::config::ControllerLocation;
+use crate::driver::{DriverType, Environment, EnvironmentDriver, EnvironmentPurpose, Persistence};
 use crate::driver::{IsolationCapability, config::DriverConfig};
+use crate::environment::remote::{ControllerServerOptions, EnvironmentControllerServer};
 use crate::environment::{
-    CommandCompletion, HostRootPolicy, InvocationKind, RecordedInvocation, Registry, claim_command,
-    prior_binary_invocation,
+    ClaimedEnvironment, CommandCompletion, HostRootPolicy, InvocationKind, RecordedInvocation,
+    Registry, claim_command, claim_existing_command, prior_binary_invocation, resolve_managed_slot,
 };
 use crate::package::distro_resolve_mode_for_driver;
 use crate::package::load_package;
+use crate::subprocess::find_executable;
 use anyhow::{Context, anyhow, bail};
 use debian_control::lossless::changes::Changes;
 use debmagic_common::apt::names_package;
+use debmagic_common::debian::control::TestsControl;
 use debmagic_common::distro::{DistroTable, DistroVersion};
 use debmagic_common::package::SourcePackage;
 
 /// autopkgtest(1) exit status values (Debian autopkgtest 6.x).
-/// Some codes combine categories (e.g. 6 = 4|2); treat them as bitmasks where noted.
 pub const AUTOPKGTEST_EXIT_PASS: i32 = 0;
 pub const AUTOPKGTEST_EXIT_SKIP: i32 = 2;
-pub const AUTOPKGTEST_EXIT_FAIL: i32 = 4;
 pub const AUTOPKGTEST_EXIT_NO_TESTS: i32 = 8;
-pub const AUTOPKGTEST_EXIT_ERRONEOUS_PKG: i32 = 12;
 pub const AUTOPKGTEST_EXIT_TESTBED_FAILURE: i32 = 16;
-pub const AUTOPKGTEST_EXIT_OTHER: i32 = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TestOutcome {
     Passed,
     Failed,
     StrictFailure,
+    TestbedFailure,
+}
+
+impl TestOutcome {
+    fn shell_worthy(self) -> bool {
+        matches!(self, Self::Failed | Self::TestbedFailure)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::StrictFailure => "strict-failure",
+            Self::TestbedFailure => "testbed-failure",
+        }
+    }
+
+    pub fn exit_code(self) -> u8 {
+        match self {
+            Self::Passed => 0,
+            Self::Failed => 1,
+            Self::StrictFailure => 2,
+            Self::TestbedFailure => 16,
+        }
+    }
+}
+
+/// Structured machine-readable report emitted by `debmagic test --json`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct TestReport {
+    pub package: String,
+    pub version: String,
+    pub distro: String,
+    pub driver: String,
+    pub vm: bool,
+    pub controller_location: String,
+    pub outcome: String,
+    pub exit_code: u8,
+    pub autopkgtest_exit_code: i32,
+    pub capabilities: Vec<String>,
+    pub tests: Vec<SummaryEntry>,
+    pub output_dir: PathBuf,
+    pub summary_path: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub environment_id: Option<String>,
 }
 
 fn map_autopkgtest_exit(exit_code: i32, strict: bool) -> TestOutcome {
-    if exit_code == AUTOPKGTEST_EXIT_PASS {
-        return TestOutcome::Passed;
+    match exit_code {
+        AUTOPKGTEST_EXIT_PASS => TestOutcome::Passed,
+        AUTOPKGTEST_EXIT_SKIP | AUTOPKGTEST_EXIT_NO_TESTS if strict => TestOutcome::StrictFailure,
+        AUTOPKGTEST_EXIT_SKIP | AUTOPKGTEST_EXIT_NO_TESTS => TestOutcome::Passed,
+        ..0 | AUTOPKGTEST_EXIT_TESTBED_FAILURE => TestOutcome::TestbedFailure,
+        // Launchers and container drivers can return non-autopkgtest errors.
+        _ => TestOutcome::Failed,
     }
-    if exit_code < 0 {
-        return TestOutcome::Failed;
-    }
-
-    let has_fail = (exit_code & AUTOPKGTEST_EXIT_FAIL) != 0
-        || exit_code == AUTOPKGTEST_EXIT_TESTBED_FAILURE
-        || exit_code == AUTOPKGTEST_EXIT_OTHER
-        || exit_code == AUTOPKGTEST_EXIT_ERRONEOUS_PKG;
-    if has_fail {
-        return TestOutcome::Failed;
-    }
-
-    let has_skip = (exit_code & AUTOPKGTEST_EXIT_SKIP) != 0;
-    let has_no_tests = (exit_code & AUTOPKGTEST_EXIT_NO_TESTS) != 0;
-    if strict && (has_skip || has_no_tests) {
-        return TestOutcome::StrictFailure;
-    }
-
-    TestOutcome::Passed
 }
 
 /// Resolve an explicit `--distro` override like a build would: built-in
@@ -158,29 +190,194 @@ fn replace_exported_test_dir(dir: &Path) -> anyhow::Result<()> {
     fs::remove_dir_all(dir).with_context(|| format!("failed to remove {}", dir.display()))
 }
 
-fn print_autopkgtest_notices(exit_code: i32, summary_path: &Path) {
-    match fs::read_to_string(summary_path) {
-        Ok(summary) if !summary.trim().is_empty() => {
-            eprintln!("autopkgtest summary:");
-            for line in summary.lines() {
-                eprintln!("  {line}");
-            }
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+fn read_autopkgtest_summary(
+    exit_code: i32,
+    summary_path: &Path,
+) -> anyhow::Result<Vec<SummaryEntry>> {
+    let summary = match fs::read_to_string(summary_path) {
+        Ok(summary) => summary,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
         Err(error) => {
-            eprintln!(
-                "failed to read autopkgtest summary from {}: {error}",
-                summary_path.display()
-            );
+            return Err(error).with_context(|| {
+                format!(
+                    "failed to read autopkgtest summary from {}",
+                    summary_path.display()
+                )
+            });
+        }
+    };
+    if !summary.trim().is_empty() {
+        eprintln!("autopkgtest summary:");
+        for line in summary.lines() {
+            eprintln!("  {line}");
         }
     }
 
-    if (exit_code & AUTOPKGTEST_EXIT_NO_TESTS) != 0 || exit_code == AUTOPKGTEST_EXIT_NO_TESTS {
+    if exit_code == AUTOPKGTEST_EXIT_NO_TESTS {
         eprintln!(
-            "WARNING: autopkgtest reported no tests declared in this package (exit code {exit_code})"
+            "WARNING: autopkgtest reported no tests declared or only superficial tests ran (exit code {exit_code})"
         );
     }
+    Ok(parse_autopkgtest_summary(&summary))
+}
+
+/// Parsed entry from an autopkgtest `summary` file.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SummaryEntry {
+    pub name: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
+}
+
+/// Parse autopkgtest's `summary` lines (`<name>  <PASS|FAIL|SKIP|FLAKY|BROKEN> [details]`),
+/// ignoring non-test banner lines such as `quitting: unexpected error, see log`
+/// or `testbed failure: ...`.
+pub fn parse_autopkgtest_summary(content: &str) -> Vec<SummaryEntry> {
+    let mut entries = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(name) = parts.next() else {
+            continue;
+        };
+        let Some(status) = parts.next() else {
+            continue;
+        };
+        if !matches!(status, "PASS" | "FAIL" | "SKIP" | "FLAKY" | "BROKEN") {
+            continue;
+        }
+        let rest: Vec<&str> = parts.collect();
+        let details = (!rest.is_empty()).then(|| rest.join(" "));
+        entries.push(SummaryEntry {
+            name: name.to_string(),
+            status: status.to_string(),
+            details,
+        });
+    }
+    entries
+}
+
+/// Resolve the host `autopkgtest` launch command (`test.launch_command`) and
+/// verify it is executable on the host, returning an actionable error if absent.
+fn resolve_host_launch_command(
+    launch_command: &str,
+    needs_local_binary_index: bool,
+) -> anyhow::Result<PathBuf> {
+    if launch_command.starts_with("mount:") {
+        bail!(
+            "'mount:...' in test.launch_command / --launch-command is only valid with \
+             --controller-location=isolated"
+        );
+    }
+    let expanded = if let Some(rest) = launch_command.strip_prefix("~/") {
+        dirs::home_dir()
+            .context("cannot expand ~ in launch_command")?
+            .join(rest)
+    } else {
+        PathBuf::from(launch_command)
+    };
+    let command = expanded
+        .to_str()
+        .context("non-UTF-8 autopkgtest command path")?;
+    let Some(resolved) = find_executable(command) else {
+        bail!(
+            "autopkgtest ('{launch_command}') was not found or is not executable on the host.\n\
+             Either:\n\
+             - install autopkgtest on the host, or clone https://salsa.debian.org/ci-team/autopkgtest.git and set `test.launch_command = \"/path/to/autopkgtest/runner/autopkgtest\"`,\n\
+             - use a sibling controller container: `--controller-location=isolated` (or `debmagic config set --global test.controller_location isolated`), or\n\
+             - run inside the testbed: `--controller-location=in-testbed`"
+        );
+    };
+    if needs_local_binary_index && find_executable("apt-ftparchive").is_none() {
+        bail!(
+            "host `autopkgtest` requires `apt-ftparchive` (from `apt-utils`) on the host \
+             to index locally built .deb packages, but it was not found in PATH.\n\
+             Use `--controller-location=isolated` (or `debmagic config set --global test.controller_location isolated`) \
+             or `--controller-location=in-testbed` instead."
+        );
+    }
+    // The controller runs from the test workspace, not the caller's cwd.
+    std::path::absolute(resolved).context("resolving the host autopkgtest command failed")
+}
+
+const TEST_OUTPUT_DIR: &str = "output";
+
+/// All controllers run from the test workspace, even when mounted elsewhere.
+fn autopkgtest_args(
+    intent: &TestIntent,
+    changes: Option<&str>,
+    source_tree: &str,
+    isolation: IsolationCapability,
+) -> Vec<String> {
+    let mut args = vec![
+        "-B".to_string(),
+        "--no-auto-control".to_string(),
+        format!("--output-dir={TEST_OUTPUT_DIR}"),
+        format!("--summary={TEST_OUTPUT_DIR}/summary"),
+    ];
+    for name in &intent.test_names {
+        args.push(format!("--test-name={name}"));
+    }
+    if intent.shell_fail {
+        args.push("--shell-fail".to_string());
+    }
+    if intent.shell {
+        args.push("--shell".to_string());
+    }
+    args.extend(intent.extra_args.iter().cloned());
+    if intent.config.test.controller_location == ControllerLocation::InTestbed {
+        args.extend(autopkgtest_isolation_args(
+            isolation,
+            &intent.config.test.capabilities,
+        ));
+    }
+    if let Some(changes) = changes {
+        args.push(changes.to_string());
+    }
+    args.push(format!("{source_tree}/"));
+    args.push("--".to_string());
+    args
+}
+
+fn build_failure_lines(
+    tests: &TestsControl,
+    exit_code: i32,
+    summary_entries: &[SummaryEntry],
+    exported_test_dir: &Path,
+    reverted_after_failure: bool,
+) -> Vec<String> {
+    let mut lines = vec![
+        format!("Tests failed (autopkgtest exit code {exit_code})."),
+        format!("Test logs: {}", exported_test_dir.display()),
+    ];
+    if let Some(last_fail) = summary_entries.iter().rfind(|entry| entry.status == "FAIL") {
+        if reverted_after_failure {
+            lines.push(format!(
+                "Note: later tests ran after '{}' failed; rerun with `--test-name {}` or `--shell-fail` to inspect its exact state.",
+                last_fail.name, last_fail.name
+            ));
+        }
+        if let Some(cmd) = tests.command(&last_fail.name) {
+            lines.push(format!(
+                "To re-run '{}' directly inside the shell: {cmd}",
+                last_fail.name
+            ));
+        }
+    }
+    lines
+}
+
+/// Whether another test executed after the last failing test (meaning a
+/// `revert` may have reset the testbed since that failure).
+fn later_test_ran_after_failure(entries: &[SummaryEntry]) -> bool {
+    let Some(last_fail_idx) = entries.iter().rposition(|e| e.status == "FAIL") else {
+        return false;
+    };
+    last_fail_idx + 1 < entries.len()
 }
 
 /// autopkgtest(1) `--ignore-restrictions` for this IsolationCapability and
@@ -191,18 +388,39 @@ fn print_autopkgtest_notices(exit_code: i32, summary_path: &Path) {
 /// isolation-container/machine and downtmp-host are mutually exclusive
 /// (testbed failure, exit 16). Ignoring only the rungs this Environment
 /// actually provides is the same honesty rule: isolation-container tests
-/// run on Docker/LXD/Incus and still skip on Bare; isolation-machine still
-/// skips on every current Driver.
-fn autopkgtest_isolation_args(isolation: IsolationCapability) -> Vec<&'static str> {
-    match isolation {
-        IsolationCapability::None => vec![],
-        IsolationCapability::Container => vec!["--ignore-restrictions", "isolation-container"],
+/// run on Docker/LXD/Incus and still skip on Bare; isolation-machine runs
+/// on LXD/Incus VMs.
+fn in_testbed_isolation(
+    isolation: IsolationCapability,
+    extra_capabilities: &[String],
+) -> Vec<String> {
+    let mut ignored: Vec<String> = match isolation {
+        IsolationCapability::None => Vec::new(),
+        IsolationCapability::Container => vec!["isolation-container".to_string()],
         IsolationCapability::Machine => {
             vec![
-                "--ignore-restrictions",
-                "isolation-container,isolation-machine",
+                "isolation-container".to_string(),
+                "isolation-machine".to_string(),
             ]
         }
+    };
+    for cap in extra_capabilities {
+        if (cap == "isolation-container" || cap == "isolation-machine") && !ignored.contains(cap) {
+            ignored.push(cap.clone());
+        }
+    }
+    ignored
+}
+
+fn autopkgtest_isolation_args(
+    isolation: IsolationCapability,
+    extra_capabilities: &[String],
+) -> Vec<String> {
+    let ignored = in_testbed_isolation(isolation, extra_capabilities);
+    if ignored.is_empty() {
+        Vec::new()
+    } else {
+        vec!["--ignore-restrictions".to_string(), ignored.join(",")]
     }
 }
 
@@ -240,7 +458,12 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
     let distros = crate::distro_info::load()
         .await
         .context("loading the Debian and Ubuntu releases failed")?;
-    let registry = Registry::open_default_or_ephemeral().await?;
+    let registry = match intent.env.as_deref() {
+        Some(reference) => Registry::open_default_if_exists()
+            .await?
+            .with_context(|| format!("no Environment matching '{reference}'"))?,
+        None => Registry::open_default_or_ephemeral().await?,
+    };
     let archive_apt = archive_build_apt(&package, &intent.config.apt)?;
     let from_archive = archive_apt.is_some();
     let apt = archive_apt.as_ref().unwrap_or(&intent.config.apt);
@@ -252,18 +475,34 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
         );
     }
 
-    // `--changes` overrides only the artifact path. Driver and distro still
-    // default to the prior binary-build Invocation when one exists.
+    let requested_distro = intent.distro.as_deref().map(|suite| {
+        distros
+            .get(suite)
+            .map_or_else(|| suite.to_string(), |distro| distro.codename)
+    });
+    let existing_env = if let Some(env_ref) = intent.env.as_deref() {
+        Some(
+            crate::environment::resolve_existing_env_for_command(
+                &registry,
+                env_ref,
+                intent.driver,
+                requested_distro.as_deref(),
+                &intent.driver_overrides,
+                &intent.apt_overrides,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let invocations = registry
         .binary_build_changes_for_tree(&intent.source_dir)
         .await
-        .unwrap_or_else(|error| {
-            eprintln!("Warning: cannot read prior binary builds from the registry: {error}");
-            Vec::new()
-        });
+        .context("reading prior binary builds from the registry failed")?;
     let prior_invocation = prior_binary_invocation(
         &invocations,
-        intent.distro.as_deref(),
+        existing_env.as_ref(),
+        requested_distro.as_deref(),
         intent.changes.is_some(),
     );
     // the archive's build needs a prior one at most for its driver
@@ -305,16 +544,19 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
     };
     ensure_exported_test_dir_replaceable(&exported_test_dir)?;
 
-    let driver = intent
-        .driver
+    let driver = existing_env
+        .as_ref()
+        .map(|row| row.environment.driver)
+        .or(intent.driver)
         .or_else(|| {
             prior_invocation
                 .as_ref()
                 .and_then(|invocation| invocation.driver)
         })
+        .or(intent.config.driver.default)
         .ok_or_else(|| {
             anyhow!(
-                "no driver specified and no prior build found; pass --driver or run `debmagic build binary` first"
+                "no driver specified and no prior build found; pass --driver, configure driver.default, or run `debmagic build binary` first"
             )
         })?;
 
@@ -325,7 +567,26 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
         );
     }
 
-    let distro = if from_archive {
+    let controller_location = intent.config.test.controller_location;
+    let host_launch_cmd = if controller_location == ControllerLocation::Host {
+        Some(resolve_host_launch_command(
+            &intent.config.test.launch_command,
+            changes_path.is_some(),
+        )?)
+    } else {
+        None
+    };
+    if controller_location == ControllerLocation::Isolated {
+        // Validate launch_command / mount path upfront before provisioning the testbed.
+        let spec =
+            super::controller::ControllerLaunchSpec::parse(&intent.config.test.launch_command)?;
+        let _ = spec.extra_mount()?;
+        let _ = super::controller::resolve_controller_driver(&intent.config, driver)?;
+    }
+
+    let distro = if let Some(registered) = &existing_env {
+        registered.environment.distro.clone()
+    } else if from_archive {
         let mode = distro_resolve_mode_for_driver(
             driver,
             &intent.config.driver.docker.base_images,
@@ -349,48 +610,66 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
         .await
         .context("resolving the apt archives failed")?;
 
-    let environment = Environment::new(
-        driver,
-        package.name(),
-        &format!("{}-{}", package.name(), package.version()),
-        &intent.source_dir,
-        distro,
-        intent.config.driver.persistent,
-        EnvironmentPurpose::Test,
-        &intent.config.environments_dir,
-    );
-    let version = package.version().to_string();
+    // Resolve `--vm=auto` for LXD/Incus testbeds: promote to a VM when any
+    // selected test in `debian/tests/control` declares `isolation-machine`.
+    let tests = package.tests_control()?;
+    let mut driver_overrides = intent.driver_overrides.clone();
+    if existing_env.is_none() && matches!(driver, DriverType::Lxd | DriverType::Incus) {
+        let vm_mode = driver_overrides
+            .lxd
+            .vm
+            .unwrap_or(intent.config.driver.lxd.vm);
+        if vm_mode == crate::driver::driver_lxd::VmMode::Auto
+            && tests.requires_machine(&intent.test_names)
+        {
+            crate::output::step(
+                "Detected isolation-machine in debian/tests/control; launching a VM testbed",
+            );
+            driver_overrides.lxd.vm = Some(crate::driver::driver_lxd::VmMode::Yes);
+        }
+    }
 
-    let result = claim_command(
-        &registry,
-        environment,
-        &intent.config.driver,
-        &apt,
-        &intent.driver_overrides,
-        HostRootPolicy::Reset,
-        |environment, _| {
-            stage_source_tree(
-                environment,
-                BuildKind::Binary,
-                &package,
-                intent.config.source_sync_mode,
-                false,
-                &crate::output_dir::resolve(&intent.source_dir, &intent.config, None)?,
-            )?;
-            match &changes_path {
-                Some(changes_path) => copy_changes_artifacts(changes_path, &environment.work_dir()),
-                None => Ok(()),
+    let version = package.version().to_string();
+    let stage = async |environment: &Environment, _: Option<&crate::driver::Driver>| {
+        stage_test_sources(
+            environment,
+            &package,
+            intent.config.source_sync_mode,
+            &crate::output_dir::resolve(&intent.source_dir, &intent.config, None)?,
+        )?;
+        match &changes_path {
+            Some(changes_path) => copy_changes_artifacts(changes_path, &environment.test_dir()),
+            None => Ok(()),
+        }
+    };
+    let run_fn = async |claimed: &ClaimedEnvironment<'_>| {
+        let staged_source_dir = claimed.environment().test_source_dir();
+        let tested_binaries = &package.control()?.binaries;
+
+        // Install any extra `--with` packages (plus autopkgtest itself only
+        // when running inside the testbed).
+        let mut packages: Vec<&str> = match controller_location {
+            ControllerLocation::InTestbed => vec!["autopkgtest", "autodep8", "fakeroot"],
+            ControllerLocation::Host | ControllerLocation::Isolated => Vec::new(),
+        };
+        for extra in &claimed.apt().install {
+            // If `--with` named the tested package itself (to test the archive
+            // build), let autopkgtest install it under test rather than pre-installing.
+            if names_package(extra, package.name(), tested_binaries) {
+                continue;
             }
-        },
-        InvocationKind::Test,
-        &version,
-        |claimed| {
-            crate::output::stage("Installing autopkgtest");
-            let staged_source_dir = stage_dir(claimed.environment(), BuildKind::Binary);
-            // the former recommends autopkgtest needs for generated tests
-            // and build-needed ones
+            if !packages.contains(&extra.as_str()) {
+                packages.push(extra.as_str());
+            }
+        }
+        if !packages.is_empty() {
+            if controller_location == ControllerLocation::InTestbed {
+                crate::output::stage("Installing autopkgtest");
+            } else {
+                crate::output::stage("Installing extra testbed packages");
+            }
             let install = crate::apt::Install {
-                packages: vec!["autopkgtest", "autodep8", "fakeroot"],
+                packages,
                 ..Default::default()
             };
             let distro = &claimed.environment().distro;
@@ -402,96 +681,269 @@ pub async fn run_test(intent: &TestIntent) -> anyhow::Result<TestOutcome> {
                 archives,
                 &install,
             )
-            .context("installing autopkgtest failed")?;
+            .await
+            .context("installing testbed packages failed")?;
+        }
 
-            let work_dir = claimed.environment().work_dir();
-            let changes_filename = changes_path
-                .as_ref()
-                .map(|path| {
-                    path.file_name()
-                        .and_then(|name| name.to_str())
-                        .ok_or_else(|| anyhow!("invalid .changes path: {}", path.display()))
-                })
-                .transpose()?;
-            let source_tree_name = staged_source_dir
-                .file_name()
-                .and_then(|name| name.to_str())
-                .context("stage dir has no file name")?;
-            let autopkgtest_out_host = claimed.environment().root_dir.join("autopkgtest-out");
-            if autopkgtest_out_host.exists() {
-                fs::remove_dir_all(&autopkgtest_out_host)?;
+        let work_dir = claimed.environment().test_dir();
+        let changes_filename = changes_path
+            .as_ref()
+            .map(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| anyhow!("invalid .changes path: {}", path.display()))
+            })
+            .transpose()?;
+        let source_tree_name = staged_source_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .context("stage dir has no file name")?;
+        let autopkgtest_out_host = work_dir.join(TEST_OUTPUT_DIR);
+
+        let preserve_on_close =
+            existing_env.is_some() || claimed.environment().persistence != Persistence::No;
+
+        crate::output::stage(&format!("Running autopkgtest for {}", package.name()));
+        let mut args = autopkgtest_args(
+            intent,
+            changes_filename,
+            source_tree_name,
+            claimed.driver().isolation_capability(),
+        );
+        let capture = if intent.json {
+            crate::subprocess::Capture::ToStderr
+        } else {
+            crate::subprocess::Capture::None
+        };
+        let (exit_code, snapshots) = match controller_location {
+            ControllerLocation::InTestbed => {
+                args.push("null".to_string());
+                let mut cmd: Vec<&str> = if matches!(
+                    claimed.driver().driver_type(),
+                    DriverType::Lxd | DriverType::Incus
+                ) {
+                    vec![
+                        "bash",
+                        "-c",
+                        "exec 2> >(cat >&2); exec \"$@\"",
+                        "_",
+                        "autopkgtest",
+                    ]
+                } else {
+                    vec!["autopkgtest"]
+                };
+                cmd.extend(args.iter().map(String::as_str));
+                let result = claimed
+                    .driver()
+                    .run_command(
+                        &cmd,
+                        &work_dir,
+                        crate::driver::CommandOptions {
+                            requires_root: true,
+                            terminal: intent.shell_fail || intent.shell,
+                            capture,
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                (controller_exit_code(result), Default::default())
             }
-            let output_dir_arg = "../autopkgtest-out";
-            let summary_arg = "../autopkgtest-out/summary";
+            ControllerLocation::Host => {
+                let launch_cmd = host_launch_cmd
+                    .as_ref()
+                    .expect("host launch command resolved upfront");
+                let self_exe =
+                    std::env::current_exe().context("locating current debmagic binary failed")?;
+                let sock = claimed.environment().temp_dir().join("env-controller.sock");
+                let server = EnvironmentControllerServer::start(
+                    claimed.driver_arc(),
+                    sock.clone(),
+                    ControllerServerOptions::default(),
+                )?;
 
-            // Binary-only builds have no .dsc in the .changes; pass the staged source
-            // tree alongside the .changes so debian/tests/ is found without rebuilding
-            // (-B). See autopkgtest(1) "TESTING A DEBIAN PACKAGE" (.changes + tree).
-            // Without a .changes, -B takes the source's binaries from the archive.
-            // IsolationCapabilities become `--ignore-restrictions` (autopkgtest args,
-            // not virt-null `--fake-capability`; see autopkgtest_isolation_args).
-            let output_dir_flag = format!("--output-dir={output_dir_arg}");
-            let summary_flag = format!("--summary={summary_arg}");
-            let source_tree_arg = format!("{source_tree_name}/");
-            let isolation_args =
-                autopkgtest_isolation_args(claimed.driver().isolation_capability());
-            let mut autopkgtest_cmd = vec!["autopkgtest", "-B", "--no-auto-control"];
-            autopkgtest_cmd.extend(isolation_args);
-            autopkgtest_cmd.extend([output_dir_flag.as_str(), summary_flag.as_str()]);
-            autopkgtest_cmd.extend(changes_filename);
-            autopkgtest_cmd.extend([source_tree_arg.as_str(), "--", "null"]);
+                args.push(self_exe.to_string_lossy().into_owned());
+                args.push("autopkgtest-virt".to_string());
+                args.push("--env-controller".to_string());
+                args.push(sock.to_string_lossy().into_owned());
+                if preserve_on_close {
+                    args.push("--preserve-on-close".to_string());
+                }
+                for cap in &intent.config.test.capabilities {
+                    args.push("--capability".to_string());
+                    args.push(cap.clone());
+                }
 
-            crate::output::stage(&format!("Running autopkgtest for {}", package.name()));
-            let exit_code = claimed
-                .driver()
-                .run_command(
-                    &autopkgtest_cmd,
-                    &work_dir,
-                    crate::driver::CommandOptions {
-                        requires_root: true,
-                        ..Default::default()
+                let mut cmd = tokio::process::Command::new(launch_cmd);
+                cmd.args(&args).current_dir(&work_dir);
+                let result = crate::subprocess::command_async(cmd)
+                    .capture(capture)
+                    .run()
+                    .await;
+                (controller_exit_code(result), server.stop().await?)
+            }
+            ControllerLocation::Isolated => {
+                super::controller::run_in_isolated_controller(
+                    super::controller::IsolatedRunRequest {
+                        registry: &registry,
+                        config: &intent.config,
+                        testbed: claimed,
+                        driver_overrides: &driver_overrides,
+                        common_args: &args,
+                        interactive: intent.shell_fail || intent.shell,
+                        capture,
+                        preserve_on_close,
                     },
                 )
-                .map(|result| result.exit_code)
-                .unwrap_or(-1);
+                .await?
+            }
+        };
 
-            let summary_path = autopkgtest_out_host.join("summary");
-            print_autopkgtest_notices(exit_code, &summary_path);
+        let outcome = map_autopkgtest_exit(exit_code, intent.strict);
+        let restore = preserve_on_close && !outcome.shell_worthy();
+        let cleanup = finish_snapshots(claimed.driver(), snapshots, restore).await;
+        let summary_path = autopkgtest_out_host.join("summary");
+        let summary_entries = read_autopkgtest_summary(exit_code, &summary_path)?;
 
-            replace_exported_test_dir(&exported_test_dir)?;
+        replace_exported_test_dir(&exported_test_dir)?;
+        if autopkgtest_out_host.exists() {
             copy_dir_all(&autopkgtest_out_host, &exported_test_dir).with_context(|| {
                 format!(
                     "failed to copy test output to {}",
                     exported_test_dir.display()
                 )
             })?;
-            fs::write(exported_test_dir.join(TEST_OUTPUT_MARKER), "")?;
+        } else {
+            fs::create_dir_all(&exported_test_dir)?;
+        }
+        fs::write(exported_test_dir.join(TEST_OUTPUT_MARKER), "")?;
+        if intent.json {
+            eprintln!("Test output written to {}", exported_test_dir.display());
+        } else {
             println!("Test output written to {}", exported_test_dir.display());
+        }
 
-            let outcome = map_autopkgtest_exit(exit_code, intent.strict);
-            let failure_lines = if outcome == TestOutcome::Failed {
-                vec![
-                    format!("Tests failed (autopkgtest exit code {exit_code})."),
-                    format!("Test logs: {}", exported_test_dir.display()),
-                ]
+        let mut failure_lines = if outcome.shell_worthy() {
+            let reverted_after_failure = claimed.driver().supports_revert()
+                && controller_location != ControllerLocation::InTestbed
+                && later_test_ran_after_failure(&summary_entries);
+            build_failure_lines(
+                tests,
+                exit_code,
+                &summary_entries,
+                &exported_test_dir,
+                reverted_after_failure,
+            )
+        } else {
+            Vec::new()
+        };
+        let outcome = if let Err(error) = cleanup {
+            failure_lines.push(format!("Cleaning up the testbed failed: {error:#}"));
+            TestOutcome::TestbedFailure
+        } else {
+            outcome
+        };
+
+        if intent.json {
+            let persistence = claimed.environment().persistence;
+            let kept = existing_env.is_some()
+                || persistence == Persistence::Always
+                || (persistence == Persistence::OnFailure && outcome.shell_worthy());
+            let isolation = claimed.driver().isolation_capability();
+            let extra = &intent.config.test.capabilities;
+            let capabilities = if controller_location == ControllerLocation::InTestbed {
+                // virt-null cannot use the driver's snapshots, reboot or normal user.
+                let mut caps = in_testbed_isolation(isolation, extra);
+                caps.push("root-on-testbed".to_string());
+                caps
             } else {
-                Vec::new()
+                let caps =
+                    crate::environment::remote::RemoteCapabilities::from_driver(claimed.driver())
+                        .await;
+                super::autopkgtest_virt::format_capabilities(&caps, extra)
             };
-            Ok(CommandCompletion {
-                value: Ok(outcome),
-                success: outcome == TestOutcome::Passed,
-                shell_worthy: outcome == TestOutcome::Failed,
-                finish_error_fails_command: false,
-                changes_path: None,
-                failure_lines,
-            })
-        },
-    )
-    .await;
+            let report = TestReport {
+                package: package.name().to_string(),
+                version: version.clone(),
+                distro: claimed.environment().distro.codename.clone(),
+                driver: claimed.driver().driver_type().as_str().to_string(),
+                vm: isolation == IsolationCapability::Machine,
+                controller_location: controller_location.as_str().to_string(),
+                outcome: outcome.as_str().to_string(),
+                exit_code: outcome.exit_code(),
+                autopkgtest_exit_code: exit_code,
+                capabilities,
+                tests: summary_entries,
+                output_dir: exported_test_dir.clone(),
+                summary_path: exported_test_dir.join("summary"),
+                environment_id: kept.then(|| claimed.environment().id()),
+            };
+            println!("{}", serde_json::to_string_pretty(&report)?);
+        }
+
+        Ok(CommandCompletion {
+            value: Ok(outcome),
+            success: outcome == TestOutcome::Passed,
+            shell_worthy: outcome.shell_worthy(),
+            finish_error_fails_command: false,
+            changes_path: None,
+            failure_lines,
+        })
+    };
+
+    let result = if let Some(existing) = &existing_env {
+        claim_existing_command(
+            &registry,
+            existing,
+            &intent.config.driver,
+            &apt,
+            HostRootPolicy::ResetStage {
+                stage_dir: existing.environment.test_dir(),
+            },
+            stage,
+            &intent.source_dir,
+            package.name(),
+            InvocationKind::Test,
+            &version,
+            run_fn,
+        )
+        .await
+    } else {
+        let default_env = Environment::new(
+            driver,
+            package.name(),
+            &format!("{}-{}", package.name(), package.version()),
+            &intent.source_dir,
+            distro,
+            intent.config.driver.persistent,
+            EnvironmentPurpose::Test,
+            &intent.config.environments_dir,
+        );
+        let environment = resolve_managed_slot(
+            &registry,
+            &intent.config.driver,
+            default_env,
+            &intent.config.environments_dir,
+        )
+        .await?;
+        claim_command(
+            &registry,
+            environment,
+            &intent.config.driver,
+            &apt,
+            &driver_overrides,
+            HostRootPolicy::Reset,
+            stage,
+            InvocationKind::Test,
+            &version,
+            run_fn,
+        )
+        .await
+    };
     if intent.config.test_notify() {
         let summary = match &result {
             Ok(TestOutcome::Passed) => "debmagic: tests passed",
             Ok(TestOutcome::Failed | TestOutcome::StrictFailure) => "debmagic: tests failed",
+            Ok(TestOutcome::TestbedFailure) => "debmagic: testbed failed",
             Err(_) => "debmagic: test run failed",
         };
         crate::output::notify_send_bell(summary, &format!("{} {version}", package.name()));
@@ -605,14 +1057,7 @@ mod tests {
 
     #[test]
     fn map_exit_fail_and_testbed_failure() {
-        for code in [
-            AUTOPKGTEST_EXIT_FAIL,
-            6,
-            AUTOPKGTEST_EXIT_ERRONEOUS_PKG,
-            14,
-            AUTOPKGTEST_EXIT_TESTBED_FAILURE,
-            AUTOPKGTEST_EXIT_OTHER,
-        ] {
+        for code in [1, 4, 6, 12, 14, 20, 127] {
             assert_eq!(
                 map_autopkgtest_exit(code, false),
                 TestOutcome::Failed,
@@ -624,11 +1069,23 @@ mod tests {
                 "code {code} strict"
             );
         }
+        assert_eq!(
+            map_autopkgtest_exit(AUTOPKGTEST_EXIT_TESTBED_FAILURE, false),
+            TestOutcome::TestbedFailure
+        );
+        assert_eq!(
+            map_autopkgtest_exit(AUTOPKGTEST_EXIT_TESTBED_FAILURE, true),
+            TestOutcome::TestbedFailure
+        );
+        assert_eq!(TestOutcome::TestbedFailure.exit_code(), 16);
+        assert_eq!(TestOutcome::Failed.exit_code(), 1);
+        assert_eq!(TestOutcome::StrictFailure.exit_code(), 2);
+        assert_eq!(TestOutcome::Passed.exit_code(), 0);
     }
 
     #[test]
-    fn map_exit_spawn_failure_is_failed() {
-        assert_eq!(map_autopkgtest_exit(-1, false), TestOutcome::Failed);
+    fn map_exit_spawn_failure_is_testbed_failure() {
+        assert_eq!(map_autopkgtest_exit(-1, false), TestOutcome::TestbedFailure);
     }
 
     #[test]
@@ -654,19 +1111,26 @@ mod tests {
     #[test]
     fn autopkgtest_isolation_args_ignore_provided_rungs_only() {
         assert_eq!(
-            autopkgtest_isolation_args(IsolationCapability::None),
-            [] as [&str; 0]
+            autopkgtest_isolation_args(IsolationCapability::None, &[]),
+            Vec::<String>::new()
         );
         assert_eq!(
-            autopkgtest_isolation_args(IsolationCapability::Container),
-            ["--ignore-restrictions", "isolation-container"]
+            autopkgtest_isolation_args(IsolationCapability::Container, &[]),
+            vec!["--ignore-restrictions", "isolation-container"]
         );
         assert_eq!(
-            autopkgtest_isolation_args(IsolationCapability::Machine),
-            [
+            autopkgtest_isolation_args(IsolationCapability::Machine, &[]),
+            vec![
                 "--ignore-restrictions",
                 "isolation-container,isolation-machine"
             ]
+        );
+        assert_eq!(
+            autopkgtest_isolation_args(
+                IsolationCapability::None,
+                &["isolation-container".into(), "reboot".into()]
+            ),
+            vec!["--ignore-restrictions", "isolation-container"]
         );
     }
 
@@ -677,11 +1141,60 @@ mod tests {
             IsolationCapability::Container,
             IsolationCapability::Machine,
         ] {
-            let args = autopkgtest_isolation_args(isolation);
+            let args = autopkgtest_isolation_args(isolation, &[]);
             assert!(
                 !args.iter().any(|arg| arg.contains("fake-capability")),
                 "virt-null --fake-capability isolation-* crashes autopkgtest 5.49+ (downtmp_prefix assert); isolation={isolation:?} args={args:?}"
             );
         }
+    }
+
+    #[test]
+    fn parse_summary_and_failure_hints() {
+        let summary = "\
+unit                 PASS
+integration          FAIL non-zero exit status 1
+smoke                SKIP Test lists explicitly supported architectures
+quitting: unexpected error, see log
+testbed failure: unexpected eof from the testbed
+";
+        let entries = parse_autopkgtest_summary(summary);
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[1].name, "integration");
+        assert_eq!(entries[1].status, "FAIL");
+        assert_eq!(
+            entries[1].details.as_deref(),
+            Some("non-zero exit status 1")
+        );
+        assert!(later_test_ran_after_failure(&entries));
+
+        let last_failed = parse_autopkgtest_summary("unit FAIL\ncommand1 FAIL\n");
+        assert!(!later_test_ran_after_failure(&last_failed));
+        let tests =
+            TestsControl::parse("Tests: unit\n\nTest-Command: check integration\n").unwrap();
+        let lines = build_failure_lines(&tests, 4, &last_failed, Path::new("logs"), false);
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.ends_with(": check integration"))
+        );
+    }
+
+    #[test]
+    fn resolve_host_launch_command_rejects_mount_prefix_and_missing_binary() {
+        let err = resolve_host_launch_command("mount:/tmp/adt:runner/autopkgtest", false)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("isolated"));
+
+        let err =
+            resolve_host_launch_command("definitely-not-a-real-autopkgtest-binary-xyz", false)
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("--controller-location=isolated"));
+        assert!(err.contains("test.launch_command"));
+
+        let file = tempfile::NamedTempFile::new().unwrap();
+        assert!(resolve_host_launch_command(file.path().to_str().unwrap(), false).is_err());
     }
 }

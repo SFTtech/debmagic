@@ -18,16 +18,18 @@ use sqlx::{
 use super::process::Process;
 use crate::build_intent::BuildKind;
 use crate::driver::{
-    DriverType, Environment, EnvironmentMetadata, EnvironmentPurpose, Persistence,
+    DriverType, Environment, EnvironmentMetadata, EnvironmentOrigin, EnvironmentPurpose,
+    Persistence,
 };
 use debmagic_common::distro::{Distro, DistroVersion};
 
 macro_rules! select_environments {
     ($rest:literal) => {
         concat!(
-            "select driver, package_name, package_identifier, source_dir, root_dir,
+            "select name, driver, package_name, package_identifier, source_dir, root_dir,
                 distro_family, distro_codename, distro_version, distro_is_devel,
-                persistence, purpose, owner_pid, owner_pid_start, destroying, driver_metadata
+                persistence, purpose, origin, slot, owner_pid, owner_pid_start, destroying,
+                driver_metadata
             from environments ",
             $rest
         )
@@ -52,27 +54,11 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub type Transaction = sqlx::Transaction<'static, Sqlite>;
 
-#[derive(Debug)]
-struct IncompatibleSchema {
-    version: i64,
-}
-
-impl std::fmt::Display for IncompatibleSchema {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "the Environment registry has schema version {}, which this debmagic does not know; upgrade debmagic",
-            self.version
-        )
-    }
-}
-
-impl std::error::Error for IncompatibleSchema {}
-
 fn is_incompatible_schema(error: &anyhow::Error) -> bool {
-    error
-        .chain()
-        .any(|cause| cause.downcast_ref::<IncompatibleSchema>().is_some())
+    matches!(
+        error.downcast_ref::<MigrateError>(),
+        Some(MigrateError::VersionMissing(_) | MigrateError::VersionMismatch(_))
+    )
 }
 
 fn is_busy(error: &anyhow::Error) -> bool {
@@ -147,6 +133,16 @@ impl RegisteredEnvironment {
             environment: self.environment.clone(),
             driver_metadata: self.driver_metadata.clone(),
         }
+    }
+
+    pub fn driver_metadata(&self) -> &HashMap<String, String> {
+        &self.driver_metadata
+    }
+
+    pub fn live_owner_pid(&self) -> Option<u32> {
+        self.owner
+            .filter(|owner| owner.is_alive())
+            .map(|owner| owner.pid)
     }
 }
 
@@ -226,8 +222,7 @@ impl Registry {
 
     /// Open `path`, or a process-local in-memory registry when the file cannot
     /// be used. Still an error:
-    /// - a schema newer than this binary — falling back would hide
-    ///   Environments the newer debmagic already recorded;
+    /// - an incompatible schema — falling back would hide existing Environments;
     /// - a registry that is busy or locked — it works, another debmagic holds
     ///   it, and bypassing it would skip the "already in use" check that keeps
     ///   two runs off the same Environment.
@@ -272,27 +267,25 @@ impl Registry {
     async fn migrate(&self) -> anyhow::Result<()> {
         // The SQLite migrator does not lock, so concurrent first opens are
         // serialized by running it inside our own write transaction.
-        let mut tx = self.write().await?;
+        let mut tx = self
+            .pool
+            .begin_with("begin immediate")
+            .await
+            .context("starting an Environment registry migration transaction failed")?;
         match MIGRATOR.run(&mut *tx).await {
             Ok(()) => {}
-            Err(MigrateError::VersionMissing(version)) => {
-                return Err(IncompatibleSchema { version }.into());
+            Err(error @ MigrateError::VersionMissing(version)) => {
+                return Err(error).context(format!(
+                    "the Environment registry has schema version {version}, which this debmagic does not know; upgrade debmagic"
+                ));
             }
-            Err(MigrateError::VersionMismatch(version)) => bail!(
-                "schema version {version} of the Environment registry differs from this debmagic's; \
-                 delete the registry to recreate it"
-            ),
+            Err(error @ MigrateError::VersionMismatch(version)) => {
+                return Err(error).context(format!(
+                    "schema version {version} of the Environment registry differs from this debmagic's; \
+                     use a compatible debmagic or a separate DEBMAGIC_DATA_DIR"
+                ));
+            }
             Err(error) => return Err(error).context("migrating the schema failed"),
-        }
-        let violations = sqlx::query("pragma foreign_key_check")
-            .fetch_all(&mut *tx)
-            .await
-            .context("checking foreign keys failed")?;
-        if !violations.is_empty() {
-            bail!(
-                "the Environment registry has {} foreign key violations",
-                violations.len()
-            );
         }
         tx.commit().await?;
         Ok(())
@@ -320,9 +313,64 @@ impl Registry {
         get_environment(&mut *self.connection().await?, id).await
     }
 
+    /// Resolve an Environment by exact id, exact name, or unique id prefix.
+    ///
+    /// Fails with a clear listing when a prefix matches more than one
+    /// Environment, or returns `Ok(None)` when nothing matches.
+    pub async fn resolve_reference(
+        &self,
+        reference: &str,
+    ) -> anyhow::Result<Option<RegisteredEnvironment>> {
+        let mut conn = self.connection().await?;
+        if let Some(found) = get_environment(&mut conn, reference).await? {
+            return Ok(Some(found));
+        }
+        if let Some(found) = get_environment_by_name(&mut conn, reference).await? {
+            return Ok(Some(found));
+        }
+        if reference.is_empty() || !reference.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Ok(None);
+        }
+        let prefix = reference.to_ascii_lowercase();
+        let matches = list_environments_by_id_prefix(&mut conn, &prefix).await?;
+        match matches.as_slice() {
+            [] => Ok(None),
+            [_] => Ok(matches.into_iter().next()),
+            many => {
+                let mut msg = format!(
+                    "Environment id prefix '{reference}' is ambiguous; matching Environments:\n"
+                );
+                for reg in many {
+                    let env = &reg.environment;
+                    let label = env
+                        .name
+                        .as_deref()
+                        .or_else(|| {
+                            (!env.package_identifier.is_empty())
+                                .then_some(env.package_identifier.as_str())
+                        })
+                        .unwrap_or("standalone");
+                    msg.push_str(&format!(
+                        "  {}  {}  {}  {}  {}\n",
+                        env.id(),
+                        label,
+                        env.purpose.as_str(),
+                        env.driver.as_str(),
+                        env.distro.codename,
+                    ));
+                }
+                bail!("{}", msg.trim_end());
+            }
+        }
+    }
+
+    pub async fn get_by_name(&self, name: &str) -> anyhow::Result<Option<RegisteredEnvironment>> {
+        get_environment_by_name(&mut *self.connection().await?, name).await
+    }
+
     pub async fn list(&self) -> anyhow::Result<Vec<RegisteredEnvironment>> {
         let rows = sqlx::query_as::<_, EnvironmentRow>(select_environments!(
-            "order by package_name, source_dir, purpose, driver"
+            "order by coalesce(name, ''), package_name, source_dir, purpose, driver"
         ))
         .fetch_all(&mut *self.connection().await?)
         .await
@@ -481,6 +529,33 @@ pub(super) async fn get_environment(
         .transpose()
 }
 
+pub(super) async fn get_environment_by_name(
+    conn: &mut SqliteConnection,
+    name: &str,
+) -> anyhow::Result<Option<RegisteredEnvironment>> {
+    sqlx::query_as::<_, EnvironmentRow>(select_environments!("where name = ?"))
+        .bind(name)
+        .fetch_optional(conn)
+        .await
+        .context("reading the Environment by name from the registry failed")?
+        .map(TryInto::try_into)
+        .transpose()
+}
+
+async fn list_environments_by_id_prefix(
+    conn: &mut SqliteConnection,
+    prefix: &str,
+) -> anyhow::Result<Vec<RegisteredEnvironment>> {
+    let pattern = format!("{prefix}%");
+    let rows =
+        sqlx::query_as::<_, EnvironmentRow>(select_environments!("where id like ? order by id"))
+            .bind(pattern)
+            .fetch_all(conn)
+            .await
+            .context("searching Environments by id prefix failed")?;
+    rows.into_iter().map(TryInto::try_into).collect()
+}
+
 /// Insert or replace `environment`, keeping its Driver metadata, apt
 /// upgrade time, Attachments, and Invocations.
 pub(super) async fn upsert_environment(
@@ -490,11 +565,12 @@ pub(super) async fn upsert_environment(
 ) -> anyhow::Result<()> {
     sqlx::query(
         "insert into environments (
-            id, driver, package_name, package_identifier, source_dir, root_dir,
+            id, name, driver, package_name, package_identifier, source_dir, root_dir,
             distro_family, distro_codename, distro_version, distro_is_devel,
-            persistence, purpose, owner_pid, owner_pid_start
-        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            persistence, purpose, origin, slot, owner_pid, owner_pid_start
+        ) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         on conflict(id) do update set
+            name = excluded.name,
             driver = excluded.driver,
             package_name = excluded.package_name,
             package_identifier = excluded.package_identifier,
@@ -506,11 +582,14 @@ pub(super) async fn upsert_environment(
             distro_is_devel = excluded.distro_is_devel,
             persistence = excluded.persistence,
             purpose = excluded.purpose,
+            origin = excluded.origin,
+            slot = excluded.slot,
             owner_pid = excluded.owner_pid,
             owner_pid_start = excluded.owner_pid_start,
             destroying = 0",
     )
     .bind(environment.id())
+    .bind(environment.name.as_deref())
     .bind(environment.driver.as_str())
     .bind(&environment.package_name)
     .bind(&environment.package_identifier)
@@ -522,6 +601,8 @@ pub(super) async fn upsert_environment(
     .bind(environment.distro.is_devel)
     .bind(environment.persistence.as_str())
     .bind(environment.purpose.as_str())
+    .bind(environment.origin.as_str())
+    .bind(&environment.slot)
     .bind(owner.map(|owner| i64::from(owner.pid)))
     .bind(owner.and_then(|owner| owner.start))
     .execute(conn)
@@ -666,6 +747,7 @@ fn unix_time(time: SystemTime) -> i64 {
 
 #[derive(sqlx::FromRow)]
 struct EnvironmentRow {
+    name: Option<String>,
     driver: String,
     package_name: String,
     package_identifier: String,
@@ -677,6 +759,8 @@ struct EnvironmentRow {
     distro_is_devel: bool,
     persistence: String,
     purpose: String,
+    origin: String,
+    slot: String,
     owner_pid: Option<i64>,
     owner_pid_start: Option<i64>,
     destroying: bool,
@@ -690,6 +774,7 @@ impl TryFrom<EnvironmentRow> for RegisteredEnvironment {
         Ok(Self {
             environment: Environment {
                 driver: DriverType::from_name(&row.driver)?,
+                name: row.name,
                 package_name: row.package_name,
                 package_identifier: row.package_identifier,
                 source_dir: PathBuf::from(row.source_dir),
@@ -702,6 +787,8 @@ impl TryFrom<EnvironmentRow> for RegisteredEnvironment {
                 },
                 persistence: Persistence::from_name(&row.persistence)?,
                 purpose: EnvironmentPurpose::from_name(&row.purpose)?,
+                origin: EnvironmentOrigin::from_name(&row.origin)?,
+                slot: row.slot,
             },
             driver_metadata: serde_json::from_str(&row.driver_metadata)
                 .context("parsing the Driver metadata failed")?,
@@ -857,15 +944,19 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn unknown_enum_values_are_rejected() {
+    async fn unknown_enum_values_are_rejected_on_read() {
         let (_dir, registry) = temp_registry().await;
         let environment = sample_environment(Path::new("/src/a"), EnvironmentPurpose::Build);
         upsert(&registry, &environment, None).await;
-        let error = sqlx::query("update environments set purpose = 'deploy'")
+        sqlx::query("update environments set purpose = 'deploy'")
             .execute(&mut *registry.connection().await.unwrap())
             .await
-            .unwrap_err();
-        assert!(error.to_string().contains("CHECK"), "{error}");
+            .unwrap();
+        let error = registry.list().await.unwrap_err();
+        assert!(
+            error.to_string().contains("unknown EnvironmentPurpose"),
+            "{error:#}"
+        );
     }
 
     #[tokio::test]
@@ -1124,6 +1215,21 @@ pub(super) mod tests {
             panic!("expected the fallback not to hide a newer schema");
         };
         assert!(is_incompatible_schema(&error), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn changed_schema_does_not_bypass_environment_ownership() -> anyhow::Result<()> {
+        let (dir, registry) = temp_registry().await;
+        sqlx::query("update _sqlx_migrations set checksum = x'00' where version = 1")
+            .execute(&registry.pool)
+            .await?;
+        registry.pool.close().await;
+
+        let Err(error) = Registry::open_or_ephemeral(&dir.path().join("db.sqlite")).await else {
+            panic!("expected the fallback not to hide an incompatible registry");
+        };
+        assert!(is_incompatible_schema(&error), "{error:#}");
+        Ok(())
     }
 
     #[tokio::test]

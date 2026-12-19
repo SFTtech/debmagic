@@ -25,6 +25,8 @@ pub struct AptConfig {
     pub mirror: Option<String>,
     /// When a reused Environment runs apt-get update/upgrade again.
     pub update_age: RefreshPolicy,
+    /// Whether deb-src entries are enabled in the environment's apt sources.
+    pub sources: bool,
     /// All newer packages from the suite the release's updates migrate
     /// from.
     pub proposed: bool,
@@ -34,6 +36,10 @@ pub struct AptConfig {
     /// Where to take packages from, or which version, by apt preferences
     /// pattern.
     pub packages: Packages,
+    /// Extra concrete binary packages to install into the Environment
+    /// (populated from `--with` and profile `apt_install`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub install: Vec<String>,
     /// Archives beyond the distro's by name: `ppa:<owner>/<name>` or a
     /// sources.list(5) `deb` line.
     pub archives: BTreeMap<String, String>,
@@ -66,6 +72,8 @@ impl AptConfig {
         Ok(AptPlan {
             mirror: self.mirror.clone(),
             update_age: self.update_age,
+            sources: self.sources,
+            install: self.install.clone(),
             archives,
         })
     }
@@ -76,6 +84,9 @@ impl AptConfig {
 pub struct AptPlan {
     pub mirror: Option<String>,
     pub update_age: RefreshPolicy,
+    pub sources: bool,
+    /// Extra binary packages requested via `--with` / profile `apt_install`.
+    pub install: Vec<String>,
     pub archives: Archives,
 }
 
@@ -165,10 +176,13 @@ pub fn parse_archive_arg(arg: &str) -> Result<(String, String), String> {
 pub struct AptOverrides {
     pub mirror: Option<String>,
     pub update_age: Option<RefreshPolicy>,
+    pub sources: Option<bool>,
     pub proposed: Option<bool>,
     pub experimental: Option<bool>,
     /// Replacing the configured settings of the same pattern.
     pub packages: Vec<(String, PackageSettings)>,
+    /// Extra concrete binary packages to install into the Environment.
+    pub install: Vec<String>,
     /// Replacing the configured archives of the same name.
     pub archives: Vec<(String, String)>,
 }
@@ -181,6 +195,9 @@ impl AptOverrides {
         if let Some(update_age) = self.update_age {
             config.update_age = update_age;
         }
+        if let Some(sources) = self.sources {
+            config.sources = sources;
+        }
         if let Some(proposed) = self.proposed {
             config.proposed = proposed;
         }
@@ -188,6 +205,11 @@ impl AptOverrides {
             config.experimental = experimental;
         }
         config.packages.extend(self.packages);
+        for pkg in self.install {
+            if !config.install.contains(&pkg) {
+                config.install.push(pkg);
+            }
+        }
         config.archives.extend(self.archives);
     }
 }
@@ -238,6 +260,7 @@ const DEFAULT_SOURCES: &[&str] = &[
 pub struct Setup<'a> {
     pub distro: &'a DistroVersion,
     pub mirror: Option<&'a str>,
+    pub sources: bool,
     pub archives: &'a Archives,
     /// Let installed packages start their services, which tests may expect.
     pub services: bool,
@@ -245,7 +268,7 @@ pub struct Setup<'a> {
 
 impl Setup<'_> {
     fn replaces_sources(&self) -> bool {
-        self.mirror.is_some() || self.archives.adds_suites()
+        self.mirror.is_some() || self.sources || self.archives.adds_suites()
     }
 
     /// The setup files apart from the apt sources.
@@ -264,6 +287,7 @@ impl Setup<'_> {
             .chain([
                 self.script(""),
                 self.mirror.unwrap_or_default().to_string(),
+                format!("sources={}", self.sources),
                 format!("{:?}", self.archives),
             ])
             .collect::<Vec<_>>()
@@ -274,7 +298,15 @@ impl Setup<'_> {
     pub fn write(&self, dir: &Path) -> anyhow::Result<()> {
         let sources = self
             .replaces_sources()
-            .then(|| apt::sources_file(self.distro, self.mirror, self.archives, host_dpkg_arch()))
+            .then(|| {
+                apt::sources_file(
+                    self.distro,
+                    self.mirror,
+                    self.archives,
+                    host_dpkg_arch(),
+                    self.sources,
+                )
+            })
             .transpose()
             .context("generating the apt sources failed")?;
         if dir.exists() {
@@ -342,8 +374,8 @@ pub fn refresh_commands() -> Vec<Vec<String>> {
         .collect()
 }
 
-pub fn refresh(driver: &dyn EnvironmentDriver, cwd: &Path) -> io::Result<()> {
-    run(driver, cwd, &refresh_commands())
+pub async fn refresh(driver: &impl EnvironmentDriver, cwd: &Path) -> io::Result<()> {
+    run(driver, cwd, &refresh_commands()).await
 }
 
 /// What a run needs installed, in one apt transaction where the release's
@@ -402,15 +434,15 @@ pub fn install_commands(
 /// in `archives` retried preferring that suite: apt doesn't take a version
 /// only that suite has otherwise, while preferring it upfront would take
 /// everything it has.
-pub fn install(
-    driver: &dyn EnvironmentDriver,
+pub async fn install(
+    driver: &impl EnvironmentDriver,
     cwd: &Path,
     distro: &DistroVersion,
     archives: &Archives,
-    install: &Install,
+    install: &Install<'_>,
 ) -> io::Result<()> {
     let satisfy = apt::has_satisfy(distro);
-    let result = run(driver, cwd, &install_commands(satisfy, install, None));
+    let result = run(driver, cwd, &install_commands(satisfy, install, None)).await;
     match apt::retry_suite(archives) {
         Some(suite) if result.is_err() => {
             println!("debmagic: retrying preferring the packages from {suite}");
@@ -419,6 +451,7 @@ pub fn install(
                 cwd,
                 &install_commands(satisfy, install, Some(suite)),
             )
+            .await
         }
         _ => result,
     }
@@ -457,10 +490,16 @@ fn apt_get<S: Into<String>>(args: impl IntoIterator<Item = S>) -> Vec<String> {
         .collect()
 }
 
-fn run(driver: &dyn EnvironmentDriver, cwd: &Path, commands: &[Vec<String>]) -> io::Result<()> {
+async fn run(
+    driver: &impl EnvironmentDriver,
+    cwd: &Path,
+    commands: &[Vec<String>],
+) -> io::Result<()> {
     for command in commands {
         let command: Vec<&str> = command.iter().map(String::as_str).collect();
-        driver.run_command_checked(&command, cwd, true, &ENV)?;
+        driver
+            .run_provisioning_checked(&command, cwd, true, &ENV)
+            .await?;
     }
     Ok(())
 }
@@ -535,6 +574,7 @@ mod tests {
         let mut setup = Setup {
             distro: &trixie,
             mirror: None,
+            sources: false,
             archives: &Archives::default(),
             services: false,
         };
@@ -545,6 +585,12 @@ mod tests {
         assert_eq!(policy.permissions().mode() & 0o777, 0o755);
         let plain = setup.fingerprint();
 
+        setup.sources = true;
+        setup.write(&dir)?;
+        assert!(fs::read_to_string(dir.join(SOURCES_FILE))?.contains("Types: deb deb-src\n"));
+        assert_ne!(setup.fingerprint(), plain);
+        setup.sources = false;
+
         setup.services = true;
         setup.write(&dir)?;
         assert!(!dir.join("usr/sbin/policy-rc.d").exists());
@@ -554,7 +600,16 @@ mod tests {
         setup.mirror = Some("http://m/debian");
         setup.write(&dir)?;
         assert_ne!(setup.fingerprint(), plain);
-        assert!(fs::read_to_string(dir.join(SOURCES_FILE))?.contains("URIs: http://m/debian\n"));
+        let mirror_sources = fs::read_to_string(dir.join(SOURCES_FILE))?;
+        assert!(mirror_sources.contains("URIs: http://m/debian\n"));
+        assert!(mirror_sources.contains("Types: deb\n"));
+        assert!(!mirror_sources.contains("deb-src"));
+        let mirror_only_fp = setup.fingerprint();
+        setup.sources = true;
+        assert_ne!(setup.fingerprint(), mirror_only_fp);
+        setup.write(&dir)?;
+        assert!(fs::read_to_string(dir.join(SOURCES_FILE))?.contains("Types: deb deb-src\n"));
+        setup.sources = false;
         assert_eq!(
             setup.script("/s"),
             "rm -f /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources \

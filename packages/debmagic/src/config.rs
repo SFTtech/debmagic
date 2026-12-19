@@ -4,6 +4,7 @@ use crate::apt::AptConfig;
 use crate::build::source::SourceSyncMode;
 use crate::driver::DriverType;
 use crate::driver::config::DriverConfig;
+use crate::environment::EnvironmentConfig;
 use crate::output_dir::OutputDirClash;
 use crate::sign::{SignMode, SignTool};
 use crate::upload::UploadConfig;
@@ -219,13 +220,26 @@ pub fn run_config(command: ConfigCommand) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `[distro]` section of `debmagic.toml`.
+#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[serde(default)]
+pub struct DistroConfig {
+    /// Default target distro codename used when `--distro` is omitted outside
+    /// a Debian source package tree (e.g. `"noble"`, `"trixie"`).
+    pub default: Option<String>,
+}
+
 /// documented in docs/usage/config.md
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(default)]
 pub struct Config {
     pub driver: DriverConfig,
+    /// `[distro]` section.
+    pub distro: DistroConfig,
     /// `[apt]` section.
     pub apt: AptConfig,
+    /// `[environment]` section (named provisioning profiles).
+    pub environment: EnvironmentConfig,
     /// Parent directory of Environment Host roots.
     pub environments_dir: PathBuf,
     /// Where build artifacts are exported; relative paths resolve against
@@ -291,13 +305,66 @@ impl Default for BuildConfig {
     }
 }
 
+/// Where the autopkgtest controller runs relative to the testbed.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum ControllerLocation {
+    /// Run `autopkgtest` on the host, controlling the testbed via `debmagic autopkgtest-virt`.
+    #[default]
+    Host,
+    /// Run `autopkgtest` inside a lightweight sibling controller container.
+    Isolated,
+    /// Run `autopkgtest -- null` directly inside the testbed environment.
+    InTestbed,
+}
+
+impl ControllerLocation {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Host => "host",
+            Self::Isolated => "isolated",
+            Self::InTestbed => "in-testbed",
+        }
+    }
+}
+
+fn default_launch_command() -> String {
+    "autopkgtest".to_string()
+}
+
 /// `[test]` section: `debmagic test` behavior.
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(default)]
 pub struct TestConfig {
+    /// Where the autopkgtest controller runs (`host`, `isolated`, or `in-testbed`).
+    pub controller_location: ControllerLocation,
+    /// Command used to launch autopkgtest (binary name, path, or
+    /// `mount:<host-dir>:<cmd>` for `isolated` mode).
+    pub launch_command: String,
+    /// Driver used for the sibling controller container in `isolated` mode.
+    /// Defaults to the testbed driver (using container mode if the testbed is a VM).
+    pub controller_driver: Option<DriverType>,
+    /// Optional base image alias/tag for the sibling controller container.
+    pub controller_image: Option<String>,
+    /// Additional autopkgtest virt capabilities to advertise (useful for `bare`
+    /// or custom environments).
+    pub capabilities: Vec<String>,
     /// Desktop notification and terminal bell when the tests finish;
     /// the top-level `notify` when unset.
     pub notify: Option<bool>,
+}
+
+impl Default for TestConfig {
+    fn default() -> Self {
+        Self {
+            controller_location: ControllerLocation::Host,
+            launch_command: default_launch_command(),
+            controller_driver: None,
+            controller_image: None,
+            capabilities: Vec::new(),
+            notify: None,
+        }
+    }
 }
 
 impl Config {
@@ -395,7 +462,9 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             driver: DriverConfig::default(),
+            distro: DistroConfig::default(),
             apt: AptConfig::default(),
+            environment: EnvironmentConfig::default(),
             environments_dir: crate::data_dir::default_environments_dir(),
             output_dir: PathBuf::from("build-area"),
             output_dir_fallback: PathBuf::from("build-debmagic"),
@@ -636,6 +705,51 @@ mod tests {
         assert_eq!(settings.version.as_deref(), Some("1.0"));
         let error = load("[driver]\nproposed = true\n").unwrap_err();
         assert!(error.to_string().contains("'apt.proposed'"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn environment_profiles_merge_across_config_layers() -> Result<(), anyhow::Error> {
+        let tmp = tempfile::Builder::new()
+            .prefix("debmagic-profiles-")
+            .tempdir()?;
+        let global = tmp.path().join("global.toml");
+        let project = tmp.path().join("project.toml");
+        std::fs::write(
+            &global,
+            r#"
+            [environment.profile.terminal]
+            activate = "always"
+            apt_install = ["kitty-terminfo"]
+            "#,
+        )?;
+        std::fs::write(
+            &project,
+            r#"
+            [environment.profile.dev]
+            activate = ["build", "none"]
+            apt_install = ["python3-ruff"]
+            "#,
+        )?;
+        let cfg = Config::new(&[
+            ConfigPath::new(ConfigLayer::Global, global, ConfigPathStatus::Used),
+            ConfigPath::new(ConfigLayer::Project, project, ConfigPathStatus::Used),
+        ])?;
+        assert!(cfg.environment.profile.contains_key("terminal"));
+        assert!(cfg.environment.profile.contains_key("dev"));
+        assert_eq!(
+            cfg.environment.profile["terminal"].apt_install,
+            vec!["kitty-terminfo"]
+        );
+        assert_eq!(
+            cfg.environment.profile["dev"].apt_install,
+            vec!["python3-ruff"]
+        );
+        assert_eq!(
+            cfg.environment.startup_ready,
+            vec![crate::driver::StartupReadiness::Boot]
+        );
+        assert_eq!(cfg.environment.startup_ready_timeout_secs, 30);
         Ok(())
     }
 

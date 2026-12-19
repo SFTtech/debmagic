@@ -14,6 +14,10 @@ debmagic build binary --driver lxd \
   --output-dir /tmp/build-artifacts
 ```
 
+You can run `debmagic build` from a subdirectory: the nearest parent containing `debian/changelog` is the package root.
+To build inside an [Environment you launched](env.md#working-in-a-package), pass `--env <id|name>`.
+The build stages its own source tree even when the checkout is mounted.
+
 ## Available options
 
 `debmagic build`:
@@ -21,13 +25,15 @@ debmagic build binary --driver lxd \
 | Option | Description |
 |---|---|
 | `--driver <...>` | [Build environment driver to use](#picking-a-driver) |
+| `--env <id\|name>` | Run the build inside an existing Environment (see [`debmagic env launch`](env.md#launch)) |
 | `--source-sync <mode>` | [Which source files to include](#source-file-staging) |
 | `--persistent <mode>` | How long the build environment outlives this build: `on-failure` (default) keeps it when the build command fails, `always` keeps it after every build, `no` tears it down. A bare `--persistent` means `always` |
 | `--incremental` | Do incremental builds by syncing changed sources only; forces `--persistent=always` |
 | `--distro <name>` | [Select the target distro/release](#selecting-a-distrorelease) (e.g. `trixie`, `resolute`) |
 | `--proposed[=<packages>]` | Use [build dependencies from `proposed`](#proposed-dependencies) |
 | `--experimental[=<packages>]` | Use build dependencies from [experimental](#experimental) |
-| `--package <package>[=<version>][/<archive>]` | Install a [package in a version or from an archive](#package-versions-and-archives) |
+| `--with <package>[=<version>][/<archive>]` | Install an extra [package, optionally in a version or from an archive](#package-versions-and-archives) (short `-p`, repeatable) |
+| `--pin <pattern>[=<version>][/<archive>]` | Pin a [package, `src:<source>`, or glob to a version or archive](#package-versions-and-archives) without force-installing it |
 | `--archive [<name>=]<spec>` | Add an [archive](#extra-archives): `ppa:<owner>/<name>` or a `deb` line |
 | `--sign` | [GPG-sign the resulting `.changes`/`.dsc`/`.buildinfo`](#signing) |
 | `--clean` | Run [`debian/rules clean` before building](#cleaning) |
@@ -36,8 +42,9 @@ debmagic build binary --driver lxd \
 | `--notify` | [Desktop notification and terminal bell](#notifications) when the build finishes or signing needs a key touch |
 | `--apt-mirror <url>` | [Mirror URL](#mirror-selection) |
 | `--apt-update-age <when>` | [When a persistent environment re-runs `apt-get update` and `upgrade`](#apt-update-age) |
-| `--source-dir <dir>` | Directory containing the `debian/` package directory |
+| `--source-dir <dir>` | Use this exact package root instead of searching the current directory and its parents |
 | `--output-dir <dir>` | Directory to put the resulting build artifacts |
+| `--json` | Emit a machine-readable JSON build report (`changes_path`, `artifacts`, `package`, `version`, `distro`, `driver`, `environment_id`) on stdout |
 
 [`debmagic env shell`](#inspecting-a-failed-build) — attach an interactive shell to an Environment
 
@@ -55,13 +62,13 @@ There's no auto-detection; pick one and pass it explicitly every time (or config
 
 ## Inspecting a failed build
 
-When the build command itself fails and this run's Persistence is `on-failure` (the default) or `always`, the Environment stays and debmagic prints `debmagic env shell <id>`. Setup failures, and failures after the build command succeeded (export, signing), tear it down. `no` always tears it down and prints no hint.
+When the build command itself fails and this run's Persistence is `on-failure` (the default) or `always`, the Environment stays and debmagic prints `debmagic env shell --id <id>`. Setup failures, and failures after the build command succeeded (export, signing), tear it down. `no` always tears it down and prints no hint.
 
 ```shell
-debmagic env shell <id>
+debmagic env shell --id <id>
 ```
 
-Each `debmagic env shell` is its own shell, so you can open more than one. A bare `debmagic env shell` attaches only when this checkout has exactly one Environment.
+Each `debmagic env shell` is its own shell, so you can open more than one. A bare `debmagic env shell` attaches only when this checkout has exactly one Environment (or pass `--kind build`).
 
 
 ## Mirror selection
@@ -129,7 +136,8 @@ debmagic build binary --driver lxd --persistent \
   --source-dir . --output-dir /tmp/out
 ```
 
-`--persistent=no` discards a kept Environment and starts fresh. A later `on-failure` success also tears down an Environment a previous `always` left behind.
+`--persistent=no` always runs in an isolated slot without touching a kept or manually launched Environment.
+A later `--persistent=on-failure` success also runs in an isolated slot when an `always`-persistent or `debmagic env launch` Environment occupies the default slot, leaving it intact.
 
 ### Incremental builds
 
@@ -168,7 +176,7 @@ Pass `--proposed` to build against the suite the release's updates come from, li
 | Debian stable release | `<release>-proposed-updates` |
 | Debian `unstable`, `experimental` | none |
 
-Pass a comma-separated list to take only those packages from it, e.g. `--proposed=libfoo1,src:bar`, short for [`--package libfoo1/proposed --package src:bar/proposed`](#package-versions-and-archives).
+Pass a comma-separated list to take only those packages from it, e.g. `--proposed=libfoo1,src:bar`, short for [`--pin libfoo1/proposed --pin src:bar/proposed`](#package-versions-and-archives).
 Everything else stays with the release.
 
 ## Experimental
@@ -181,19 +189,22 @@ Other releases reject it.
 
 ## Package versions and archives
 
-`--package` sets how one package is installed, in apt-get's syntax:
+`--with` (`-p`) installs an extra binary package into the Environment and optionally pins its version or archive, while `--pin` only pins an apt preferences pattern without force-installing it:
 
 ```shell
-debmagic build --package libfoo1/proposed     # from proposed
-debmagic build --package src:bar=2.0-1        # all binaries of bar in version 2.0-1
-debmagic build --package libbaz1=1.2-3/proposed
+debmagic build binary --with libfoo-dev             # inject an extra package into the build
+debmagic build binary --with libfoo-dev/proposed    # install libfoo-dev from proposed
+debmagic build binary --pin libfoo1/proposed        # pin libfoo1 to proposed if needed
+debmagic build binary --pin src:bar=2.0-1           # pin all binaries of bar to version 2.0-1
+debmagic build binary --pin libbaz1=1.2-3/proposed
 ```
 
-The package is an [apt preferences](https://manpages.debian.org/apt_preferences) pattern: a binary package, `src:<source>` for all binaries of a source, or a glob, each with an optional `:<arch>`.
-The archive is `release` (with its updates), `proposed`, `experimental` or an [extra archive](#extra-archives); an archive packages come from is added to the environment.
+`--with` takes a concrete binary package name (with optional `:<arch>`, `=<version>`, and `/<archive>`).
+`--pin` takes any [apt preferences](https://manpages.debian.org/apt_preferences) pattern: a binary package, `src:<source>` for all binaries of a source, or a glob, each with an optional `:<arch>`, and requires `=<version>` or `/<archive>`.
+The archive is `archive` (the release plus its `-updates` and `-security` pockets), `release` (GA release pocket only), `updates` (`-updates` pocket only), `security` (`-security` pocket only), `proposed`, `experimental` or an [extra archive](#extra-archives); an archive packages come from is added to the environment.
 A version is installed even if older than the installed one, from whichever archive has it.
 
-The [config](config.md) takes the same as a table:
+The [config](config.md) takes the same pins as a table:
 
 ```toml
 [apt.packages]
@@ -207,12 +218,12 @@ libfoo1 = { from = "proposed" }
 
 ```shell
 debmagic build --archive ppa:me/stuff                      # all newer packages from it
-debmagic build --package libfoo1/ppa:me/stuff              # only libfoo1 from it
-debmagic build --archive mine=ppa:me/stuff --package libfoo1/mine
+debmagic build --pin libfoo1/ppa:me/stuff                  # only libfoo1 from it
+debmagic build --archive mine=ppa:me/stuff --with libfoo-dev/mine
 debmagic build --archive 'mine=deb [signed-by=/home/me/mine.asc] https://example.org/debian trixie main'
 ```
 
-An archive is named after its spec unless `<name>=` names it; `--package` takes packages from it by that name.
+An archive is named after its spec unless `<name>=` names it; `--with` and `--pin` take packages from it by that name.
 Once packages are picked from an archive, its other packages only upgrade installed ones.
 
 A PPA is taken for the target Ubuntu release; `ppa:<owner>/<name>@<suite>` picks another, which Debian targets need.

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub use crate::cli::ColorChoice;
 
 static COLOR: AtomicBool = AtomicBool::new(false);
+static VERBOSE: AtomicBool = AtomicBool::new(false);
 
 /// An ANSI SGR style. Each variant maps to its numeric/compound code (without
 /// the `\x1b[` prefix / `m` suffix), so call sites read as intent, not escape
@@ -119,6 +120,49 @@ pub fn color_enabled() -> bool {
     COLOR.load(Ordering::Relaxed)
 }
 
+/// Record whether global `-v`/`--verbose` was requested.
+pub fn init_verbose(enabled: bool) {
+    VERBOSE.store(enabled, Ordering::Relaxed);
+}
+
+/// Whether verbose output is enabled.
+pub fn is_verbose() -> bool {
+    VERBOSE.load(Ordering::Relaxed)
+}
+
+/// Summarize a potentially multi-line command for a single-line progress banner.
+pub fn summarize_command(command: &str) -> String {
+    if is_verbose() {
+        return command.to_string();
+    }
+    let lines: Vec<&str> = command
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    match lines.as_slice() {
+        [] => String::new(),
+        [only] => (*only).to_string(),
+        [first, ..] => format!("{first} ... (+{} lines)", lines.len() - 1),
+    }
+}
+
+/// Format an elapsed duration concisely (e.g. `420ms`, `2.3s`, `1m12s`).
+pub fn format_duration(duration: std::time::Duration) -> String {
+    let millis = duration.as_millis();
+    if millis < 1000 {
+        return format!("{millis}ms");
+    }
+    let secs = duration.as_secs_f64();
+    if secs < 60.0 {
+        return format!("{secs:.1}s");
+    }
+    let total_secs = duration.as_secs();
+    let mins = total_secs / 60;
+    let rem = total_secs % 60;
+    format!("{mins}m{rem}s")
+}
+
 /// Whether a `TERM` value describes a color-capable terminal, mirroring
 /// strace's `is_no_color()`: no/empty TERM, or `dumb`/`unknown` (the
 /// terminfo-less fallback when terminfo can't be queried) means no color.
@@ -184,17 +228,26 @@ pub fn step(text: &str) {
 /// Lay out `rows` (header first) in columns as wide as their widest cell.
 /// The last column is not padded, so a long path does not widen the table.
 pub fn table<const N: usize>(rows: &[[String; N]]) -> String {
-    let widths: [usize; N] = std::array::from_fn(|column| {
-        rows.iter()
-            .map(|row| row[column].chars().count())
-            .max()
-            .unwrap_or(0)
-    });
+    let slices: Vec<&[String]> = rows.iter().map(|row| row.as_slice()).collect();
+    table_dynamic(&slices)
+}
+
+/// Dynamic-column version of [`table`] for tables with optional columns.
+pub fn table_dynamic(rows: &[&[String]]) -> String {
+    let cols = rows.first().map_or(0, |row| row.len());
+    let widths: Vec<usize> = (0..cols)
+        .map(|column| {
+            rows.iter()
+                .map(|row| row.get(column).map_or(0, |cell| cell.chars().count()))
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
     let mut out = String::new();
     for row in rows {
         let line: Vec<String> = row
             .iter()
-            .zip(widths)
+            .zip(&widths)
             .map(|(cell, width)| format!("{cell:<width$}"))
             .collect();
         out.push_str(line.join(" ").trim_end());
@@ -206,6 +259,24 @@ pub fn table<const N: usize>(rows: &[[String; N]]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summarize_command_and_format_duration() {
+        assert_eq!(summarize_command("echo hi"), "echo hi");
+        assert_eq!(
+            summarize_command("\n  set -e\n  echo a\n  echo b\n"),
+            "set -e ... (+2 lines)"
+        );
+        assert_eq!(
+            format_duration(std::time::Duration::from_millis(420)),
+            "420ms"
+        );
+        assert_eq!(
+            format_duration(std::time::Duration::from_millis(2340)),
+            "2.3s"
+        );
+        assert_eq!(format_duration(std::time::Duration::from_secs(75)), "1m15s");
+    }
 
     #[test]
     fn table_sizes_columns_by_content() {

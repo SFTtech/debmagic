@@ -17,10 +17,13 @@ const DEBIAN_SECURITY_ARCHIVE: &str = "http://deb.debian.org/debian-security";
 const UBUNTU_ARCHIVE: &str = "http://archive.ubuntu.com/ubuntu";
 const UBUNTU_PORTS_ARCHIVE: &str = "http://ports.ubuntu.com/ubuntu-ports";
 const RELEASE: &str = "release";
+const UPDATES: &str = "updates";
+const SECURITY: &str = "security";
+const ARCHIVE: &str = "archive";
 const PROPOSED: &str = "proposed";
 const EXPERIMENTAL: &str = "experimental";
 /// The archives a package can be taken from.
-const ARCHIVES: &[&str] = &[RELEASE, PROPOSED, EXPERIMENTAL];
+const ARCHIVES: &[&str] = &[ARCHIVE, RELEASE, UPDATES, SECURITY, PROPOSED, EXPERIMENTAL];
 
 /// How a build environment installs the packages matching an apt
 /// preferences pattern: a binary package name, `src:<source>` for all its
@@ -28,8 +31,10 @@ const ARCHIVES: &[&str] = &[RELEASE, PROPOSED, EXPERIMENTAL];
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PackageSettings {
-    /// The archive to take it from: `release` (with its updates),
-    /// `proposed` or `experimental`.
+    /// The archive/pocket to take it from: `archive` (release + `-updates` +
+    /// `-security`), `release` (GA pocket only), `updates` (`-updates` only),
+    /// `security` (`-security` only), `proposed`, `experimental`, or a named
+    /// extra archive.
     pub from: Option<String>,
     /// The version to install, even if older, from whichever archive in use
     /// has it.
@@ -39,8 +44,49 @@ pub struct PackageSettings {
 /// [`PackageSettings`] by pattern.
 pub type Packages = BTreeMap<String, PackageSettings>;
 
-/// A `<pattern>[=<version>][/<archive>]` package spec, apt-get's syntax.
+/// A parsed `--with` / `apt_install` spec: a concrete binary package name
+/// (with optional `:<arch>`) to install, plus optional `=<version>` and/or
+/// `/<archive>` pin settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PackageInstallSpec {
+    pub package: String,
+    pub settings: PackageSettings,
+}
+
+impl PackageInstallSpec {
+    /// Whether this spec also carries a version or archive pin.
+    pub fn has_pin(&self) -> bool {
+        self.settings != PackageSettings::default()
+    }
+}
+
+/// Parse `<package>[=<version>][/<archive>]` for `--with` and profile
+/// `apt_install`. Unlike [`parse_package`], `=<version>` and `/<archive>`
+/// are optional, while `src:` prefixes and glob wildcards are rejected because
+/// the package must name a concrete installable binary package.
+pub fn parse_install_package(spec: &str) -> Result<PackageInstallSpec, String> {
+    let (package, settings) = split_package_spec(spec)?;
+    if package.starts_with("src:") || package.contains(['*', '?']) {
+        return Err(format!(
+            "'{spec}' is an apt pattern, not an installable package; use --pin for src: or glob patterns"
+        ));
+    }
+    Ok(PackageInstallSpec { package, settings })
+}
+
+/// A `<pattern>[=<version>][/<archive>]` pin spec, apt-get's syntax.
+/// Requires at least `=<version>` or `/<archive>`.
 pub fn parse_package(spec: &str) -> Result<(String, PackageSettings), String> {
+    let (pattern, settings) = split_package_spec(spec)?;
+    if settings == PackageSettings::default() {
+        return Err(format!(
+            "'{spec}' needs a version (=<version>) or an archive (/<archive>)"
+        ));
+    }
+    Ok((pattern, settings))
+}
+
+fn split_package_spec(spec: &str) -> Result<(String, PackageSettings), String> {
     let (package, from) = match spec.split_once('/') {
         Some((package, from)) => (package, Some(from.to_string())),
         None => (spec, None),
@@ -51,11 +97,6 @@ pub fn parse_package(spec: &str) -> Result<(String, PackageSettings), String> {
     };
     validate_pattern(pattern)?;
     let settings = PackageSettings { from, version };
-    if settings == PackageSettings::default() {
-        return Err(format!(
-            "'{spec}' needs a version (=<version>) or an archive (/<archive>)"
-        ));
-    }
     if let Some(invalid) = [&settings.from, &settings.version]
         .into_iter()
         .flatten()
@@ -102,18 +143,14 @@ impl FromStr for Selection {
     type Err = String;
 
     fn from_str(value: &str) -> Result<Self, String> {
-        match value.to_ascii_lowercase().as_str() {
-            "y" | "yes" | "t" | "true" | "on" | "1" => Ok(Self::All),
-            "n" | "no" | "f" | "false" | "off" | "0" => Ok(Self::Off),
-            _ => {
-                let packages: Vec<String> =
-                    value.split(',').map(|p| p.trim().to_string()).collect();
-                for package in &packages {
-                    validate_pattern(package)?;
-                }
-                Ok(Self::Only(packages))
-            }
+        if let Some(flag) = crate::parse_boolish(value) {
+            return Ok(if flag { Self::All } else { Self::Off });
         }
+        let packages: Vec<String> = value.split(',').map(|p| p.trim().to_string()).collect();
+        for package in &packages {
+            validate_pattern(package)?;
+        }
+        Ok(Self::Only(packages))
     }
 }
 
@@ -364,7 +401,7 @@ impl Ppa {
 /// An archive beyond the distro's, with what apt needs to use it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExtraArchive {
-    /// What `--package <package>/<name>` calls it.
+    /// What `--with`/`--pin <package>/<name>` calls it.
     pub name: String,
     /// `deb`, `deb-src` or both.
     pub types: Vec<String>,
@@ -479,6 +516,12 @@ impl Archives {
                 Some(PROPOSED) if proposed_suite(distro).is_none() => {
                     bail!("{release} has no proposed suite to take {pattern} from")
                 }
+                Some(UPDATES) if updates_suite(distro).is_none() => {
+                    bail!("{release} has no updates pocket to take {pattern} from")
+                }
+                Some(SECURITY) if security_suite(distro).is_none() => {
+                    bail!("{release} has no security pocket to take {pattern} from")
+                }
                 _ => {}
             }
         }
@@ -516,13 +559,15 @@ fn is_experimental(distro: &DistroVersion) -> bool {
 /// A deb822 `.sources` file pointing apt at `mirror` (the distro's default
 /// archive if `None`) for the release, its `-updates` and `-security`
 /// pockets, plus the suites of `archives`. It replaces the base image's own
-/// sources. `dpkg_arch` is the environment's architecture: Ubuntu serves
-/// most of them from a separate ports archive.
+/// sources. When `include_deb_src` is true, `Types:` includes `deb-src`
+/// alongside `deb`. `dpkg_arch` is the environment's architecture: Ubuntu
+/// serves most of them from a separate ports archive.
 pub fn sources_file(
     distro: &DistroVersion,
     mirror: Option<&str>,
     archives: &Archives,
     dpkg_arch: &str,
+    include_deb_src: bool,
 ) -> anyhow::Result<String> {
     let codename = distro.codename.as_str();
     let (archive, components) = match &distro.distro {
@@ -562,10 +607,15 @@ pub fn sources_file(
     if debian && release.contains(&security) {
         groups.push((DEBIAN_SECURITY_ARCHIVE, security, components));
     }
+    let types = if include_deb_src {
+        "deb deb-src"
+    } else {
+        "deb"
+    };
     let mut paragraphs: Vec<String> = groups
         .into_iter()
         .map(|(uri, suites, components)| {
-            format!("Types: deb deb-src\nURIs: {uri}\nSuites: {suites}\nComponents: {components}\n")
+            format!("Types: {types}\nURIs: {uri}\nSuites: {suites}\nComponents: {components}\n")
         })
         .collect();
     paragraphs.extend(archives.extra.iter().map(ExtraArchive::sources));
@@ -580,21 +630,44 @@ fn debian_components(version: &str) -> &'static [&'static str] {
     }
 }
 
-/// The suites of the release: its pockets, or unstable for Debian's
-/// rolling ones.
-fn release_suites(distro: &DistroVersion) -> Vec<String> {
+/// The GA release suite (without `-updates` or `-security`), or `unstable`
+/// for Debian's rolling suites.
+fn base_release_suite(distro: &DistroVersion) -> String {
     let codename = distro.codename.as_str();
     if distro.distro == Distro::Debian && DEBIAN_UNSTABLE.contains(&codename) {
-        let base = if is_experimental(distro) {
-            "unstable"
+        if is_experimental(distro) {
+            "unstable".to_string()
         } else {
-            codename
-        };
-        return vec![base.to_string()];
+            codename.to_string()
+        }
+    } else {
+        codename.to_string()
     }
-    ["", "-updates", "-security"]
-        .map(|pocket| format!("{codename}{pocket}"))
-        .to_vec()
+}
+
+fn updates_suite(distro: &DistroVersion) -> Option<String> {
+    let codename = distro.codename.as_str();
+    if distro.distro == Distro::Debian && DEBIAN_UNSTABLE.contains(&codename) {
+        return None;
+    }
+    Some(format!("{codename}-updates"))
+}
+
+fn security_suite(distro: &DistroVersion) -> Option<String> {
+    let codename = distro.codename.as_str();
+    if distro.distro == Distro::Debian && DEBIAN_UNSTABLE.contains(&codename) {
+        return None;
+    }
+    Some(format!("{codename}-security"))
+}
+
+/// The suites of the release: its pockets (`<codename>`, `-updates`,
+/// `-security`), or `unstable` for Debian's rolling ones.
+fn release_suites(distro: &DistroVersion) -> Vec<String> {
+    let mut suites = vec![base_release_suite(distro)];
+    suites.extend(updates_suite(distro));
+    suites.extend(security_suite(distro));
+    suites
 }
 
 /// The suite updates of the release migrate from, `None` for unstable
@@ -663,7 +736,10 @@ fn archive_pins(distro: &DistroVersion, archives: &Archives, archive: &str) -> V
     let suites = match archive {
         PROPOSED => proposed_suite(distro).into_iter().collect(),
         EXPERIMENTAL => vec![EXPERIMENTAL.to_string()],
-        RELEASE => release_suites(distro),
+        ARCHIVE => release_suites(distro),
+        RELEASE => vec![base_release_suite(distro)],
+        UPDATES => updates_suite(distro).into_iter().collect(),
+        SECURITY => security_suite(distro).into_iter().collect(),
         _ => {
             let extra = archives.extra.iter().filter(|extra| extra.name == archive);
             return extra.map(|extra| extra.pin.clone()).collect();
@@ -760,6 +836,27 @@ mod tests {
         assert!(parse_package(spec).is_err());
     }
 
+    #[test_case("jq", "jq", None, None ; "bare package")]
+    #[test_case("jq/proposed", "jq", None, Some("proposed") ; "archive")]
+    #[test_case("libfoo1=1:2.0-1", "libfoo1", Some("1:2.0-1"), None ; "version")]
+    #[test_case("libfoo1:amd64=2.0/ppa:me/stuff", "libfoo1:amd64", Some("2.0"), Some("ppa:me/stuff") ; "arch version ppa")]
+    fn install_package_spec(spec: &str, pkg: &str, version: Option<&str>, from: Option<&str>) {
+        let parsed = parse_install_package(spec).unwrap();
+        assert_eq!(parsed.package, pkg);
+        assert_eq!(parsed.settings.version.as_deref(), version);
+        assert_eq!(parsed.settings.from.as_deref(), from);
+        assert_eq!(parsed.has_pin(), version.is_some() || from.is_some());
+    }
+
+    #[test_case("src:foo/proposed" ; "source pattern")]
+    #[test_case("libfoo*" ; "glob")]
+    #[test_case("libfoo?" ; "single char glob")]
+    #[test_case("=1.0" ; "no package")]
+    #[test_case("jq/" ; "empty archive")]
+    fn install_package_spec_rejects(spec: &str) {
+        assert!(parse_install_package(spec).is_err());
+    }
+
     #[test_case("yes", Selection::All)]
     #[test_case("off", Selection::Off)]
     #[test_case("libfoo, src:bar", Selection::Only(vec!["libfoo".into(), "src:bar".into()]))]
@@ -795,6 +892,8 @@ mod tests {
     #[test_case("noble", "src:foo/experimental" ; "ubuntu")]
     #[test_case("trixie", "src:foo/experimental" ; "debian stable")]
     #[test_case("unstable", "src:foo/proposed" ; "proposed of unstable")]
+    #[test_case("unstable", "src:foo/updates" ; "updates of unstable")]
+    #[test_case("unstable", "src:foo/security" ; "security of unstable")]
     #[test_case("noble", "src:foo/backports" ; "unknown archive")]
     fn archives_reject(name: &str, spec: &str) {
         let packages = [parse_package(spec).unwrap()].into();
@@ -821,9 +920,9 @@ mod tests {
     }
 
     #[test]
-    fn ubuntu_package_from_the_release_is_pinned_to_all_its_pockets() {
+    fn ubuntu_package_pocket_pins_distinguish_archive_release_updates_and_security() {
         let noble = distro("noble");
-        let extra = archives(&noble, true, &["src:foo/release", "libbar1=2.0"]);
+        let extra = archives(&noble, true, &["src:foo/archive", "libbar1=2.0"]);
         assert_eq!(
             preferences_file(&noble, &extra).unwrap(),
             "Package: libbar1\nPin: version 2.0\nPin-Priority: 1001\n\n\
@@ -832,14 +931,26 @@ mod tests {
              Package: src:foo\nPin: release a=noble-security\nPin-Priority: 990\n\n\
              Package: *\nPin: release a=noble-proposed\nPin-Priority: 500\n"
         );
-        let release_only = archives(&noble, false, &["src:foo/release"]);
-        assert!(!release_only.adds_suites());
+        let archive_only = archives(&noble, false, &["src:foo/archive"]);
+        assert!(!archive_only.adds_suites());
+
+        let pockets = archives(
+            &noble,
+            false,
+            &["pkg-ga/release", "pkg-upd/updates", "pkg-sec/security"],
+        );
+        assert_eq!(
+            preferences_file(&noble, &pockets).unwrap(),
+            "Package: pkg-ga\nPin: release a=noble\nPin-Priority: 990\n\n\
+             Package: pkg-sec\nPin: release a=noble-security\nPin-Priority: 990\n\n\
+             Package: pkg-upd\nPin: release a=noble-updates\nPin-Priority: 990\n"
+        );
     }
 
     #[test]
     fn debian_stable_keeps_security_on_the_debian_archive() {
         let trixie = distro("trixie");
-        let sources = sources_file(&trixie, Some("http://m/debian"), &proposed(), "amd64");
+        let sources = sources_file(&trixie, Some("http://m/debian"), &proposed(), "amd64", true);
         assert_eq!(
             sources.unwrap(),
             "Types: deb deb-src\nURIs: http://m/debian\n\
@@ -850,6 +961,16 @@ mod tests {
              Suites: trixie-security\n\
              Components: main contrib non-free non-free-firmware\n"
         );
+        let binary_only = sources_file(
+            &trixie,
+            Some("http://m/debian"),
+            &proposed(),
+            "amd64",
+            false,
+        )
+        .unwrap();
+        assert!(binary_only.contains("Types: deb\n"));
+        assert!(!binary_only.contains("deb-src"));
     }
 
     #[test_case(false ; "release")]
@@ -860,7 +981,7 @@ mod tests {
         } else {
             Archives::default()
         };
-        let sources = sources_file(&distro("unstable"), None, &extra, "arm64").unwrap();
+        let sources = sources_file(&distro("unstable"), None, &extra, "arm64", true).unwrap();
         assert_eq!(
             sources,
             "Types: deb deb-src\nURIs: http://deb.debian.org/debian\nSuites: unstable\n\
@@ -872,7 +993,7 @@ mod tests {
     fn debian_devel_proposed_is_unstable() {
         let mut forky = distro("forky");
         forky.is_devel = true;
-        let sources = sources_file(&forky, None, &proposed(), "amd64").unwrap();
+        let sources = sources_file(&forky, None, &proposed(), "amd64", false).unwrap();
         assert!(
             sources.contains("Suites: forky forky-updates unstable\n"),
             "{sources}"
@@ -881,7 +1002,7 @@ mod tests {
         assert_eq!(preferences_file(&forky, &proposed()), None);
 
         let extra = archives(&forky, false, &["libfoo/proposed", "src:bar/experimental"]);
-        let sources = sources_file(&forky, None, &extra, "amd64").unwrap();
+        let sources = sources_file(&forky, None, &extra, "amd64", false).unwrap();
         assert!(
             sources.contains("Suites: forky forky-updates unstable experimental\n"),
             "{sources}"
@@ -914,6 +1035,7 @@ mod tests {
             None,
             &archives(&experimental, true, &[]),
             "amd64",
+            false,
         );
         assert!(
             sources
@@ -925,7 +1047,7 @@ mod tests {
         let unstable = distro("unstable");
         let extra =
             Archives::for_distro(&unstable, false, true, Packages::new(), Vec::new()).unwrap();
-        let sources = sources_file(&unstable, None, &extra, "amd64").unwrap();
+        let sources = sources_file(&unstable, None, &extra, "amd64", false).unwrap();
         assert!(
             sources.contains("Suites: unstable experimental\n"),
             "{sources}"
@@ -946,7 +1068,7 @@ mod tests {
     #[test]
     fn old_debian_has_no_firmware_component() {
         let extra = Archives::default();
-        let sources = sources_file(&distro("bullseye"), None, &extra, "amd64").unwrap();
+        let sources = sources_file(&distro("bullseye"), None, &extra, "amd64", false).unwrap();
         assert!(
             sources.contains("Components: main contrib non-free\n"),
             "{sources}"
@@ -956,11 +1078,11 @@ mod tests {
     #[test_case("amd64", UBUNTU_ARCHIVE ; "archive")]
     #[test_case("arm64", UBUNTU_PORTS_ARCHIVE ; "ports")]
     fn ubuntu_proposed_uses_the_default_archive(arch: &str, archive: &str) {
-        let sources = sources_file(&distro("noble"), None, &proposed(), arch).unwrap();
+        let sources = sources_file(&distro("noble"), None, &proposed(), arch, false).unwrap();
         assert_eq!(
             sources,
             format!(
-                "Types: deb deb-src\nURIs: {archive}\n\
+                "Types: deb\nURIs: {archive}\n\
                  Suites: noble noble-updates noble-security noble-proposed\n\
                  Components: main restricted universe multiverse\n"
             )
@@ -1015,7 +1137,7 @@ mod tests {
         let extra = vec![ppa("ppa:me/stuff", &noble).unwrap()];
         let packages = [parse_package("libfoo1/ppa:me/stuff").unwrap()].into();
         let archives = Archives::for_distro(&noble, false, false, packages, extra).unwrap();
-        let sources = sources_file(&noble, None, &archives, "amd64").unwrap();
+        let sources = sources_file(&noble, None, &archives, "amd64", false).unwrap();
         assert!(
             sources.ends_with(
                 "\n\nTypes: deb deb-src\nURIs: https://ppa.launchpadcontent.net/me/stuff/ubuntu\n\
@@ -1113,7 +1235,16 @@ mod tests {
     #[test]
     fn custom_distro_has_no_known_archive() {
         let custom = DistroVersion::custom(Distro::Custom("yocto".into()), "scarthgap");
-        assert!(sources_file(&custom, Some("http://m"), &Archives::default(), "amd64").is_err());
+        assert!(
+            sources_file(
+                &custom,
+                Some("http://m"),
+                &Archives::default(),
+                "amd64",
+                false
+            )
+            .is_err()
+        );
     }
 
     #[test_case("buster", false)]

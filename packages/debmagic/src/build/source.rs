@@ -29,14 +29,14 @@ use debmagic_common::package::SourcePackage;
 /// holds incremental build outputs and must never be wiped by a source
 /// build; the `-source` tree is restaged instead. Both share the
 /// environment (container, apt cache).
-pub fn stage_dir(environment: &Environment, kind: BuildKind) -> PathBuf {
+pub fn stage_dir(environment: &Environment, package: &SourcePackage, kind: BuildKind) -> PathBuf {
     let suffix = match kind {
         BuildKind::Binary => "binary",
         BuildKind::Source => "source",
     };
     environment
         .work_dir()
-        .join(format!("{}-{suffix}", environment.package_identifier))
+        .join(format!("{}-{}-{suffix}", package.name(), package.version()))
 }
 
 pub fn source_manifest_path(environment: &Environment, kind: BuildKind) -> PathBuf {
@@ -269,6 +269,9 @@ fn staged_entries(
     mode: SourceSyncMode,
     output_dir: &Path,
 ) -> anyhow::Result<Vec<SourcePath>> {
+    if mode == SourceSyncMode::Tracked {
+        warn_untracked(src, output_dir);
+    }
     let entries = source_tree_entries(src, mode)?;
     let Some(output) = owned_output_dir(src, output_dir) else {
         return Ok(entries);
@@ -501,10 +504,11 @@ fn write_source_manifest(
 fn sync_source_tree(
     environment: &Environment,
     kind: BuildKind,
-    source_dir: &Path,
+    package: &SourcePackage,
     source_sync_mode: SourceSyncMode,
     output_dir: &Path,
 ) -> anyhow::Result<()> {
+    let source_dir = package.source_dir()?;
     let manifest_path = source_manifest_path(environment, kind);
     let previous: Vec<SourcePath> = serde_json::from_reader(BufReader::new(
         fs::File::open(&manifest_path)
@@ -515,6 +519,7 @@ fn sync_source_tree(
         validate_source_path(&entry.path)?;
     }
     let current = staged_entries(source_dir, source_sync_mode, output_dir)?;
+    let target_dir = stage_dir(environment, package, kind);
 
     let current_kinds = current
         .iter()
@@ -526,7 +531,7 @@ fn sync_source_tree(
         .collect::<Vec<_>>();
     stale.sort_by_key(|entry| Reverse(entry.path.components().count()));
     for entry in stale {
-        let destination = stage_dir(environment, kind).join(&entry.path);
+        let destination = target_dir.join(&entry.path);
         if entry.kind == SourcePathKind::Directory
             && !current_kinds.contains_key(entry.path.as_path())
         {
@@ -544,8 +549,49 @@ fn sync_source_tree(
         }
     }
 
-    copy_source_entries(source_dir, &stage_dir(environment, kind), &current)?;
+    copy_source_entries(source_dir, &target_dir, &current)?;
     write_source_manifest(environment, kind, &current)
+}
+
+fn warn_untracked(source_dir: &Path, output_dir: &Path) {
+    // The artifacts of earlier builds are not the user's to `git add`.
+    let output = owned_output_dir(source_dir, output_dir);
+    let untracked: Vec<PathBuf> = git_untracked_paths(source_dir)
+        .into_iter()
+        .filter(|path| {
+            output
+                .as_ref()
+                .is_none_or(|output| !path.starts_with(output))
+        })
+        .collect();
+    if untracked.is_empty() {
+        return;
+    }
+    eprintln!(
+        "debmagic: warning: {} untracked file(s) not staged into the build tree:",
+        untracked.len()
+    );
+    for path in untracked.iter().take(20) {
+        eprintln!("  {}", path.display());
+    }
+    if untracked.len() > 20 {
+        eprintln!("  ... and {} more", untracked.len() - 20);
+    }
+    eprintln!("  `git add` them or use `--source-sync worktree` to include them");
+}
+
+/// autopkgtest consumes a fresh source tree, not the build's incremental
+/// manifest, build outputs or orig tarballs.
+pub(crate) fn stage_test_sources(
+    environment: &Environment,
+    package: &SourcePackage,
+    mode: SourceSyncMode,
+    output_dir: &Path,
+) -> anyhow::Result<()> {
+    let src = package.source_dir()?;
+    let entries = staged_entries(src, mode, output_dir)?;
+    copy_source_entries(src, &environment.test_source_dir(), &entries)
+        .context("failed to copy source tree for autopkgtest")
 }
 
 pub fn stage_source_tree(
@@ -557,37 +603,13 @@ pub fn stage_source_tree(
     output_dir: &Path,
 ) -> anyhow::Result<()> {
     let source_dir = package.source_dir()?;
-    if source_sync_mode == SourceSyncMode::Tracked {
-        // the artifacts of earlier builds are not the user's to `git add`
-        let output = owned_output_dir(source_dir, output_dir);
-        let untracked: Vec<PathBuf> = git_untracked_paths(source_dir)
-            .into_iter()
-            .filter(|path| {
-                output
-                    .as_ref()
-                    .is_none_or(|output| !path.starts_with(output))
-            })
-            .collect();
-        if !untracked.is_empty() {
-            eprintln!(
-                "debmagic: warning: {} untracked file(s) not staged into the build tree:",
-                untracked.len()
-            );
-            for path in untracked.iter().take(20) {
-                eprintln!("  {}", path.display());
-            }
-            if untracked.len() > 20 {
-                eprintln!("  ... and {} more", untracked.len() - 20);
-            }
-            eprintln!("  `git add` them or use `--source-sync worktree` to include them");
-        }
-    }
-    if incremental && source_manifest_path(environment, kind).is_file() {
-        sync_source_tree(environment, kind, source_dir, source_sync_mode, output_dir)
+    let target_dir = stage_dir(environment, package, kind);
+    if incremental && source_manifest_path(environment, kind).is_file() && target_dir.is_dir() {
+        sync_source_tree(environment, kind, package, source_sync_mode, output_dir)
             .context("failed to synchronize source tree")?;
     } else {
         let entries = staged_entries(source_dir, source_sync_mode, output_dir)?;
-        copy_source_entries(source_dir, &stage_dir(environment, kind), &entries)
+        copy_source_entries(source_dir, &target_dir, &entries)
             .context("failed to copy source tree to build directory")?;
         write_source_manifest(environment, kind, &entries)?;
     }
@@ -634,6 +656,11 @@ mod tests {
         let test_root = _test_root_tmp.path().to_path_buf();
         let source_dir = test_root.join("source");
         let build_root_dir = test_root.join("build");
+        fs::create_dir_all(source_dir.join("debian"))?;
+        fs::write(
+            source_dir.join("debian/changelog"),
+            "example (1.0) unstable; urgency=medium\n\n  * Init.\n\n -- A <a@example.com>  Mon, 01 Jan 2024 00:00:00 +0000\n",
+        )?;
         fs::create_dir_all(source_dir.join("cache"))?;
         fs::write(source_dir.join("changed.txt"), "before")?;
         fs::write(source_dir.join("unchanged.txt"), "unchanged")?;
@@ -641,8 +668,10 @@ mod tests {
         fs::write(source_dir.join("cache/input.c"), "source")?;
         symlink("changed.txt", source_dir.join("link"))?;
 
+        let package = test_package(&source_dir);
         let environment = Environment {
             driver: DriverType::Bare,
+            name: None,
             package_name: "example".to_string(),
             package_identifier: "example-1.0".to_string(),
             source_dir: source_dir.clone(),
@@ -654,19 +683,23 @@ mod tests {
             ),
             persistence: Persistence::Always,
             purpose: EnvironmentPurpose::Build,
+            origin: crate::driver::EnvironmentOrigin::Managed,
+            slot: String::new(),
         };
         environment.create_dirs()?;
         let initial_entries = source_tree_entries(&source_dir, SourceSyncMode::Worktree)?;
         copy_source_entries(
             &source_dir,
-            &stage_dir(&environment, BuildKind::Binary),
+            &stage_dir(&environment, &package, BuildKind::Binary),
             &initial_entries,
         )?;
         write_source_manifest(&environment, BuildKind::Binary, &initial_entries)?;
-        let unchanged_inode =
-            fs::metadata(stage_dir(&environment, BuildKind::Binary).join("unchanged.txt"))?.ino();
+        let unchanged_inode = fs::metadata(
+            stage_dir(&environment, &package, BuildKind::Binary).join("unchanged.txt"),
+        )?
+        .ino();
         fs::write(
-            stage_dir(&environment, BuildKind::Binary).join("cache/output.o"),
+            stage_dir(&environment, &package, BuildKind::Binary).join("cache/output.o"),
             "compiled",
         )?;
 
@@ -681,12 +714,12 @@ mod tests {
         sync_source_tree(
             &environment,
             BuildKind::Binary,
-            &source_dir,
+            &package,
             SourceSyncMode::Worktree,
             &source_dir.join("build"),
         )?;
 
-        let staged = stage_dir(&environment, BuildKind::Binary);
+        let staged = stage_dir(&environment, &package, BuildKind::Binary);
         assert_eq!(fs::read_to_string(staged.join("changed.txt"))?, "after");
         assert_eq!(fs::read_to_string(staged.join("added.txt"))?, "new");
         assert_eq!(
@@ -756,6 +789,7 @@ mod tests {
     fn manifests_and_stage_dirs_are_per_build_kind() {
         let environment = Environment {
             driver: DriverType::Bare,
+            name: None,
             package_name: "example".to_string(),
             package_identifier: "example-1.0".to_string(),
             source_dir: PathBuf::from("/src"),
@@ -767,7 +801,18 @@ mod tests {
             ),
             persistence: Persistence::Always,
             purpose: EnvironmentPurpose::Build,
+            origin: crate::driver::EnvironmentOrigin::Managed,
+            slot: String::new(),
         };
+
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmp.path().join("debian")).unwrap();
+        fs::write(
+            tmp.path().join("debian/changelog"),
+            "example (1.0) unstable; urgency=medium\n\n  * Init.\n\n -- A <a@example.com>  Mon, 01 Jan 2024 00:00:00 +0000\n",
+        )
+        .unwrap();
+        let package = test_package(tmp.path());
 
         assert_eq!(
             source_manifest_path(&environment, BuildKind::Binary),
@@ -778,11 +823,11 @@ mod tests {
             PathBuf::from("/tmp/debmagic/example-1.0/manifest-source.json")
         );
         assert_eq!(
-            stage_dir(&environment, BuildKind::Binary),
+            stage_dir(&environment, &package, BuildKind::Binary),
             PathBuf::from("/tmp/debmagic/example-1.0/work/example-1.0-binary")
         );
         assert_eq!(
-            stage_dir(&environment, BuildKind::Source),
+            stage_dir(&environment, &package, BuildKind::Source),
             PathBuf::from("/tmp/debmagic/example-1.0/work/example-1.0-source")
         );
     }
@@ -796,7 +841,7 @@ mod tests {
     /// touch the binary tree or its manifest: it stages into its own tree
     /// and syncs against its own manifest.
     #[test]
-    fn source_stage_sync_leaves_binary_tree_untouched() -> anyhow::Result<()> {
+    fn source_and_test_staging_leave_binary_tree_untouched() -> anyhow::Result<()> {
         let _test_root_tmp = tempfile::Builder::new()
             .prefix("debmagic-source-stage-test-")
             .tempdir()
@@ -812,6 +857,7 @@ mod tests {
 
         let environment = Environment {
             driver: DriverType::Bare,
+            name: None,
             package_name: "example".to_string(),
             package_identifier: "example-1.0".to_string(),
             source_dir: source_dir.clone(),
@@ -823,6 +869,8 @@ mod tests {
             ),
             persistence: Persistence::Always,
             purpose: EnvironmentPurpose::Build,
+            origin: crate::driver::EnvironmentOrigin::Managed,
+            slot: String::new(),
         };
         environment.create_dirs()?;
 
@@ -837,7 +885,7 @@ mod tests {
             &source_dir.join("build"),
         )?;
         fs::write(
-            stage_dir(&environment, BuildKind::Binary).join("compiled.o"),
+            stage_dir(&environment, &package, BuildKind::Binary).join("compiled.o"),
             "binary build output",
         )?;
         let binary_manifest =
@@ -853,12 +901,12 @@ mod tests {
             &source_dir.join("build"),
         )?;
         assert!(
-            stage_dir(&environment, BuildKind::Source)
+            stage_dir(&environment, &package, BuildKind::Source)
                 .join("debian/changelog")
                 .is_file()
         );
         assert!(
-            !stage_dir(&environment, BuildKind::Source)
+            !stage_dir(&environment, &package, BuildKind::Source)
                 .join("compiled.o")
                 .exists()
         );
@@ -874,17 +922,31 @@ mod tests {
             &source_dir.join("build"),
         )?;
         assert_eq!(
-            fs::read_to_string(stage_dir(&environment, BuildKind::Source).join("README"))?,
+            fs::read_to_string(
+                stage_dir(&environment, &package, BuildKind::Source).join("README")
+            )?,
             "changed"
         );
 
+        fs::write(source_dir.join("new-test"), "new test")?;
+        stage_test_sources(
+            &environment,
+            &package,
+            SourceSyncMode::Worktree,
+            &source_dir.join("build"),
+        )?;
+        assert!(environment.test_source_dir().join("new-test").is_file());
+        assert!(!environment.test_source_dir().join("compiled.o").exists());
+
         // the binary tree and its manifest are untouched throughout
         assert_eq!(
-            fs::read_to_string(stage_dir(&environment, BuildKind::Binary).join("README"))?,
+            fs::read_to_string(
+                stage_dir(&environment, &package, BuildKind::Binary).join("README")
+            )?,
             "read me"
         );
         assert!(
-            stage_dir(&environment, BuildKind::Binary)
+            stage_dir(&environment, &package, BuildKind::Binary)
                 .join("compiled.o")
                 .is_file()
         );
@@ -1051,6 +1113,7 @@ mod tests {
             std::env::temp_dir().join(format!("debmagic-latin1-stage-{}", uuid::Uuid::new_v4()));
         let environment = Environment {
             driver: DriverType::Bare,
+            name: None,
             package_name: "example".to_string(),
             package_identifier: "example-1.0".to_string(),
             source_dir: repo.to_path_buf(),
@@ -1062,9 +1125,17 @@ mod tests {
             ),
             persistence: Persistence::Always,
             purpose: EnvironmentPurpose::Build,
+            origin: crate::driver::EnvironmentOrigin::Managed,
+            slot: String::new(),
         };
+        fs::create_dir_all(repo.join("debian"))?;
+        fs::write(
+            repo.join("debian/changelog"),
+            "example (1.0) unstable; urgency=medium\n\n  * Init.\n\n -- A <a@example.com>  Mon, 01 Jan 2024 00:00:00 +0000\n",
+        )?;
+        let package = test_package(repo);
         environment.create_dirs()?;
-        let staged = stage_dir(&environment, BuildKind::Source);
+        let staged = stage_dir(&environment, &package, BuildKind::Source);
         copy_source_entries(repo, &staged, &entries)?;
         write_source_manifest(&environment, BuildKind::Source, &entries)?;
         let loaded: Vec<SourcePath> = serde_json::from_reader(BufReader::new(fs::File::open(

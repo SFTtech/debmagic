@@ -36,6 +36,26 @@ pub fn resolve_source_dir(
     std::path::absolute(source_dir.unwrap_or(fallback_dir)).context("resolving source dir failed")
 }
 
+/// Package environments key on the canonical source root. Only an implicit
+/// working directory may select a parent package.
+pub fn resolve_package_dir(cwd: &Path, source_dir: Option<&Path>) -> anyhow::Result<PathBuf> {
+    let dir =
+        std::fs::canonicalize(source_dir.unwrap_or(cwd)).context("resolving source dir failed")?;
+    if source_dir.is_some() {
+        return Ok(dir);
+    }
+    for root in dir.ancestors() {
+        let changelog = root.join("debian/changelog");
+        if changelog
+            .try_exists()
+            .with_context(|| format!("checking for {} failed", changelog.display()))?
+        {
+            return Ok(root.to_path_buf());
+        }
+    }
+    bail!("no debian/changelog in {} or its parents", dir.display())
+}
+
 /// Read a source tree's `debian/` metadata into the common [`Package`] model.
 /// The package reads its files lazily through a closure over the source
 /// dir, so only the metadata actually requested is ever read.
@@ -359,6 +379,15 @@ mod tests {
         assert_eq!(package.name(), "test-package");
         assert_eq!(package.version().version(), "1.2.4-1");
         assert_eq!(package.source_dir()?, dir);
+        Ok(())
+    }
+
+    #[test]
+    fn package_discovery_stops_at_the_nearest_root_or_an_explicit_dir() -> anyhow::Result<()> {
+        let root = test_package_dir().canonicalize()?;
+        let subdir = root.join("debian");
+        assert_eq!(resolve_package_dir(&subdir, None)?, root);
+        assert_eq!(resolve_package_dir(&root, Some(&subdir))?, subdir);
         Ok(())
     }
 

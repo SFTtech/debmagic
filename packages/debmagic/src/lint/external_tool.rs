@@ -28,6 +28,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use tempfile::TempDir;
 
 use super::file_tree::{Entry, FileTree};
+pub(crate) use crate::subprocess::find_executable as find;
 
 /// How long a tool may run before it is killed.
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -51,19 +52,6 @@ impl Captured {
     }
 }
 
-/// `which`: the path of an executable named `program`, or `None` when the host
-/// has none. A program with a `/` in it is checked as given. Otherwise the
-/// first executable of that name on `PATH` is returned.
-pub(crate) fn find(program: &str) -> Option<PathBuf> {
-    if program.contains('/') {
-        let path = PathBuf::from(program);
-        return is_executable(&path).then_some(path);
-    }
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|dir| dir.join(program))
-        .find(|candidate| is_executable(candidate))
-}
-
 /// [`find`], memoised per program name for the life of the process. The
 /// result is an absolute path (or `None`), so a spawn of it does not make std
 /// fork and search `PATH` itself.
@@ -74,10 +62,6 @@ pub(crate) fn find_cached(program: &'static str) -> Option<PathBuf> {
         .entry(program)
         .or_insert_with(|| find(program))
         .clone()
-}
-
-fn is_executable(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 /// Writes `entries` of `files` below `root`, at their tree paths.
